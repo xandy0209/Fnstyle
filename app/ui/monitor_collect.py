@@ -64,7 +64,7 @@ except Exception:  # pragma: no cover
 #    （nicDetail 里有新字段、但缺 tunnel 键，正是新旧代码混合的指纹）。
 #    这个常量会随 power 数据一起上报，从 API 一眼就能确认
 #    「NAS 上跑的到底是哪一版代码」，省掉逐字段比对。
-COLLECT_VERSION = "1.1.100"
+COLLECT_VERSION = "1.1.92"
 
 
 # ⚠️ v1.1.84：告警判定周期（秒）。
@@ -1469,7 +1469,7 @@ class MonitorCollector(object):
         """执行一次告警判定与推送。"""
         cfg = ma.load_config()
         snap = self.snapshot()
-        alerts, measured = ma.evaluate_with_status(snap)
+        alerts = ma.evaluate(snap)
         if self._alert_state is None:
             self._alert_state = ma.AlertState()
 
@@ -1488,28 +1488,15 @@ class MonitorCollector(object):
         # ⚠️ v1.1.87：去抖键从 metric 改成 (metric, subkey) ——
         #    硬盘健康是**逐盘逐项**判定（sda 的 UDMA CRC 与 sdb 的重映射扇区
         #    是两条独立告警），只按 metric 清会互相干扰。
-        #
-        # ★ v1.1.99（老板截图：静默期 86400 秒仍连推 3 条同级别告警）：
-        #   必须区分「指标**真的回落**到门限以下」与「指标**本轮没采到数**」。
-        #   老实现只要「该指标不在告警列表里」就一律 update_normal()，
-        #   而 update_normal() 会把**静默期记录**（_sent）一起清掉 ——
-        #   ⇒ storage / temp / diskHealth 采集偶发失败时，
-        #     静默期被绕过 ⇒ 下次超限立即重推（实机 16:35~16:36 连推 3 条）。
-        #   正解：用 evaluate_with_status 返回的「本轮有数据的指标集合」判定：
-        #     · 有数据但没超限 ⇒ **确认回落** ⇒ 清静默期记录（新的告警周期）
-        #     · 本轮无数据   ⇒ **只是缺数据** ⇒ 只清 _level，**保留静默期记录**
         def _akey(a):
             return "%s|%s" % (a.get("metric"), a.get("subkey") or "")
 
         active = set(_akey(a) for a in picked)
         for key in list(self._alert_state.active_metrics()):
-            if key in active:
-                continue
-            confirmed = key in measured
-            self._alert_state.update_normal(
-                key.split("|", 1)[0],
-                (key.split("|", 1)[1] if "|" in key else ""),
-                confirmed=confirmed)
+            if key not in active:
+                self._alert_state.update_normal(
+                    key.split("|", 1)[0],
+                    (key.split("|", 1)[1] if "|" in key else ""))
 
         if not picked or not cfg.get("enabled"):
             # 未启用推送时**仍然更新状态** ——

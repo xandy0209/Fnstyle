@@ -17,8 +17,6 @@
      → 'api/xxx' 会正确落到 index.cgi 之下（与 app.js 的 api('config') 同源）。 */
   var loaded = false;
   var loading = false;
-  /* 🔴 v1.1.95：被排队等待补跑的刷新请求（详见 load() 里的注释） */
-  var loadPending = false;
 
   function $(sel) { return document.querySelector(sel); }
   function esc(s) {
@@ -92,36 +90,15 @@
     var ps = item.ports || [];
     if (!ps.length) return '';
     return ps.map(function (p) {
-      var s = (p.public ? p.public : '—') + '→' + (p.private || '—') + '/' + (p.type || 'tcp');
-      /* 🔴 v1.1.96：host 网络模式没有 Docker 端口映射，
-         端口是「实测进程监听」或「容器声明」来的 ⇒ 标注来源，
-         不能让人误以为 Docker 做了端口转发。 */
-      if (p.source === 'listen') return s + '（实测监听）';
-      if (p.source === 'exposed') return s + '（容器声明）';
-      return s;
+      return (p.public ? p.public : '—') + '→' + (p.private || '—') + '/' + (p.type || 'tcp');
     }).join('，');
   }
 
-  function render(items, hidden) {
+  function render(items) {
     var box = $('#dockerAppList');
     if (!box) return;
-    /* 🔴 v1.1.97：被隐藏的辅助组件容器 —— 折叠成一行小字说明，
-       可展开看具体是哪些、为什么被隐藏（透明度优先，不藏得莫名其妙）。 */
-    var hiddenHtml = '';
-    if (hidden && hidden.length) {
-      var rows = hidden.map(function (h) {
-        return '<li><span class="di-h-name">' + esc(h.name || '(未命名)') +
-          '</span>' +
-          '<span class="di-h-img">' + esc(h.image || '') + '</span>' +
-          '<span class="di-h-reason">' + esc(h.reason || '辅助组件') + '</span></li>';
-      }).join('');
-      hiddenHtml = '<details class="di-hidden-box"><summary>已隐藏 ' +
-        hidden.length + ' 个辅助组件容器（不是可独立打开的应用）</summary>' +
-        '<ul>' + rows + '</ul></details>';
-    }
     if (!items.length) {
-      box.innerHTML = hiddenHtml +
-        '<div class="empty"><span class="ic">🐳</span>' +
+      box.innerHTML = '<div class="empty"><span class="ic">🐳</span>' +
         '未发现任何 Docker 应用<br>请先在 Docker 管理中创建容器</div>';
       return;
     }
@@ -144,29 +121,23 @@
             '</div>' +
             (portsText(it)
               ? '<div class="di-ports">端口：' + esc(portsText(it)) + '</div>'
-              : '<div class="di-ports dim">未检测到端口，请手动填写端口后再发布</div>') +
+              : '<div class="di-ports dim">未暴露端口，无法发布</div>') +
           '</div>' +
           '<div class="di-action">' +
-            /* 🔴 v1.1.96：端口输入框**始终渲染**。
-               老实现只在 suggestPort > 0 时才渲染输入框，且 p === 0 时
-               把「发布到桌面」按钮永久 disabled ⇒ host 网络模式的容器
-               （Docker 不做端口映射）根本没法发布。
-               现在：没探测到端口时给空输入框让用户手填，
-               填了就能发布。 */
-            '<span class="di-port-label">端口</span>' +
-            '<input class="di-port" type="number" min="1" max="65535" ' +
-              'placeholder="' + (p ? String(p) : '必填') + '" ' +
-              'value="' + (p ? p : '') + '"' +
-              (published ? ' disabled' : '') + '>' +
+            (p
+              ? '<span class="di-port-label">端口</span>' +
+                '<input class="di-port" type="number" min="1" max="65535" value="' + p + '"' +
+                (published ? ' disabled' : '') + '>'
+              : '') +
             (published
               ? '<span class="di-done">已在桌面</span>' +
                 '<button class="btn sm ghost" data-unpublish="' + esc(it.pkgName || '') + '">' +
                 '撤下</button>'
-              : '<button class="btn sm primary" data-publish="' + esc(name) + '">' +
-                '发布到桌面</button>') +
+              : '<button class="btn sm primary" data-publish="' + esc(name) + '"' +
+                (p ? '' : ' disabled') + '>发布到桌面</button>') +
           '</div>' +
         '</div>';
-    }).join('') + hiddenHtml;
+    }).join('');
   }
 
   function setStatus(text) {
@@ -175,17 +146,8 @@
   }
 
   function load() {
-    /* ⚠️🔴 v1.1.95 修复「发布成功但列表不刷新」：
-       原来的守卫是 `if (loading) return;` —— 发布成功后会 setTimeout(load,1200)
-       重新拉列表；若那一刻正好有一次 load() 在飞行中（首次加载还没回来），
-       这次重拉会被**静默丢弃** ⇒ 用户点了「发布到桌面」，按钮变成「已发布」，
-       但「已在桌面」徽标和「撤下」按钮永远不出现（实测要等 4 秒才出现，
-       而不少情况下根本不出现）。
-       正解：排队而不是丢弃 —— 有请求在飞就记一个 pending 标志，
-       当前请求结束后自动补跑一次。 */
-    if (loading) { loadPending = true; return; }
+    if (loading) return;
     loading = true;
-    loadPending = false;
     setStatus('正在读取 Docker 应用列表…');
     var box = $('#dockerAppList');
     if (box && !box.querySelector('.docker-item')) {
@@ -205,22 +167,12 @@
       var items = r.items || [];
       var running = 0;
       items.forEach(function (i) { if (i.state === 'running') running++; });
-      /* 🔴 v1.1.97：辅助组件容器已被后端过滤（老板要求
-         「不是真实应用的容器就不要呈现了」）⇒ 如实告知被隐藏了几个，
-         别让用户以为容器凭空消失。 */
-      var hidden = r.hidden || [];
-      var hiddenNote = hidden.length
-        ? '，已隐藏 ' + hidden.length + ' 个辅助组件容器'
-        : '';
       setStatus('共 ' + items.length + ' 个 Docker 应用（运行中 ' + running +
-        '，已停止 ' + (items.length - running) + '）' + hiddenNote);
-      render(items, hidden);
-      /* 🔴 补跑被排队的那次刷新（发布成功后触发的重拉就在这里） */
-      if (loadPending) { loadPending = false; setTimeout(load, 0); }
+        '，已停止 ' + (items.length - running) + '）');
+      render(items);
     }).catch(function (e) {
       loading = false;
       setStatus('读取失败：' + (e && e.message ? e.message : e));
-      if (loadPending) { loadPending = false; setTimeout(load, 0); }
     });
   }
 
@@ -228,22 +180,6 @@
     var item = btn.closest ? btn.closest('.docker-item') : null;
     var portInput = item ? item.querySelector('.di-port') : null;
     var port = portInput ? parseInt(portInput.value, 10) : 0;
-    /* 🔴 v1.1.96：端口为空时**直接拦下**并给出可执行的提示。
-       老实现把 port 传成 undefined 发给后端 → 后端自己挑一个端口，
-       在 host 网络模式下又会挑错（挑不到就报「没有暴露端口」）。
-       现在：必须显式填端口才允许发布。 */
-    if (!(port > 0) || port > 65535) {
-      setStatus('请先填写「' + name + '」的端口号再发布');
-      notify('请先填写端口号', 'err');
-      if (portInput) {
-        portInput.focus();
-        portInput.classList.add('di-port-err');
-        setTimeout(function () {
-          portInput.classList.remove('di-port-err');
-        }, 1600);
-      }
-      return;
-    }
     var orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = '发布中…';
@@ -251,18 +187,15 @@
 
     api('api/docker/publish', {
       method: 'POST',
-      body: { container: name, port: port },
+      body: { container: name, port: (port > 0 ? port : undefined) },
       timeout: 180000
     }).then(function (r) {
       if (r && r.success) {
         btn.textContent = '已发布';
         setStatus((r.message || '发布成功'));
         notify((r.message || '发布成功'), 'ok');
-        /* 🔴 v1.1.95：立刻重新拉列表，让「已在桌面」标记刷新。
-           旧实现是 setTimeout(load, 1200) —— 固定等 1.2 秒，
-           加上后端安装耗时，用户要等 4 秒以上才看到徽标（实测），
-           期间界面像卡住了一样。改成「立刻拉 + 有请求在飞就排队补跑」。 */
-        load();
+        /* 重新拉列表，让「已在桌面」标记刷新 */
+        setTimeout(load, 1200);
       } else {
         btn.disabled = false;
         btn.textContent = orig;
@@ -297,8 +230,7 @@
       if (r && r.success) {
         setStatus(r.message || '撤下成功');
         notify(r.message || '撤下成功', 'ok');
-        /* 🔴 v1.1.95：同 publish —— 立刻刷新，去掉固定延迟 */
-        load();
+        setTimeout(load, 1000);
       } else {
         btn.disabled = false;
         btn.textContent = orig;
