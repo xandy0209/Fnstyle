@@ -175,54 +175,6 @@ def main():
     rec("downloadUrl 取 .fpk 附件", bool(r and r.get("downloadUrl") ==
                                           "https://example.com/fnstyle_1.3.0_all.fpk"))
 
-    # ---------- 场景 ⑤：多行 changelog（v1.1.99 实机 bug 复现）----------
-    # 根因：旧版 parse_remote 用 TAB 分隔单行输出 5 字段，
-    #       而 changelog 是**多行文本** ⇒ 一行拆成多行 ⇒ 字段串位
-    #       ⇒ 实机 /api/version 的 latest 变成整段 changelog、
-    #          sha256 变成乱码 ⇒ 自动更新的哈希校验必然失败。
-    print("\n[场景5] 远程 changelog 含多行（v1.1.99 实机 bug 复现场景）")
-    multi_note = ("1.1.99：告警静默期彻底修复（三层根因）\n"
-                  "\n"
-                  "【一】根因三层：\n"
-                  "① update_normal 误清 _sent；\n"
-                  "② should_send 边沿分支无条件发；\n"
-                  "③ 去抖状态不持久化。\n"
-                  "\n"
-                  "【二】监控页四张卡片默认收缩。\n"
-                  "【三】「图片与壁纸」默认路径显示修复。")
-    multi = {
-        "version": "9.9.9",
-        "releaseDate": "2026-11-29T18:20:00+08:00",
-        "downloadUrl": "https://example.com/fnstyle_9.9.9_all.fpk",
-        "changelog": multi_note,
-        "sha256": "f" * 64,
-    }
-    Srv.payload = json.dumps(multi, ensure_ascii=False).encode("utf-8")
-    port = free_port()
-    httpd = HTTPServer(("127.0.0.1", port), Srv)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        r = run_cgi("http://127.0.0.1:%d/version.json" % port,
-                    "http://127.0.0.1:9/never")
-    finally:
-        httpd.shutdown()
-    rec("返回合法 JSON", isinstance(r, dict), str(r)[:120] if r is not None else "解析失败")
-    rec("latest 精确等于 9.9.9（未被 changelog 污染）",
-        bool(r and r.get("latest") == "9.9.9"),
-        "latest=%r" % (r or {}).get("latest", "")[:80])
-    rec("downloadUrl 未串位",
-        bool(r and r.get("downloadUrl") == multi["downloadUrl"]),
-        "downloadUrl=%r" % (r or {}).get("downloadUrl", "")[:80])
-    rec("releaseDate 未串位",
-        bool(r and r.get("releaseDate") == multi["releaseDate"]),
-        "releaseDate=%r" % (r or {}).get("releaseDate", "")[:80])
-    rec("sha256 未串位（必须是 64 位 hex）",
-        bool(r and r.get("sha256") == "f" * 64),
-        "sha256=%r" % (r or {}).get("sha256", "")[:80])
-    rec("changelog 完整保留多行内容",
-        bool(r and r.get("changelog") == multi_note),
-        "changelog 长度=%s" % len((r or {}).get("changelog", "") or ""))
-
     passed = sum(1 for _, ok, _ in results if ok)
     total = len(results)
     print("\n===== 自动更新检查验证：%d/%d 通过 =====" % (passed, total))

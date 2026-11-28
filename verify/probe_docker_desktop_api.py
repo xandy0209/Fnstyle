@@ -12,7 +12,6 @@
 """
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -65,21 +64,6 @@ def check(name, cond, extra=""):
         print("  ✗ %s %s" % (name, extra))
 
 
-def _code_only(src):
-    """剔除 Python 注释后的源码。
-
-    ⚠️ 断言必须查**代码**而非全文 —— 源码注释里复述「老实现怎么错的」
-       是正常的（有教学价值），全文匹配会假红。
-    """
-    out = []
-    for ln in src.split("\n"):
-        st = ln.strip()
-        if st.startswith("#"):
-            continue
-        out.append(ln.split("  #")[0] if "  #" in ln else ln)
-    return "\n".join(out)
-
-
 def get(url):
     with urllib.request.urlopen(url, timeout=30) as r:
         return json.loads(r.read().decode())
@@ -125,8 +109,7 @@ def main():
         check("返回 success", r.get("success") is True, r)
         check("available=true", r.get("available") is True, r)
         items = r.get("items") or []
-        # 🔴 v1.1.97：mock 5 个容器，moontv-kvrocks 是辅助组件 ⇒ 可见 4 个
-        check("列出 4 个可见容器（辅助组件被过滤）", len(items) == 4, len(items))
+        check("列出 3 个容器", len(items) == 3, len(items))
         names = sorted(i["name"] for i in items)
         check("含已停止容器 pansouweb", "pansouweb" in names, names)
         check("含运行中容器 openlist", "openlist" in names, names)
@@ -138,21 +121,8 @@ def main():
         ps = [i for i in items if i["name"] == "pansouweb"][0]
         check("pansouweb 状态=exited", ps["state"] == "exited", ps)
         check("pansouweb 端口=8888", ps["suggestPort"] == 8888, ps)
-        # ★ 老板要求：辅助组件容器不呈现
-        check("★ 辅助组件 moontv-kvrocks 不在 items 里",
-              "moontv-kvrocks" not in names, names)
-        # ★ 但要如实告知被隐藏了几个（不静默消失）
-        check("返回 hiddenCount=1", r.get("hiddenCount") == 1, r.get("hiddenCount"))
-        hidden = r.get("hidden") or []
-        check("hidden 明细含 kvrocks 名称",
-              any(h.get("name") == "moontv-kvrocks" for h in hidden), hidden)
-        check("hidden 明细带原因",
-              bool(hidden and hidden[0].get("reason")), hidden)
-        # ★ 无端口但无证据的容器仍保留
-        st = [i for i in items if i["name"] == "standalone"]
-        check("standalone（无端口无依赖）仍保留", len(st) == 1, names)
-        if st:
-            check("standalone suggestPort=0", st[0]["suggestPort"] == 0, st[0])
+        kv = [i for i in items if i["name"] == "moontv-kvrocks"][0]
+        check("无端口容器 suggestPort=0", kv["suggestPort"] == 0, kv)
     except Exception as e:
         check("T1 容器列表", False, repr(e))
 
@@ -198,20 +168,6 @@ def main():
         check("不存在的容器被拒", r.get("success") is False, r)
     except Exception as e:
         check("T5 不存在容器", False, repr(e))
-
-    print("\n[T5b] POST /api/docker/publish（辅助组件容器 ⇒ 必须被拒）")
-    # 🔴 v1.1.97：老板要求「不是真实应用的容器就不要呈现了」。
-    #    光在列表里过滤不够 —— 直接 POST 也要拦一道，否则可绕过。
-    try:
-        r = post(base + "/api/docker/publish",
-                 {"container": "moontv-kvrocks", "port": 6666})
-        check("辅助组件容器被拒", r.get("success") is False, r)
-        check("拒绝原因说明不是可独立打开的应用",
-              "不是可独立打开的应用" in (r.get("error") or r.get("message") or ""), r)
-        check("拒绝原因提到依赖关系",
-              "依赖" in (r.get("error") or r.get("message") or ""), r)
-    except Exception as e:
-        check("T5b 辅助组件被拒", False, repr(e))
 
     print("\n[T6] POST /api/docker/publish（指定标题与端口）")
     try:
@@ -366,119 +322,6 @@ def main():
               '("wizard", "uninstall")' in src, "")
         check("wizard 候选路径含 target 层",
               '("target", "wizard", "uninstall")' in src, "")
-
-        # 🔴🔴 2026-11-29 老板纠错：承载页**不许在 NAS 上留任何文件**。
-        #    老实现每次访问都往 /vol1/1000/.nas-probe/ 写 cgi-hit-<app>.log
-        #    ⇒ 违反「我在 NAS 上产生的一切文件收尾必须全删」的铁律。
-        #    ⚠️ 断言必须查**可执行代码**而非全文 ——
-        #       源码注释里复述「为什么删掉日志」是正常的，全文匹配会假红。
-        try:
-            import docker_desktop as _dd3
-            cgi_src = _dd3.cgi_redirect("fnstyle-dk-x", "X", "/app/x/")
-            # 只取 CGI 脚本的**可执行部分**（跳过注释行与 heredoc 里的 HTML）
-            shell_lines = []
-            in_html = False
-            for ln in cgi_src.split("\n"):
-                if ln.startswith("cat <<"):
-                    in_html = True
-                    shell_lines.append(ln)   # 保留 heredoc 起始行
-                    continue
-                if in_html:
-                    if ln.strip() == "HTMLEOF":
-                        in_html = False
-                    continue
-                st = ln.strip()
-                if st.startswith("#") or not st:
-                    continue
-                shell_lines.append(st)
-            shell_code = "\n".join(shell_lines)
-            check("CGI 可执行部分不含写文件命令",
-                  not any(op in shell_code for op in (">", ">>", "touch", "mkdir")),
-                  shell_code[:300])
-            check("CGI 可执行部分不含 nas-probe / cgi-hit",
-                  "nas-probe" not in shell_code and "cgi-hit" not in shell_code, "")
-            check("CGI 可执行部分只有 printf + cat",
-                  shell_code.count("printf") == 2 and "cat" in shell_code,
-                  shell_code[:300])
-        except Exception as e:
-            check("cgi_redirect 可渲染", False, repr(e))
-
-        # 🔴🔴 2026-11-29 老板实测：标题栏按钮**跑到别的窗口**去了。
-        #    根因：`window.top.document.querySelector('.trim-ui__app-layout--header')`
-        #    取的是**全文档第一个** header —— fnOS 多窗口并存时，
-        #    DOM 顺序/时序决定命中哪个窗口 ⇒ 行为不确定。
-        #    回归点：不得再用「取第一个 header」的方式定位。
-        #    ⚠️ 同样只查**代码**，注释里复述老代码是正常的。
-        try:
-            import docker_desktop as _dd4
-            js = re.search(r"<script>(.*?)</script>",
-                           _dd4.SHELL_HTML, re.S).group(1)
-            # 剔除**所有**注释（含 /* ... */ 块注释的中间行）再断言，
-            # 否则注释里复述老代码会造成假红。
-            js_code = re.sub(r"/\*.*?\*/", "", js, flags=re.S)
-            js_code = re.sub(r"//[^\n]*", "", js_code)
-            # 🔴 元凶代码：`window.top.document.querySelector(header)` —— 取全文档第一个。
-            #    合法用法只有两种：限定在**窗口容器**内查（own./node.），
-            #    或 querySelectorAll + 按标题匹配。
-            #    ⇒ 断言「不存在以 d./document. 直接 querySelector 取 header 的代码」
-            bare = [ln.strip() for ln in js_code.split("\n")
-                    if "querySelector('.trim-ui__app-layout--header')" in ln
-                    and ".querySelector" in ln
-                    and ("d." in ln or "document." in ln
-                         or "window.top.document" in ln)]
-            check("JS 不再裸取全文档第一个 header", not bare, bare[:3])
-            check("JS 存在按窗口归属精确定位的逻辑",
-                  "findOwningWindow" in js_code and "frameElement" in js_code, "")
-            check("JS 存在按标题文本降级匹配", "MY_TITLE" in js_code, "")
-            check("JS 存在残留按钮清理逻辑",
-                  "data-shell-actions" in js_code and "strays" in js_code, "")
-            check("JS 注入超时后仍会重试",
-                  "settled" in js_code and "2000" in js_code, "")
-        except Exception as e:
-            check("SHELL_HTML JS 可解析", False, repr(e))
-
-        # 🔴🔴🔴 2026-11-29 实测铁证（清理旧壳应用时抓到）：
-        #    `appcenter-cli uninstall` **失败时退出码是 0**，错误只打 stdout：
-        #        RC=0
-        #        [Info]Uninstall checking
-        #        [Error]Failed to uninstall openlist, please uninstall it from Web UI.
-        #    ⇒ 只看退出码会把失败判成成功 → 谎报成功 + wizard 剥离不触发。
-        #    回归点：判定成功必须同时看输出文本。
-        check("存在 _cli_uninstall_succeeded 判定函数",
-              "def _cli_uninstall_succeeded" in src, "")
-        check("卸载成功判定不再只依赖退出码",
-              "ok = rc == 0" not in _code_only(src)
-              and "ok = _cli_uninstall_succeeded(rc, text)" in _code_only(src),
-              "")
-        check("成功判定会识别 Error 标记",
-              r"\[Error\]" in src and "Failed to" in src, "")
-        check("卸载后校验不再只依赖退出码",
-              "if rc != 0:\n        return False" in src, "")
-
-        # 🔴🔴 2026-11-29 实测铁证：`appcenter-cli list` 的真实输出是**表格文本**，
-        #    不是 JSON ⇒ 老的 JSON 解析必然失败 → 退回字符串匹配 → 恒判「已卸载」
-        #    ⇒ 卸载后校验形同虚设。
-        check("已装列表校验支持表格文本格式",
-              "│" in src and "split(\"│\")" in src, "")
-        check("已装列表校验按列精确匹配（不误伤前缀相同的包名）",
-              "names[0] == appname" in src, "")
-        check("已装列表校验不再用带双引号的 JSON 式匹配",
-              'r\'"%s"\' % re.escape(appname)' not in src
-              and 'r"\\"%s\\"" % re.escape(appname)' not in src, "")
-
-        # mock 必须贴近真实：表格格式 + 失败退出码 0
-        mock_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                 "fixtures", "dockermock", "bin",
-                                 "appcenter-cli")
-        try:
-            mock_src = open(mock_path, encoding="utf-8").read()
-            check("mock 的 list 输出表格文本（与真实一致）",
-                  "APP NAME" in mock_src and "DISPLAY NAME" in mock_src, "")
-            check("mock 的 uninstall 失败时退出码为 0（与真实一致）",
-                  "[Error]Failed to uninstall" in mock_src
-                  and "exit 0" in mock_src, "")
-        except Exception as e:
-            check("mock 可读", False, repr(e))
 
         if os.path.exists(tmp_fpk):
             os.remove(tmp_fpk)

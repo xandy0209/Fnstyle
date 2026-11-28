@@ -1,11 +1,9 @@
 {
-  "version": "1.1.100",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.100/fnstyle_1.1.100_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.100/fnstyle_1.1.100_all.fpk",
-  "changelog": "1.1.100：修复「自动更新清单解析串位」—— changelog 多行导致版本号/哈希字段被污染。\n\n【现象】v1.1.99 装到 NAS 后，/api/version 返回的 latest 是**整段 changelog 文本**、sha256 是换行后的乱码、downloadUrl 里也混进了 changelog。\n【影响】自动更新的 **sha256 校验必然失败** ⇒ 用户点「检查更新」能看到版本号，但真正下载+校验那一步会挂 ⇒ 更新功能实际不可用。\n【根因】index.cgi 的 parse_remote() 用 **TAB 分隔**把 5 个字段拼成**单行**输出：\n  · ① version\n  · ② downloadUrl\n  · ③ releaseDate\n  · ④ changelog ← **老板要求的详尽 changelog 满是换行**\n  · ⑤ sha256\n  changelog 里只要有一个换行，这行就被拆成多行 ⇒ shell 侧 cut -f4 只取到第一行，**后面的行串到后面的字段** ⇒ 字段整体错位。\n【修复】parse_remote() 改为**逐字段 base64 编码、一行一个**（5 行）⇒ 任意内容（换行 / TAB / 引号）都不会串位；parse_manifest() 相应改为按行取 + base64 -d 解码。\n【顺带】① parse_remote 增加对 url 字段的兜底（原先只认 downloadUrl）；② version.json 补上 releaseDate 字段（原先只有 publishedAt，导致发布日期取不到）。\n【验证】新增 verify/probe_version_parse.py（21 项，含从 index.cgi 里抠出真实函数体执行的行为断言 + 「TAB 法确实会串位」的反向验证）；verify/verify_update_check.py 增加场景 ⑤（多行 changelog 端到端），22/22 通过。\n\n【未改动】告警静默期、监控页卡片折叠、图片与壁纸默认路径三项功能与 v1.1.99 完全一致。",
-  "sha256": "79d645c00630ec688743fb307f20dcbb51467cc660cf6efbf45b12a743d67056",
-  "size": 1618930,
-  "releaseDate": "2026-11-29T19:30:00+08:00",
-  "publishedAt": "2026-11-29T19:30:00+08:00",
-  "md5": "55a1eab687a14aba781b213165a87cb1"
+  "version": "1.1.92",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.92/fnstyle_1.1.92_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.92/fnstyle_1.1.92_all.fpk",
+  "changelog": "1.1.92：修复「Docker 应用发布桌面」发布的桌面图标点了打不开的问题，并补充「撤下桌面入口」能力。【现象】发布成功后桌面出现图标，但点击后应用打不开；应用中心里该条目状态卡在 start，没有应用服务信息。【根因】同名旧应用卸载不掉——历史版本生成的壳应用包内含 wizard/uninstall，fnOS 据此判定「需要自定义向导参数」，直接拒绝命令行卸载；而 install-fpk 对已安装应用是空操作，于是装回的还是那个带向导的旧包，fnOS 对它不注册应用服务（应用状态卡在 start、应用服务的 is_non_manual_stop 被置为真 → 服务列表过滤掉它 → 桌面图标点不开）。另外包内带 wizard/uninstall 时 fnOS 会跳过应用服务注册，这类包即使装成功也永远点不开，新版已不再打包向导卸载文件，卸载提示改挂在命令回调上。【本次修复】① 卸载前遍历全部候选路径剥离向导卸载文件——实测 fnOS 解包后向导文件在「包根」的 wizard/ 目录，不在 target/ 下（之前只试 target 一层 → 永远找不到 → 卸载一直被拦）；② 卸载后独立校验应用是否真的从已装列表消失，未卸干净则中止本次发布并给出明确提示，不再装回旧包后谎报成功；③ 安装后校验应用服务表里是否已登记服务行，缺失即判定失败并说明原因；④ 剥离向导文件时记录删除了哪些路径，便于排查。【新增能力】已发布的桌面入口支持「撤下」按钮（二次确认后执行），只移除桌面图标与应用中心条目，并同步清理桌面登记，**不会删除同名的 Docker 容器与其数据**。【未改动】其余功能与 v1.1.91 完全一致。",
+  "sha256": "bfdbf95f155ea2a09a940e8b2db02489ed9dfc47dba09114c1fe776720076dea",
+  "size": 1548917,
+  "publishedAt": "2026-11-25T16:14:48.516781+08:00"
 }

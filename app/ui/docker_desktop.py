@@ -77,6 +77,9 @@ WORK_DIR_CANDIDATES = (
     "/tmp/fnstyle-docker-desktop",
 )
 
+# 承载页访问日志（老板约定的中间产物目录，只写一次不追加）
+CGI_LOG_DIR = "/vol1/1000/.nas-probe"
+
 # fnOS 应用中心 CLI（NAS 本机预装）
 APPCENTER_CLI_CANDIDATES = ("/usr/local/bin/appcenter-cli", "appcenter-cli")
 
@@ -122,19 +125,18 @@ def list_containers(include_stopped=True):
     🔴 运行中 + 已停止**都列出**（老板明确要求）→ 用 `docker ps -a`。
     ⚠️ `docker ps` 默认只返回运行中 → 漏掉已停止的容器。
 
-    返回三元组：(可见容器列表, 错误信息, 被隐藏的辅助组件容器列表)
-      可见项结构：
+    返回结构：
       [{"id","name","image","state","status","ports":[{public,private,type}],
         "networks","project","icon","created"}]
     """
     cli = _docker_cli()
     if not cli:
-        return [], "找不到 docker 命令（Docker 服务可能未安装或未运行）", []
+        return [], "找不到 docker 命令（Docker 服务可能未安装或未运行）"
 
     args = [cli, "ps", "-a", "--format", "{{json .}}"]
     rc, out, err = _run(args, timeout=25)
     if rc != 0:
-        return [], "docker ps 失败：%s" % (err.strip() or out.strip() or "未知错误"), []
+        return [], "docker ps 失败：%s" % (err.strip() or out.strip() or "未知错误")
 
     items = []
     for line in out.split("\n"):
@@ -150,21 +152,7 @@ def list_containers(include_stopped=True):
     # 端口映射走 `docker inspect`（ps 的 PORTS 列是文本，不可靠）
     if items:
         _fill_ports(cli, items)
-
-    # 🔴🔴 2026-11-29 老板反馈（截图）：
-    #    「像这种容器其实不是一个真实的应用，类似这种不是真实应用的容器
-    #      （可能是辅助真实应用的其他的容器）就不要呈现了」
-    #    ⇒ 过滤掉被判定为**辅助组件**的容器（判据见 `_detect_helper_container`）。
-    #
-    #    实机样本：moontv-kvrocks（apache/kvrocks）—— 只声明 6666/tcp 但
-    #    **一个都没映射**（宿主 127.0.0.1:6666 连接被拒），且被 moontv-core
-    #    通过 compose `depends_on` 依赖 ⇒ 是 core 的组件，不是能独立打开的应用。
-    #
-    #    ★ 被过滤的项**不丢弃**，放进 `hidden` 一并返回 ⇒ 前端可提示
-    #      「已隐藏 N 个辅助组件容器」，用户不会以为容器凭空消失了。
-    hidden = [it for it in items if it.get("isHelper")]
-    visible = [it for it in items if not it.get("isHelper")]
-    return visible, "", hidden
+    return items, ""
 
 
 def _normalize_container(obj):
@@ -185,238 +173,6 @@ def _normalize_container(obj):
     }
 
 
-def _proc_listen_ports(pid):
-    """反查某个宿主进程**真实监听**的 TCP 端口。
-
-    🔴🔴 2026-11-29 实测（host 网络模式容器端口提取的正解）：
-       `network_mode: host` 的容器，Docker **不做任何端口映射** ⇒
-       `NetworkSettings.Ports` 与 `HostConfig.PortBindings` **全是空的**
-       ⇒ 老实现只能报「未暴露端口，无法发布」。
-       但 host 模式下容器进程**就在宿主机上**（`State.Pid` 是宿主 PID），
-       它的监听 socket 也会出现在宿主的 `/proc/net/tcp*` 里。
-
-       做法（纯标准库，NAS 实测有效）：
-         ① 读 `/proc/<pid>/fd/*` 的符号链接 → 拿到 `socket:[<inode>]` 集合；
-         ② 扫 `/proc/net/tcp` 与 `/proc/net/tcp6`，取 `st == 0A`（LISTEN）的行，
-            用 inode 反查端口。
-       ⇒ 得到的是**该进程自己**监听的端口，不会把宿主其它服务算进来。
-
-    实测样本（trackferry，pid=2952）：
-       socket inodes = ['22489', '6015648']
-       /proc/net/tcp6  port 18561  inode 22489   ← 与 `ss` 的
-       `users:(("trackferry",pid=2952,fd=19))` 完全一致。
-
-    ⚠️ 需要 root 才能读别人的 `/proc/<pid>/fd` —— 本服务以 root 运行，
-       但仍做了「读不到就返回空列表」的降级，绝不抛异常。
-
-    返回 sorted 的端口号列表（升序）；读不到返回 []。
-    """
-    try:
-        pid = int(pid)
-    except Exception:
-        return []
-    if pid <= 0:
-        return []
-
-    # ① 收集该进程持有的 socket inode
-    inodes = set()
-    fd_dir = "/proc/%d/fd" % pid
-    try:
-        names = os.listdir(fd_dir)
-    except Exception:
-        return []
-    for name in names:
-        try:
-            link = os.readlink(os.path.join(fd_dir, name))
-        except Exception:
-            continue
-        m = re.match(r"socket:\[(\d+)\]", link)
-        if m:
-            inodes.add(m.group(1))
-    if not inodes:
-        return []
-
-    # ② 在 /proc/net/tcp{,6} 里按 inode 反查 LISTEN 端口
-    ports = set()
-    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(path, "r") as f:
-                f.readline()  # 跳过表头
-                for line in f:
-                    parts = line.split()
-                    if len(parts) < 10:
-                        continue
-                    # parts[3] 是状态，0A = TCP_LISTEN
-                    if parts[3] != "0A":
-                        continue
-                    if parts[9] not in inodes:
-                        continue
-                    try:
-                        port = int(parts[1].rsplit(":", 1)[1], 16)
-                    except Exception:
-                        continue
-                    if 0 < port < 65536:
-                        ports.add(port)
-        except Exception:
-            continue
-    return sorted(ports)
-
-
-def _detect_helper_container(name, data, net_cfg, host_cfg, has_real_port,
-                             dependents):
-    """判断一个容器是否只是**辅助组件**（不是能独立打开的真实应用）。
-
-    🔴🔴 2026-11-29 老板反馈（截图）：卡片里出现了 `moontv-kvrocks`
-       （apache/kvrocks，KV 数据库），老板原话——
-       「像这种容器其实不是一个真实的应用，类似这种不是真实应用的容器
-         （可能是辅助真实应用的其他的容器）就不要呈现了」。
-
-    【判据（客观可验证，不靠猜名字）】—— 实机取证（NAS root 通道）：
-
-    | 容器 | NetworkSettings.Ports | 宿主可直连? | 结论 |
-    |---|---|---|---|
-    | trackferry (host) | `{}` | YES (18561→200) | 真实应用 |
-    | openlist | 5244 有映射 / 5245 为 `null` | YES (5244→200) | 真实应用 |
-    | pansouweb | 80→8888 有映射 / 443 为 `null` | YES (8888→200) | 真实应用 |
-    | moontv-core | 3000 有映射 | YES (3000→307) | 真实应用 |
-    | **moontv-kvrocks** | **只有 `6666/tcp: null`** | **NO (拒绝连接)** | **辅助组件** |
-
-    ★ 关键陷阱：**不能简单按「有 null 就过滤」** ——
-      openlist 的 5245、pansouweb 的 443 也是 `null`，但它们是**真实应用**
-      （同一个容器里另有一个真实映射端口）。
-      ⇒ 正确判据是「**所有**端口都没有真实映射」。
-
-    【两条证据，缺一不可】
-      ① **没有任何宿主可达端口**：
-         `NetworkSettings.Ports` 里每一项的值都是 `null`（Docker 声明了
-         端口但**没做映射**），且 `HostConfig.PortBindings` 也为空
-         ⇒ 该端口在**宿主上根本连不上**（实测 127.0.0.1:6666 → Connection refused）
-         ⇒ 发布成桌面图标，点了必然打不开。
-         （host 网络模式的容器不适用：它本来就直接共享宿主网络栈。）
-
-      ② **被别的容器依赖**（compose 标签）：
-         `com.docker.compose.depends_on` 出现在**别人**的标签里，
-         说明它是某个真实应用的组件。
-         实测 `moontv-core` 的
-         `depends_on=moontv-kvrocks:service_started:false` ⇒ kvrocks 是 core 的组件。
-
-    ★ 为什么两条要配合：只靠 ① 会误伤「没做端口映射但用户想手动填端口」的容器；
-      只靠 ② 会漏掉「用 docker run 起的、没有 compose 标签」的辅助容器。
-      两条同时成立 ⇒ 一定是「只服务于别人」的组件 ⇒ 隐藏。
-
-    【最终判定规则】
-      · 有宿主可达端口（Docker 真映射）⇒ **一定保留**（哪怕它被别人依赖，
-        那种情况说明两个容器对外都提供独立服务）。
-      · host 网络模式 ⇒ **一定保留**（它天然共享宿主网络栈，端口可达）。
-      · 无宿主可达端口 **且** 被别的容器依赖 ⇒ 隐藏（组件铁证）。
-      · 无宿主可达端口 **且** 声明了端口但一个都没映射 ⇒ 隐藏
-        （发布出去点了必然打不开 —— 实测 127.0.0.1:6666 → Connection refused）。
-      · 无宿主可达端口 **且** 连端口都没声明 **且** 没人依赖它 ⇒ 保留
-        （无任何证据表明它是组件，不武断过滤）。
-
-    参数 dependents：{服务名/容器名: [依赖它的服务名...]}（由调用方一次扫描得出）
-    返回 (是否辅助组件, 说明文字)。
-    """
-    if has_real_port:
-        # ① 有宿主可达端口 ⇒ 一定不是纯辅助组件
-        return False, ""
-
-    net_mode = host_cfg.get("NetworkMode") or ""
-    if net_mode == "host":
-        # host 模式共享宿主网络栈 ⇒ 端口天然可达，不算辅助组件
-        return False, ""
-
-    # ---- 声明了哪些端口？（三处取并集）----
-    ports_raw = net_cfg.get("Ports") or {}
-    bindings = host_cfg.get("PortBindings") or {}
-    exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
-    declared = set()
-    for pkey in (ports_raw or {}):
-        declared.add(str(pkey))
-    for pkey in (bindings or {}):
-        declared.add(str(pkey))
-    for pkey in (exposed or {}):
-        declared.add(str(pkey))
-
-    # ---- 复查：确认确实一个宿主可达端口都没有 ----
-    # （has_real_port 已经从 net/bindings 两侧收过真映射，这里再兜一次，
-    #   防止调用方传入的 has_real_port 不完整）
-    for binds in (ports_raw or {}).values():
-        if binds:
-            return False, ""
-    for binds in (bindings or {}).values():
-        for b in (binds or []):
-            try:
-                if int(b.get("HostPort") or 0) > 0:
-                    return False, ""
-            except Exception:
-                continue
-
-    # ---- ② 被别的容器依赖？----
-    labels = (data.get("Config") or {}).get("Labels") or {}
-    svc = (labels.get("com.docker.compose.service") or "").strip()
-    who = []
-    for key in (svc, name):
-        if key and key in (dependents or {}):
-            for w in dependents[key]:
-                if w not in who:
-                    who.append(w)
-    if who:
-        return True, "辅助组件（被 %s 依赖）" % "、".join(who[:3])
-
-    # ---- ①成立（声明了端口但一个都没映射）+ ②不成立 ----
-    # ★ 老板的口径是「不是真实应用的容器就不要呈现」——
-    #   端口在宿主上完全连不通 ⇒ 发布了也点不开 ⇒ 隐藏。
-    if declared:
-        return True, "无宿主可达端口"
-
-    # 连端口都没声明，也看不出被谁依赖 ⇒ 无任何证据 ⇒ 保留，不武断过滤
-    return False, ""
-
-
-def _build_dependents_map(container_data):
-    """从已 inspect 的容器数据建立「谁被谁依赖」的映射。
-
-    🔴 2026-11-29：用于识别「辅助组件容器」。
-       compose 的 `depends_on` 是**单向**的：core 声明依赖 kvrocks，
-       但 kvrocks 自己没有 depends_on ⇒ 光看 kvrocks 自己的标签看不出来。
-       ⇒ 必须扫**所有**容器，收集别人标签里提到的服务名。
-
-    ⚠️ 参数是**已经 inspect 好的数据列表**（[(name, data), ...]），
-       不再自己调 docker —— 避免同一批容器被 inspect 两遍（N 次多余子进程调用）。
-
-    ★ 键的构造：`depends_on` 里写的可能是 **compose 服务名**（`kvrocks`），
-      也可能是**容器名**（`moontv-kvrocks`）—— 实机两种写法都见过。
-      ⇒ 同一个被依赖目标**同时**按这两种键登记，查询时两种都试。
-
-       返回 {被依赖名: [依赖它的服务名, ...]}
-    """
-    dependents = {}
-
-    def _reg(key, who):
-        if not key:
-            return
-        bucket = dependents.setdefault(key, [])
-        if who and who not in bucket:
-            bucket.append(who)
-
-    for name, data in container_data or []:
-        labels = (data.get("Config") or {}).get("Labels") or {}
-        svc = (labels.get("com.docker.compose.service") or "").strip()
-        dep = labels.get("com.docker.compose.depends_on") or ""
-        who = svc or name
-        for part in dep.split(","):
-            part = part.strip()
-            if not part:
-                continue
-            # "moontv-kvrocks:service_started:false" → "moontv-kvrocks"
-            target = part.split(":")[0].strip()
-            if not target:
-                continue
-            _reg(target, who)
-    return dependents
-
-
 def _fill_ports(cli, items):
     """用 docker inspect 补齐端口映射与网络模式。
 
@@ -428,12 +184,7 @@ def _fill_ports(cli, items):
     ⚠️ 逐个按**容器名** inspect（不用 ID 批量）：
        批量 inspect 一次失败就全盘皆输，且部分 Docker 版本对
        已停止容器的短 ID 支持不一致 → 按名字最稳。
-
-    🔴 2026-11-29：额外做**辅助组件容器识别**（老板反馈 moontv-kvrocks
-       这类「只服务于别人的容器」不该呈现）⇒ 见 `_detect_helper_container`。
     """
-    # ---- 阶段一：逐个 inspect，缓存原始数据 + 建立依赖表 ----
-    cache = []
     for it in items:
         name = it.get("name")
         if not name:
@@ -453,14 +204,7 @@ def _fill_ports(cli, items):
         real_name = str(data.get("Name") or "").lstrip("/")
         if real_name and real_name != name.lstrip("/"):
             continue
-        cache.append((it, data))
 
-    # 依赖表（谁被谁依赖）—— 复用阶段一已 inspect 的数据，零额外子进程调用
-    dependents = _build_dependents_map(
-        [(it.get("name") or "", data) for it, data in cache])
-
-    # ---- 阶段二：逐个算端口 + 判辅助组件 ----
-    for it, data in cache:
         host_cfg = data.get("HostConfig") or {}
         net_cfg = data.get("NetworkSettings") or {}
         ports = []
@@ -489,80 +233,10 @@ def _fill_ports(cli, items):
         _collect(net_cfg.get("Ports"))
         # ② 已停止容器的配置映射（PortBindings）
         _collect(host_cfg.get("PortBindings"))
-
-        # ★ 是否有**宿主真正可达**的端口（Docker 真的做了映射）。
-        #   上面两项收集到的都是「无 source 字段」= 真映射。
-        #   下面的 listen / exposed 兜底**不算**真映射 ——
-        #   它们对 bridge 模式容器不代表宿主可达（只有 host 模式才天然可达）。
-        has_real_port = bool(ports)
-
-        net_mode = host_cfg.get("NetworkMode") or ""
-
-        # 🔴🔴 2026-11-29（老板反馈「trackferry 实际是有端口的」）：
-        #    `network_mode: host` 的容器 Docker **不做端口映射**
-        #    ⇒ 上面两处全是空的 ⇒ 必然落到「未暴露端口，无法发布」。
-        #    补充两级规则（按可信度从高到低）：
-        #
-        #    ★ 规则 A（最可信）：**进程级实测** —— host 模式下容器进程就在
-        #      宿主机上，`State.Pid` 是宿主 PID ⇒ 读它的 socket inode，
-        #      在 `/proc/net/tcp{,6}` 里反查它**真正**监听的端口。
-        #      实测 trackferry → 18561，与 `ss` 的
-        #      `users:(("trackferry",pid=2952,fd=19))` 完全一致。
-        #
-        #    ★ 规则 B（兜底）：容器**声明**的 `Config.ExposedPorts`
-        #      （trackferry 声明了 18561/tcp）。这是 Dockerfile 里
-        #      `EXPOSE` 出来的端口，在 host 模式下**就是**容器监听端口。
-        #      但它可能与实际监听不符（如只声明未真正绑定）⇒ 只在前者
-        #      拿不到时使用，且在 ports 上打标记区分来源。
-        #
-        #    ⚠️ 两种来源都要标记 `source`，前端要如实告诉用户
-        #       「这是怎么测出来的」，不能让人以为 Docker 做了映射。
-        if not ports and net_mode == "host":
-            pid = (data.get("State") or {}).get("Pid") or 0
-            live = _proc_listen_ports(pid)
-            for p in live:
-                ports.append({"public": p, "private": p, "type": "tcp",
-                              "source": "listen"})
-            if not ports:
-                # 规则 B：读 Config.ExposedPorts
-                exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
-                for pkey in exposed:
-                    try:
-                        priv = int(str(pkey).rsplit("/", 1)[0])
-                    except Exception:
-                        continue
-                    ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
-                    if ptype != "tcp" or not (0 < priv < 65536):
-                        continue
-                    ports.append({"public": priv, "private": priv,
-                                  "type": "tcp", "source": "exposed"})
-        # 非 host 模式但也映射不出来（异常容器）→ 同样用声明端口兜底
-        elif not ports:
-            exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
-            for pkey in exposed:
-                try:
-                    priv = int(str(pkey).rsplit("/", 1)[0])
-                except Exception:
-                    continue
-                ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
-                if ptype != "tcp" or not (0 < priv < 65536):
-                    continue
-                ports.append({"public": priv, "private": priv,
-                              "type": "tcp", "source": "exposed"})
-
         ports.sort(key=lambda x: (x["public"], x["private"]))
         it["ports"] = ports
-        it["networks"] = net_mode or it.get("networks", "")
+        it["networks"] = host_cfg.get("NetworkMode") or it.get("networks", "")
         it["icon"] = ""
-
-        # ---- 🔴 辅助组件容器识别（老板反馈 moontv-kvrocks 不该呈现）----
-        # 判定完成后打标记，**由调用方决定是否过滤**（列表层过滤，
-        # 发布层拒绝）⇒ 判定与呈现分离，便于排查。
-        is_helper, helper_reason = _detect_helper_container(
-            it.get("name") or "", data, net_cfg, host_cfg,
-            has_real_port, dependents)
-        it["isHelper"] = bool(is_helper)
-        it["helperReason"] = helper_reason
 
 
 # ---------------------------------------------------------------------------
@@ -775,74 +449,13 @@ SHELL_HTML = """<!doctype html>
               ├ div (46px) 最大化  x=1158
               └ div (46px) 关闭    x=1204
      → 做法：在控制按钮组**前面** insertBefore 两个按钮 → 视觉上就在「缩小」左侧。
-
-     🔴🔴 2026-11-29 老板实测纠错：**按钮会跑到别的窗口去**。
-        原实现用 `window.top.document.querySelector('.trim-ui__app-layout--header')`
-        —— 取的是**整个文档里第一个** header。fnOS 桌面是**多窗口并存**的
-        （截图里 FnStyle 窗口 + OpenList 窗口同时开着），哪个窗口的 iframe
-        先执行、DOM 里谁排前面，都是**时序/顺序决定**的 ⇒
-        按钮被注入到「另一个窗口」的标题栏上。
-        图1：OpenList 有按钮 / FnStyle 空；图2：反过来 —— 典型的不确定行为。
-
-     ✅ 正解（三级精确定位，逐级降级）：
-        ① 首选 `window.frameElement` —— 承载页自己所在的 iframe 元素，
-           它的**父链**里一定能找到「装着本 iframe 的那个窗口容器」；
-           找到该容器内的 header ⇒ 100% 精确，不可能跑到别的窗口。
-        ② 退而求其次：按**应用标题文本**在所有 header 里匹配
-           （fnOS 标题栏左侧就是应用名）。
-        ③ 都不行 ⇒ **宁可不注入**（保持窗口干净），
-           也不要乱注到别的窗口去 —— 宁可少个按钮，不可按钮错位。
      */
   var INJECT_ID = '__shell_actions__{appname}';
-  var MY_TITLE = {title_js};
-
-  function doc() {{
-    try {{ return window.top.document; }} catch(e) {{ return null; }}
-  }}
-
-  /* ① 从本 iframe 往上找：找到包含本 iframe 的窗口容器 */
-  function findOwningWindow() {{
-    var d = doc();
-    if (!d) return null;
-    var fe = null;
-    try {{ fe = window.frameElement; }} catch(e) {{ fe = null; }}
-    if (!fe) return null;
-    var node = fe;
-    var guard = 0;
-    while (node && guard < 30) {{
-      guard++;
-      // 命中窗口容器：内部含 app-layout--header
-      if (node.querySelector && node.querySelector('.trim-ui__app-layout--header')) {{
-        return node;
-      }}
-      node = node.parentNode;
-    }}
-    return null;
-  }}
 
   function findHeader() {{
-    var d = doc();
-    if (!d) return null;
-
-    // ① 精确：自身所属窗口容器里的 header
-    var own = findOwningWindow();
-    if (own) {{
-      var h = own.querySelector('.trim-ui__app-layout--header');
-      if (h) return h;
-    }}
-
-    // ② 降级：按标题文本匹配
-    var all = d.querySelectorAll('.trim-ui__app-layout--header');
-    for (var i = 0; i < all.length; i++) {{
-      var t = all[i].querySelector('.trim-ui__app-layout--header-title');
-      var txt = t ? (t.textContent || '').replace(/\\s+/g, '') : '';
-      if (txt && MY_TITLE && txt.indexOf(MY_TITLE.replace(/\\s+/g, '')) >= 0) {{
-        return all[i];
-      }}
-    }}
-
-    // ③ 绝不兜底到「第一个 header」—— 那正是按钮跑错窗口的元凶
-    return null;
+    try {{
+      return window.top.document.querySelector('.trim-ui__app-layout--header');
+    }} catch(e) {{ return null; }}
   }}
 
   function buildActions() {{
@@ -879,8 +492,6 @@ SHELL_HTML = """<!doctype html>
   }}
 
   function tryInject() {{
-    var d = doc();
-    if (!d) return false;
     var hdr = findHeader();
     if (!hdr) return false;
     // 右区 = header 里含 svg 的那个子元素（即控制按钮组）
@@ -891,20 +502,7 @@ SHELL_HTML = """<!doctype html>
       if (c !== titleEl && c.querySelector('svg')) {{ ctrlZone = c; break; }}
     }}
     if (!ctrlZone) return false;
-
-    // 🔴🔴 清理**跑到别的窗口**去的残留按钮（老板 2026-11-29 实测）。
-    //    旧实现取「全文档第一个 header」，会把按钮注入到别的窗口；
-    //    修正后本窗口不再有，但历史残留还在别的窗口里 ⇒ 必须主动清掉，
-    //    否则老板会看到「FnStyle 窗口里冒出一组 OpenList 的按钮」。
-    var strays = d.querySelectorAll('[data-shell-actions]');
-    for (var j = 0; j < strays.length; j++) {{
-      var st = strays[j];
-      if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) {{
-        if (st.parentNode) st.parentNode.removeChild(st);
-      }}
-    }}
-
-    var old = d.getElementById(INJECT_ID);
+    var old = window.top.document.getElementById(INJECT_ID);
     if (old && old.parentNode === ctrlZone) return true;
     if (old) old.parentNode.removeChild(old);
     var acts = buildActions();
@@ -914,36 +512,19 @@ SHELL_HTML = """<!doctype html>
   }}
 
   var tries = 0;
-  var settled = false;
-  function showFallback() {{
-    if (settled) return;
-    settled = true;
-    // 🔴 兜底工具条只在**确实找不到本窗口标题栏**时显示。
-    bar.classList.add('fallback');
-    fw.style.top = '36px';
-    fw.style.height = 'calc(100% - 36px)';
-  }}
-
   function tick() {{
     tries++;
     if (tryInject()) {{
       bar.classList.remove('fallback');   // 注入成功 → 隐藏兜底工具条，iframe 铺满
-      fw.style.top = '0';
-      fw.style.height = '100%';
-      settled = true;
       return;
     }}
     if (tries < 40) {{
       setTimeout(tick, 150);
     }} else {{
       // 40 × 150ms = 6s 仍未找到标题栏 → 启用兜底工具条
-      showFallback();
-      // 🔴🔴 2026-11-29 修正：超时后**继续低频重试**。
-      //    原实现超时就永久放弃 —— 「首次打开」时 fnOS 窗口还没建好，
-      //    标题栏往往 6s 后才出现 ⇒ 首次永远降级、重开却正常，
-      //    这正是老板截图里两次打开表现不一致的另一半原因。
-      //    改成：超时后降级 + 每 2s 再试一次，成功就把兜底条收回去。
-      setTimeout(function() {{ tick(); }}, 2000);
+      bar.classList.add('fallback');
+      fw.style.top = '36px';
+      fw.style.height = 'calc(100% - 36px)';
     }}
   }}
   setTimeout(tick, 30);
@@ -960,24 +541,23 @@ SHELL_HTML = """<!doctype html>
 def cgi_redirect(appname, title, target):
     """同源 CGI 承载页。
 
-    🔴🔴 2026-11-29 老板纠错：**承载页不许在 NAS 上留任何文件**。
-       原实现每次访问都往 /vol1/1000/.nas-probe/ 写 cgi-hit-<app>.log
-       （「只写一次不追加」也只是限制体积，文件本身仍是残留）
-       ⇒ 直接删掉整个日志机制，承载页**纯输出 HTML**，零落盘。
-       老板铁律：我在 NAS 上产生的一切文件/缓存，收尾必须全部删除。
+    ⚠️ 首次访问打一行标记到 /vol1/1000/.nas-probe/（老板约定的中间产物目录），
+       **只写一次，不追加** —— 承载页每次访问都会被触发，追加会让日志无限膨胀。
     """
     body = SHELL_HTML.format(title=title, target=target, appname=appname,
-                             target_js=json.dumps(target),
-                             title_js=json.dumps(title))
+                             target_js=json.dumps(target))
     return """#!/bin/bash
 # 桌面入口承载页：顶部标题栏（刷新 / 新标签页）+ iframe 内嵌 %s
-# 🔴 不写任何日志/标记文件 —— 承载页访问不得在 NAS 上留下残留。
+LOG="%s/cgi-hit-%s.log"
+LOG_DIR="$(dirname "$LOG")"
+mkdir -p "$LOG_DIR" 2>/dev/null
+[ -f "$LOG" ] || echo "$(date '+%%F %%T') first-hit" > "$LOG" 2>/dev/null
 printf 'Content-Type: text/html; charset=utf-8\\r\\n'
 printf 'Cache-Control: no-store\\r\\n\\r\\n'
 cat <<'HTMLEOF'
 %s
 HTMLEOF
-""" % (target, body)
+""" % (target, CGI_LOG_DIR, appname, body)
 
 
 def _add_file(tf, name, data, mode=0o644):
@@ -1020,487 +600,8 @@ def make_placeholder_icon(rgb=(120, 160, 240)):
             + chunk(b"IEND", b""))
 
 
-# ════════════════════════════════════════════════════════════════════════
-# 图标抓取与转换（零第三方依赖）
-#
-# 🔴🔴 为什么必须自己写、且只能用标准库：
-#   NAS（fnOS）上**实测**（2026-11-29 v1.1.94）：
-#     ❌ PIL / cairosvg / cairo —— 全部没有
-#     ❌ rsvg-convert / convert / magick / inkscape —— 全部没有
-#     ❌ Chrome / Chromium —— 没有
-#   ⇒ 只剩 Python 3.11 标准库（zlib / struct / urllib）可用。
-#   ⇒ 所以：ICO 解码、PNG 编码、缩放，**全部纯 Python 手写**。
-#
-# 🔴 效果对照（2026-11-28 老板那版手工壳应用）：
-#   昨晚的 OpenList / PanSou / LunaTV / TrackFerry 四个桌面图标
-#   **外观各不相同** —— OpenList 用官方矢量渲染、其余取容器 favicon。
-#   本模块就是把同一套做法搬进软件（详见 fetch_container_icon）。
-# ════════════════════════════════════════════════════════════════════════
-
-_ICON_FETCH_TIMEOUT = 12          # 单次 HTTP 抓取超时（秒）
-_ICON_FETCH_RETRIES = 2           # 重试次数
-
-# 🔴 应用官方提供的 PNG 图标（外网）—— **必须按容器名绑定**。
-#    存在的理由：OpenList 的 favicon 指向 **SVG**（res.oplist.org/logo/logo.svg），
-#    而 NAS 上**没有任何 SVG 渲染器**（实测无 rsvg-convert / cairo / Chrome）
-#    ⇒ 只能退到同站的 PNG 版本（实测 1024×1024 真 PNG，35KB）。
-#    NAS 出网正常（自动更新检查能访问 GitHub raw，已实测）。
-#
-# 🔴🔴 2026-11-29 铁律：**兜底必须按容器名绑定，不能无差别套用**。
-#    老实现是一张全局列表 ⇒ 任何容器抓不到图标都会拿到 **OpenList 的 LOGO**
-#    （探针实测：空 server 也返回了 oplist 图标）⇒ 张冠李戴。
-#    正解：key 必须是容器名（docker container 的 name），
-#          匹配不上就**不给兜底**，如实降级为占位图。
-_EXTERNAL_ICON_FALLBACKS = {
-    "openlist": [
-        "https://res.oplist.org/logo/logo.png",
-    ],
-}
-
-
-def _parse_icon_links(html_bytes):
-    """从 HTML 里解析图标链接（<link rel="icon"> / apple-touch-icon）。
-
-    🔴 SPA 类应用（openlist / pansouweb 等）任何路径都回 index.html ⇒
-       靠猜路径永远抓不到图标，**真正的地址写在 HTML 的 <link> 里**。
-       优先挑 PNG（可直接用），其次 apple-touch-icon，最后才是 SVG。
-
-    返回绝对 URL 列表（保持出现顺序，去重）。
-    """
-    import re as _re
-    try:
-        text = html_bytes.decode("utf-8", "replace")
-    except Exception:
-        return []
-    out = []
-    for m in _re.finditer(r'<link[^>]+>', text, _re.I):
-        tag = m.group(0)
-        if not _re.search(r'rel\s*=\s*["\']?[^"\'>]*\bicon\b', tag, _re.I):
-            continue
-        hm = _re.search(r'href\s*=\s*["\']([^"\']+)["\']', tag, _re.I)
-        if not hm:
-            continue
-        href = hm.group(1).strip()
-        if not href or href.startswith("data:"):
-            continue
-        if href.startswith("//"):
-            href = "http:" + href
-        elif href.startswith("/"):
-            # 相对根路径 → 补上容器基址（调用方会再拼，这里返回原样 + 标记）
-            out.append(href)
-        elif not href.startswith("http"):
-            out.append(href)
-        else:
-            out.append(href)
-    # 去重（保序）
-    seen = set()
-    uniq = []
-    for h in out:
-        if h not in seen:
-            seen.add(h)
-            uniq.append(h)
-    return uniq
-
-
-def _png_chunk(tag, data):
-    """PNG 数据块：长度 + 类型 + 数据 + CRC32。"""
-    import struct
-    import zlib
-    body = tag + data
-    return struct.pack(">I", len(data)) + body + struct.pack(
-        ">I", zlib.crc32(body) & 0xFFFFFFFF)
-
-
-def encode_png_rgba(width, height, rows):
-    """把 RGBA 行数据编码成 PNG 字节（纯标准库）。
-
-    rows: 可迭代对象，每个元素是长度为 width*4 的 bytes（RGBA）。
-    """
-    import struct
-    import zlib
-    raw = b"".join(b"\x00" + r for r in rows)
-    return (b"\x89PNG\r\n\x1a\n"
-            + _png_chunk(b"IHDR",
-                         struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
-            + _png_chunk(b"IDAT", zlib.compress(raw, 9))
-            + _png_chunk(b"IEND", b""))
-
-
-def decode_png_rgba(data):
-    """解析 PNG → (width, height, rows)。支持 8 位 RGBA / RGB / 灰度 / 调色板。
-
-    ⚠️ 只处理**非隔行**、位深 8 的常见情形（favicon 基本都是这类）；
-       其余情况返回 None（调用方降级）。
-    """
-    import struct
-    import zlib
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        return None
-    pos = 8
-    width = height = 0
-    depth = color = 0
-    idat = []
-    palette = b""
-    trns = b""
-    while pos + 8 <= len(data):
-        ln = struct.unpack(">I", data[pos:pos + 4])[0]
-        tag = data[pos + 4:pos + 8]
-        body = data[pos + 8:pos + 8 + ln]
-        if tag == b"IHDR":
-            width, height, depth, color = struct.unpack(">IIBB", body[:10])
-            if body[12] != 0:          # interlace != 0 → 不支持
-                return None
-        elif tag == b"PLTE":
-            palette = body
-        elif tag == b"tRNS":
-            trns = body
-        elif tag == b"IDAT":
-            idat.append(body)
-        elif tag == b"IEND":
-            break
-        pos += 12 + ln
-    if not width or not height or depth != 8:
-        return None
-    try:
-        raw = zlib.decompress(b"".join(idat))
-    except Exception:
-        return None
-
-    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
-    if channels is None:
-        return None
-    stride = width * channels
-    if len(raw) < (stride + 1) * height:
-        return None
-
-    rows = []
-    prev = bytearray(stride)
-    pos = 0
-    for _y in range(height):
-        ft = raw[pos]
-        pos += 1
-        line = bytearray(raw[pos:pos + stride])
-        pos += stride
-        # 反滤波（PNG 的 5 种滤波器）
-        if ft == 1:
-            for i in range(channels, stride):
-                line[i] = (line[i] + line[i - channels]) & 0xFF
-        elif ft == 2:
-            for i in range(stride):
-                line[i] = (line[i] + prev[i]) & 0xFF
-        elif ft == 3:
-            for i in range(stride):
-                a = line[i - channels] if i >= channels else 0
-                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
-        elif ft == 4:
-            for i in range(stride):
-                a = line[i - channels] if i >= channels else 0
-                c = prev[i - channels] if i >= channels else 0
-                b = prev[i]
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                line[i] = (line[i] + pr) & 0xFF
-        rows.append(bytes(line))
-        prev = line
-
-    # 统一转成 RGBA
-    out = []
-    for line in rows:
-        rgba = bytearray()
-        if color == 6:
-            rgba += line
-        elif color == 2:
-            for x in range(width):
-                rgba += bytes((line[x * 3], line[x * 3 + 1], line[x * 3 + 2], 255))
-        elif color == 0:
-            for x in range(width):
-                g = line[x]
-                rgba += bytes((g, g, g, 255))
-        elif color == 4:
-            for x in range(width):
-                g = line[x * 2]
-                rgba += bytes((g, g, g, line[x * 2 + 1]))
-        elif color == 3:
-            for x in range(width):
-                idx = line[x]
-                r = g = b = 0
-                if palette and idx * 3 + 2 < len(palette):
-                    r, g, b = palette[idx * 3:idx * 3 + 3]
-                a = trns[idx] if idx < len(trns) else 255
-                rgba += bytes((r, g, b, a))
-        out.append(bytes(rgba))
-    return width, height, out
-
-
-def ico_to_png(ico_bytes):
-    """ICO → PNG（纯标准库）。
-
-    🔴 两个必须踩准的坑：
-      ① ICO 里每个条目可能是**内嵌 PNG**（新版 favicon），也可能��
-         **BMP/DIB**（老式 favicon）。
-      ② BMP/DIB 的 biHeight 是「图像高 × 2」——上半是 XOR 图像、
-         下半是 AND 掩码；且 biHeight 为负表示**顶行在前**（上下颠倒）。
-         ⚠️ 不除以 2 会得到 32x64 这种「竖着拉长」的错图。
-      ③ AND 掩码是 1bpp，每行按 4 字节对齐；掩码位为 1 表示**透明**。
-    """
-    import struct
-    if not ico_bytes or ico_bytes[:4] != b"\x00\x00\x01\x00":
-        return None
-    try:
-        count = struct.unpack("<H", ico_bytes[4:6])[0]
-    except Exception:
-        return None
-    entries = []
-    for i in range(count):
-        off = 6 + i * 16
-        if off + 16 > len(ico_bytes):
-            break
-        w, h, _nc, _r, _pl, bpp, size, dptr = struct.unpack(
-            "<BBBBHHII", ico_bytes[off:off + 16])
-        entries.append((w or 256, h or 256, bpp, size, dptr,
-                        ico_bytes[dptr:dptr + size]))
-    if not entries:
-        return None
-
-    # ① 优先用内嵌 PNG（保真最好）
-    for w, h, _bpp, _size, _dptr, data in sorted(entries, key=lambda e: -e[0]):
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return data
-
-    # ② 退到 BMP/DIB，逐像素解 BGRA
-    for w, h, _bpp, _size, _dptr, data in sorted(entries, key=lambda e: -e[0]):
-        if len(data) < 40:
-            continue
-        hdr_size = struct.unpack("<I", data[:4])[0]
-        if hdr_size < 40:
-            continue
-        bw, bh = struct.unpack("<ii", data[4:12])
-        _planes, bpp = struct.unpack("<HH", data[12:16])
-        img_size = struct.unpack("<I", data[20:24])[0]
-        if bpp not in (24, 32):
-            continue
-        pal_n = struct.unpack("<I", data[32:36])[0]
-        off = hdr_size + pal_n * 4
-        W = bw if bw > 0 else w
-        flip = bh < 0
-        H = abs(bh) // 2 if bh else h          # ⚠️ 见文件头注释②
-        if W <= 0 or H <= 0:
-            continue
-        # 🔴 XOR 图像每行按 **4 字节对齐**（24bpp 时每行 W*3 需补齐）。
-        xor_stride = ((W * (bpp // 8)) + 3) // 4 * 4
-        xor_bytes = xor_stride * H
-        # 🔴🔴 AND 掩码是 **1 bit/pixel**，每行 ceil(W/32)*4 字节，
-        #    **行数 = 图像行数 H**（不是 ceil(H/32) —— 掩码不按 32 行分块）。
-        #    ⚠️ 曾误写成 (H+31)//32 ⇒ 掩码只取到 1 行 ⇒ 索引越界 IndexError。
-        mask_row_bytes = ((W + 31) // 32) * 4
-        mask_rows = H
-        mask = b""
-        if img_size and img_size > xor_bytes:
-            mask = data[off + xor_bytes:off + xor_bytes
-                        + mask_row_bytes * mask_rows]
-        rows = []
-        ok = True
-        for y in range(H):
-            dy = (H - 1 - y) if flip else y
-            base = off + dy * xor_stride
-            row = bytearray()
-            for x in range(W):
-                p = base + x * (bpp // 8)
-                if p + bpp > len(data):
-                    ok = False
-                    break
-                if bpp == 32:
-                    b, g, r, a = (data[p], data[p + 1], data[p + 2], data[p + 3])
-                else:
-                    b, g, r, a = (data[p], data[p + 1], data[p + 2], 255)
-                if mask:
-                    mi = (y // 8) * mask_row_bytes + (x // 8)
-                    if mi < len(mask):
-                        mb = mask[mi]
-                        if (mb >> (7 - (x % 8))) & 1:
-                            a = 0
-                row += bytes((r, g, b, a))
-            if not ok:
-                break
-            rows.append(bytes(row))
-        if rows and len(rows) == H:
-            return encode_png_rgba(W, H, rows)
-    return None
-
-
-def resize_png_nearest(png_bytes, target):
-    """把 PNG 缩放到 target×target（最近邻，纯标准库）。
-
-    ⚠️ 用最近邻而不是双线性 —— 目的不是好看，而是**图标放大后不糊**；
-       32→256 这种 8 倍放大，最近邻能保住边缘的锐利度。
-    """
-    parsed = decode_png_rgba(png_bytes)
-    if not parsed:
-        return None
-    w, h, rows = parsed
-    if w == target and h == target:
-        return png_bytes
-    out = []
-    for y in range(target):
-        sy = min(h - 1, y * h // target)
-        src = rows[sy]
-        row = bytearray()
-        for x in range(target):
-            sx = min(w - 1, x * w // target)
-            row += src[sx * 4:sx * 4 + 4]
-        out.append(bytes(row))
-    return encode_png_rgba(target, target, out)
-
-
-def _http_fetch(url, timeout=_ICON_FETCH_TIMEOUT):
-    """抓一个 URL 的字节。跟随重定向（OpenList 的 favicon 会 302 到外网）。"""
-    import urllib.request
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; FnStyle/1.0)",
-        "Accept": "image/*,*/*;q=0.8",
-    })
-    opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
-    with opener.open(req, timeout=timeout) as resp:
-        return resp.read(), resp.headers.get("Content-Type") or ""
-
-
-def fetch_container_icon(port, candidates=None, container=None):
-    """从容器暴露的端口抓取真实图标。
-
-    返回 (png_bytes, 说明) ；失败返回 (None, 失败原因)。
-
-    参数：
-      port       容器在宿主机上的端口
-      candidates 候选路径（None → 用默认列表）
-      container  容器名（用于**按名绑定**的外网官方图标兜底）
-
-    🔴 抓取顺序（与 2026-11-28 老板那版手工壳应用一致）：
-       ① 容器静态目录里的 PNG 图标（PWA 图标，**分辨率最高**，优先）
-       ② /favicon.ico（ICO）
-       ③ /favicon.png、/logo.png 等常见 PNG 路径
-       ④ /apple-touch-icon.png（iOS 风格的 PNG，一般 180×180）
-
-    ⚠️ SVG 不做光栅化 —— NAS 上没有任何 SVG 渲染器（实测无 rsvg/cairo/Chrome），
-       纯 Python 光栅化 SVG 不可靠 ⇒ 命中 SVG 时**继续找下一个 PNG 候选**，
-       实在没有才降级为占位图。
-    """
-    if not port:
-        return None, "容器没有暴露端口"
-    port = int(port)
-    # 🔴 抓图标连的是**容器在宿主机上的端口**。
-    #    服务端跑在 NAS 上 → 127.0.0.1 即宿主机（正确）。
-    #    本机调试 / 单元测试 → 用 FNSTYLE_DOCKER_HOST 覆盖成 NAS 地址。
-    host = (os.environ.get("FNSTYLE_DOCKER_HOST") or "127.0.0.1").strip()
-    base = "http://%s:%d" % (host or "127.0.0.1", port)
-    if candidates is None:
-        candidates = [
-            "/icons/icon-192x192.png",
-            "/icons/icon-512x512.png",
-            "/icons/android-chrome-192x192.png",
-            "/icons/apple.png",
-            "/apple-touch-icon.png",
-            "/apple-touch-icon-precomposed.png",
-            "/favicon/favicon.ico",
-            "/favicon.png",
-            "/logo.png",
-            "/favicon.ico",
-            "/favicon",
-        ]
-    tried = []
-    for path in candidates:
-        url = base + path
-        try:
-            data, ctype = _http_fetch(url)
-        except Exception as e:
-            tried.append("%s(%s)" % (path, type(e).__name__))
-            continue
-        if not data or len(data) < 64:
-            tried.append("%s(空)" % path)
-            continue
-        ctype = (ctype or "").lower()
-        # PNG 直取
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return data, "PNG %s" % path
-        # ICO → PNG
-        if data[:4] == b"\x00\x00\x01\x00" or "icon" in ctype:
-            png = ico_to_png(data)
-            if png:
-                return png, "ICO→PNG %s" % path
-            tried.append("%s(ICO解码失败)" % path)
-            continue
-        # SVG —— 无法光栅化，跳过继续找
-        if "svg" in ctype or data[:5].lower() == b"<?xml" or b"<svg" in data[:400].lower():
-            tried.append("%s(SVG无法光栅化)" % path)
-            continue
-        tried.append("%s(未知类型 %s)" % (path, ctype or "?"))
-
-    # ---- 兜底②：从首页 HTML 里解析 <link rel="icon"> / apple-touch-icon ----
-    # 🔴 SPA 类应用（如 openlist）任何路径都回 index.html ⇒ 上面必然全空。
-    #    真正���图标地址写在 HTML 的 <link> 里 ⇒ 必须去解析。
-    try:
-        html, _ct = _http_fetch(base + "/")
-    except Exception:
-        html = b""
-    for href in _parse_icon_links(html):
-        # 🔴 相对路径要补基址；绝对路径（含 // 开头）原样用。
-        if href.startswith("//"):
-            full = "http:" + href
-        elif href.startswith("http"):
-            full = href
-        else:
-            full = base + (href if href.startswith("/") else "/" + href)
-        try:
-            data, ctype = _http_fetch(full)
-        except Exception:
-            continue
-        if not data or len(data) < 64:
-            continue
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return data, "PNG(HTML解析) %s" % href
-        if data[:4] == b"\x00\x00\x01\x00":
-            png = ico_to_png(data)
-            if png:
-                return png, "ICO→PNG(HTML解析) %s" % href
-
-    # ---- 兜底③：应用自带的官方 PNG 图标（外网）—— **按容器名绑定** ----
-    # 🔴 OpenList 的 favicon 指向外网 SVG（res.oplist.org/logo/logo.svg），
-    #    NAS 上没有任何 SVG 渲染器 ⇒ 退到同站的 PNG 版本。
-    #    实测 https://res.oplist.org/logo/logo.png = 1024×1024 真 PNG。
-    # 🔴🔴 绑定是**硬要求**：不按容器名匹配 ⇒ 任何容器都会拿到 OpenList 的
-    #    LOGO（张冠李戴）。匹配不上就**不给兜底**，如实失败。
-    ext_list = []
-    if container:
-        cname = str(container).strip().lower()
-        ext_list = list(_EXTERNAL_ICON_FALLBACKS.get(cname) or [])
-    for ext_url in ext_list:
-        try:
-            data, ctype = _http_fetch(ext_url)
-        except Exception:
-            continue
-        if data and data[:8] == b"\x89PNG\r\n\x1a\n":
-            return data, "PNG(官方源) %s" % ext_url
-        tried.append("%s(外网不可达)" % ext_url)
-
-    return None, "未取到可用 PNG 图标（试过 %s）" % ", ".join(tried[:6])
-
-
-def build_icon_pair(port, container=None):
-    """返回 (icon_256_png, icon_64_png, 说明)。
-
-    抓不到真图标时**如实返回 None**，由调用方决定降级策略 ——
-    绝不用占位图冒充成功。
-    """
-    png, note = fetch_container_icon(port, container=container)
-    if not png:
-        return None, None, note
-    big = resize_png_nearest(png, 256) or png
-    small = resize_png_nearest(png, 64) or png
-    return big, small, note
-
-
 def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
-                    icon_png=None, gw_proxy_src=None, icon_64_png=None):
+                    icon_png=None, gw_proxy_src=None):
     """生成壳应用 fpk（同源网关形态）。
 
     参数：
@@ -1508,8 +609,7 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
       title    桌面显示名
       port     容器在宿主机上的端口
       out_path 输出 fpk 路径
-      icon_png 图标 PNG 字节（256×256；None → 用占位图）
-      icon_64_png 64×64 图标（None → 从 icon_png 缩放，再不行用同一个）
+      icon_png 图标 PNG 字节（None → 用占位图）
       gw_proxy_src gw_proxy.py 路径（None → 从 ui 目录找）
 
     返回 (ok, message)
@@ -1519,19 +619,6 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     if not re.match(r"^[a-z0-9][a-z0-9._-]{0,62}$", appname or ""):
         return False, "包名非法（只允许小写字母、数字、点、下划线、连字符）"
     icon = icon_png or make_placeholder_icon()
-    # 🔴 64 与 256 是**两种尺寸**，fnOS 桌面用 256、应用列表用 64。
-    #    老实现两份都写同一份字节 → 小尺寸会被拉伸糊。
-    #
-    # 🔴 2026-11-29 修正：**降级路径也必须保证两份尺寸正确**。
-    #    占位图本身只有 16×16 ⇒ 若直接写进 ICON_256.PNG，
-    #    桌面会把 16px 拉成 256px（糊的方块）⇒ 必须放大到目标尺寸。
-    icon64 = icon_64_png
-    if not icon64:
-        icon64 = resize_png_nearest(icon, 64) or icon
-    # 大图：优先用调用方给的；没给就从 icon 放大到 256（占位图也要放大）
-    icon256 = icon_png
-    if not icon256:
-        icon256 = resize_png_nearest(icon, 256) or icon
     if gw_proxy_src is None:
         cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "gw_proxy.py")
@@ -1565,12 +652,11 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
         _add_dir(tf, "ui")
         _add_dir(tf, "ui/images")
-        _add_file(tf, "ui/images/icon_256.png", icon256)
-        _add_file(tf, "ui/images/icon_64.png", icon64)
+        _add_file(tf, "ui/images/icon_256.png", icon)
+        _add_file(tf, "ui/images/icon_64.png", icon)
         _add_file(tf, "ui/gw_proxy.py", open(gw_proxy_src, "rb").read(), mode=0o755)
         body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
-                                 target_js=json.dumps(entry_url),
-                                 title_js=json.dumps(title))
+                                 target_js=json.dumps(entry_url))
         _add_file(tf, "ui/index.cgi",
                   cgi_redirect(appname, title, entry_url).encode(), mode=0o755)
         _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
@@ -1657,8 +743,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
         _add_dir(tf, "config")
         _add_file(tf, "config/privilege", b'{"defaults": {"run-as": "root"}}\n')
         _add_file(tf, "config/resource", b"{}\n")
-        _add_file(tf, "ICON.PNG", icon64)
-        _add_file(tf, "ICON_256.PNG", icon256)
+        _add_file(tf, "ICON.PNG", icon)
+        _add_file(tf, "ICON_256.PNG", icon)
         _add_file(tf, "manifest", manifest)
         _add_dir(tf, "wizard")
         _add_file(tf, "wizard/config", b"[]\n")
@@ -1770,32 +856,6 @@ def _strip_uninstall_wizard(appname):
     return True
 
 
-def _cli_uninstall_succeeded(rc, text):
-    """判断 `appcenter-cli uninstall` 是否**真的**成功。
-
-    🔴🔴 2026-11-29 实测铁证：fnOS 的 `appcenter-cli uninstall` 在**失败时
-       退出码依然是 0**，错误信息只打在 stdout：
-           RC=0
-           [Info]Uninstall checking
-           [Error]Failed to uninstall openlist, please uninstall it from Web UI.
-       ⇒ 只看退出码会把失败判成成功（→ 谎报成功、wizard 剥离不触发）。
-       正解：**退出码 + 输出文本**双条件，命中任何错误标记都不算成功。
-
-    成功标志：出现 "uninstall success"；或报「应用不存在」��目标已不在。
-    """
-    t = (text or "")
-    if re.search(r"\buninstall\s+success\b", t, re.I):
-        return True
-    # 明确的应用不存在 → 目标已不在，等价于「已卸载」
-    if re.search(r"10236|not\s*exist|不存在|is not installed", t, re.I):
-        return True
-    # 任何 Error / Failed 标记 ⇒ 失败（哪怕退出码是 0）
-    if re.search(r"\[Error\]|\[Fail\]|Failed to|failed to", t, re.I):
-        return False
-    # 没���成功标志也没错误标记：只在退出码非 0 时才判失败
-    return rc == 0
-
-
 def uninstall_app(appname, timeout=180, clean_db=False):
     """卸载已安装的壳应用（用于同名重发）。
 
@@ -1807,22 +867,11 @@ def uninstall_app(appname, timeout=180, clean_db=False):
         return False, "找不到 appcenter-cli"
     rc, out, err = _run([cli, "uninstall", appname], timeout=timeout)
     text = ((out or "") + (err or "")).strip()
-    ok = _cli_uninstall_succeeded(rc, text)
+    ok = rc == 0
     # 10236 / 不存在 也算「目标已不在」→ 视为成功
     if not ok and re.search(r"10236|not\s*exist|不存在", text, re.I):
         ok = True
-    # 🔴🔴🔴 2026-11-29 实测铁证（老板清理旧壳应用时抓到的）：
-    #    `appcenter-cli uninstall` 被向导参数拦时，**退出码是 0**，
-    #    错误只打在 stdout：
-    #        RC=0
-    #        [Info]Uninstall checking
-    #        [Error]Failed to uninstall openlist, please uninstall it from Web UI.
-    #    ⇒ 老实现 `ok = rc == 0` 会把**失败当成功** ⇒
-    #      ① 不进入 wizard 剥离分支（真正的修复根本没触发）；
-    #      ② 直接跳到结果校验，校验函数同样只看退出码 → 恒判「已卸载」
-    #         ⇒ **谎报成功**（接口返回 success:true，但应用根本没卸掉）。
-    #    正解：判定成功必须**同时**看退出码与输出文本，
-    #         出现 Error/Failed 一律不算成功。
+    # 🔴 被向导参数拦 → 删掉 wizard/uninstall 再重试一次
     if not ok and re.search(r"custom wizard|Web UI", text, re.I):
         try:
             _strip_uninstall_wizard(appname)
@@ -1830,14 +879,12 @@ def uninstall_app(appname, timeout=180, clean_db=False):
             pass
         rc2, out2, err2 = _run([cli, "uninstall", appname], timeout=timeout)
         text2 = ((out2 or "") + (err2 or "")).strip()
-        if _cli_uninstall_succeeded(rc2, text2):
+        if rc2 == 0:
             ok = True
             text = text2
         elif re.search(r"10236|not\s*exist|不存在", text2, re.I):
             ok = True
             text = text2
-        else:
-            text = (text + " || 重试后仍失败：" + text2).strip()
     # 🔴🔴 2026-11-29 实测：CLI 返回成功 **不代表** 应用真的卸掉了。
     #    `appcenter-cli uninstall` 在向导参数被拦时会返回非 0，
     #    但也存在「返回 0 却仍留在 app list」的情况。
@@ -1866,20 +913,7 @@ def uninstall_app(appname, timeout=180, clean_db=False):
 
 
 def _app_still_installed(appname, timeout=60):
-    """校验应用是否仍留在 appcenter 已装列表里。返回 True = 还在。
-
-    🔴🔴🔴 2026-11-29 实测铁证：`appcenter-cli list` 的真实输出**是表格文本**，
-       不是 JSON！
-           ┌──────────────────────┬──────────────┬─────────┬─────────┐
-           │       APP NAME       │ DISPLAY NAME │ VERSION │ STATUS  │
-           ├──────────────────────┼──────────────┼─────────┼─────────┤
-           │ openlist             │ OpenList     │ 1.0.0   │ running │
-           └──────────────────────┴──────────────┴─────────┴─────────┘
-       老实现只按 JSON 解析（`json.loads` 必失败）→ 退回字符串匹配
-       `re.search(r'"openlist"', text)` —— 而表格里**没有双引号**
-       ⇒ 恒返回 False ⇒ **卸载后校验形同虚设**，失败被误判为成功。
-       ⇒ 正解：同时支持**表格文本**与 JSON 两种格式。
-    """
+    """校验应用是否仍留在 appcenter 已装列表里。返回 True = 还在。"""
     cli = _appcenter_cli()
     if not cli:
         return False
@@ -1890,37 +924,22 @@ def _app_still_installed(appname, timeout=60):
     try:
         data = json.loads(out)
     except Exception:
-        data = None
-    if data is not None:
-        items = []
-        if isinstance(data, list):
-            items = data
-        elif isinstance(data, dict):
-            for key in ("list", "apps", "rows", "data"):
-                v = data.get(key)
-                if isinstance(v, list):
-                    items = v
-                    break
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            nm = str(it.get("appName") or it.get("name") or "")
-            if nm == appname:
-                return True
-        return False
-    # ---- 表格文本格式：取 APP NAME 列（第 1 列）做精确匹配 ----
-    #     行格式： "│ openlist             │ OpenList     │ 1.0.0   │ running │"
-    #     ⚠️ 必须按列切分后精确比对，不能整行包含 —— 否则
-    #        "openlist" 会命中 "fnstyle-dk-openlist" 那一行 ⇒ 误判「还在」。
-    for ln in (text or "").split("\n"):
-        if "│" not in ln:
+        # 解析不了就退回字符串匹配
+        return bool(re.search(r'"%s"' % re.escape(appname), text))
+    items = []
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for key in ("list", "apps", "rows", "data"):
+            v = data.get(key)
+            if isinstance(v, list):
+                items = v
+                break
+    for it in items:
+        if not isinstance(it, dict):
             continue
-        cols = [c.strip() for c in ln.split("│")]
-        # 首列（可能带前导空格表格边框空列）
-        names = [c for c in cols if c]
-        if not names:
-            continue
-        if names[0] == appname:
+        nm = str(it.get("appName") or it.get("name") or "")
+        if nm == appname:
             return True
     return False
 
@@ -1929,37 +948,16 @@ def _app_still_installed(appname, timeout=60):
 # 对外主入口
 # ---------------------------------------------------------------------------
 def pick_port(container):
-    """从容器端口里挑一个宿主机上可访问的端口。
+    """从容器端口映射里挑一个可用的宿主机端口。
 
-    🔴🔴 2026-11-29 修正（老板反馈「trackferry 实际是有端口的，
-       端口是 18561」但卡片显示「未暴露端口，无法发布」）：
-       原来只认 `ports` 里 Docker **真的做了映射**的项
-       （`public > 0`），而 `network_mode: host` 的容器 Docker
-       **从不做映射** ⇒ 永远挑不出端口。
-       现在 `_fill_ports` 已为 host 模式补上「进程实测监听端口」，
-       这里按**可信度**排序挑选：
-
-         ① source=listen  —— 实测进程真正监听的端口（最可信）
-         ② 无 source       —— Docker 真实端口映射
-         ③ source=exposed —— 容器声明的 EXPOSE 端口（兜底）
-
-       同一档内取**最小**端口（通常是主服务端口）。
+    规则：优先取 PublicPort > 0 的 TCP 端口；多个时取最小值（通常是主服务端口）。
     """
     ports = container.get("ports") or []
     tcp = [p for p in ports
            if (p.get("type") or "tcp") == "tcp" and int(p.get("public") or 0) > 0]
     if not tcp:
         return 0
-
-    def _rank(p):
-        src = p.get("source") or ""
-        if src == "listen":
-            return 0
-        if not src:
-            return 1
-        return 2
-
-    tcp.sort(key=lambda p: (_rank(p), int(p["public"])))
+    tcp.sort(key=lambda p: int(p["public"]))
     return int(tcp[0]["public"])
 
 
@@ -2080,43 +1078,17 @@ def publish_to_desktop(container_name, title=None, port=None,
                 ports.append({"public": pub, "private": priv, "type": ptype})
     ports.sort(key=lambda x: (x["public"], x["private"]))
 
-    # 🔴🔴 2026-11-29（老板反馈 trackferry 端口 18561 没提取出来）：
-    #    host 网络模式的容器 Docker 不做端口映射 ⇒ 上面两处都是空的。
-    #    老实现在这里只从 `Config.Cmd` 正则抠数字，而 trackferry 的
-    #    Cmd 是 ["serve"]（不含端口）⇒ 必然失败。
-    #    现在与 `_fill_ports` **同一口径**：
-    #      ① 实测进程监听端口（最可信）→ ② 声明的 ExposedPorts
-    #      → ③ Cmd 正则（最后兜底）
+    # host 网络模式的容器没有 Ports 映射 → 从命令行里找监听端口
     if not ports:
         host_mode = (host_cfg.get("NetworkMode") == "host")
         if host_mode:
-            pid = (data.get("State") or {}).get("Pid") or 0
-            live = _proc_listen_ports(pid)
-            for p in live:
-                ports.append({"public": p, "private": p, "type": "tcp",
-                              "source": "listen"})
-        if not ports:
-            exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
-            for pkey in exposed:
-                try:
-                    priv = int(str(pkey).rsplit("/", 1)[0])
-                except Exception:
-                    continue
-                ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
-                if ptype != "tcp" or not (0 < priv < 65536):
-                    continue
-                ports.append({"public": priv, "private": priv,
-                              "type": "tcp", "source": "exposed"})
-        if not ports:
             cmd_list = (data.get("Config") or {}).get("Cmd") or []
             cmd = " ".join(str(x) for x in cmd_list)
             m = re.search(r"\b(\d{2,5})\b", cmd)
             if m:
                 p = int(m.group(1))
                 if 1 < p < 65536:
-                    ports = [{"public": p, "private": p, "type": "tcp",
-                              "source": "cmd"}]
-        ports.sort(key=lambda x: (x["public"], x["private"]))
+                    ports = [{"public": p, "private": p, "type": "tcp"}]
 
     if port is None:
         tcp = [p for p in ports if p["type"] == "tcp"]
@@ -2125,24 +1097,6 @@ def publish_to_desktop(container_name, title=None, port=None,
     if port <= 0:
         return {"success": False,
                 "error": "容器 %s 没有暴露端口，无法生成桌面入口" % container_name}
-
-    # 🔴🔴 2026-11-29 老板反馈（截图）：
-    #    「像这种容器其实不是一个真实的应用……就不要呈现了」
-    #    ⇒ 发布路径**也**要拦一道，不能只靠前端列表过滤
-    #      （否则直接 POST api/docker/publish 仍能发布辅助组件）。
-    #
-    #    ★ 复用 `list_containers()` 的判定结果 ⇒ 列表与发布**同一口径**
-    #      （铁律：两处路径的判断必须一致，不能各判各的）。
-    try:
-        _vis, _err, _hidden = list_containers(include_stopped=True)
-    except Exception:
-        _hidden = []
-    for h in (_hidden or []):
-        if (h.get("name") or "") == str(container_name).lstrip("/"):
-            reason = h.get("helperReason") or "无宿主可达端口"
-            return {"success": False,
-                    "error": "容器 %s 不是可独立打开的应用（%s），已跳过发布"
-                              % (container_name, reason)}
 
     # ---- ② 定包名与标题 ----
     base = safe_appname(container_name)
@@ -2160,25 +1114,8 @@ def publish_to_desktop(container_name, title=None, port=None,
     fpk_path = os.path.join(wdir, "%s.fpk" % appname)
     desc = "%s 的桌面入口（由 FN定制化配置生成，指向 Docker 容器 %s:%s）" % (
         title, container_name, port)
-
-    # ---- ③ 先抓真实图标（抓不到就降级为占位图，但要如实记录）----
-    # 🔴 2026-11-29 老板反馈：桌面图标是纯色方块，没取到应用自己的 LOGO。
-    #    根因：老实现从头到尾**只用 make_placeholder_icon()**，
-    #    从来没有尝试去容器那里取真图标。
-    #    现在按 2026-11-28 老板那版手工壳应用的同一套做法取：
-    #    容器静态目录的 PNG 图标 → favicon.ico → 常见 PNG 路径。
-    # 🔴 必须传容器名 —— 外网官方图标兜底是**按容器名绑定**的。
-    icon_big, icon_small, icon_note = build_icon_pair(port,
-                                                       container=container_name)
-    if icon_big:
-        steps.append("图标：%s" % icon_note)
-    else:
-        steps.append("图标：⚠️ 未取到真实图标（%s），本次使用占位图"
-                     % icon_note)
-
     ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
-                              version=version, icon_png=icon_big,
-                              icon_64_png=icon_small)
+                              version=version)
     steps.append("生成安装包：%s" % msg)
     if not ok:
         return {"success": False, "error": msg, "steps": steps}

@@ -266,7 +266,7 @@ check('describe 返回通道清单', len(d['channels']) == 2)
 # ---------------------------------------------------------------------------
 section('G. 去抖：边沿触发 + 静默期 + 等级升级立即发')
 # ---------------------------------------------------------------------------
-st = ma.AlertState(persist=False)
+st = ma.AlertState()
 now = 1000.0
 check('首次超限 → 发', st.should_send('cpu', 'warn', now, 300) is True)
 check('同级别重复（静默期内）→ 不发',
@@ -274,299 +274,22 @@ check('同级别重复（静默期内）→ 不发',
 check('静默期过后再超限 → 发',
       st.should_send('cpu', 'warn', now + 301, 300) is True)
 
-st2 = ma.AlertState(persist=False)
+st2 = ma.AlertState()
 st2.should_send('cpu', 'warn', 1000.0, 300)
 check('等级升级 warn → crit 立即发（不受静默期限制）',
       st2.should_send('cpu', 'crit', 1001.0, 300) is True)
 
-st3 = ma.AlertState(persist=False)
+st3 = ma.AlertState()
 st3.should_send('cpu', 'warn', 1000.0, 300)
 st3.update_normal('cpu')
-# ★ v1.1.99：回落**不解除**静默期 —— 老板原话「这类告警应该在明日如果还在再推送」
-check('回到正常后仍在静默期 → 不再推送',
-      st3.should_send('cpu', 'warn', 1001.0, 300) is False)
-check('回到正常后但已过静默期 → 重新推送',
-      st3.should_send('cpu', 'warn', 1001.0 + 300, 300) is True)
+check('回到正常后再超限 → 重新触发',
+      st3.should_send('cpu', 'warn', 1001.0, 300) is True)
 
-st4 = ma.AlertState(persist=False)
+st4 = ma.AlertState()
 st4.should_send('cpu', 'warn', 1000.0, 300)
 st4.mark_level('cpu', 'warn')
 check('mark_level 不触发推送（未启用时不刷旧告警）',
       st4.should_send('cpu', 'warn', 1001.0, 300) is False)
-
-# ---------------------------------------------------------------------------
-section('G2. 阈值抖动不刷屏（v1.1.98 修正：降级不该重置告警状态）')
-# 老板 2026-11-29 反馈：「静默期设了 86400 秒（24 小时），为什么还在推送？」
-# 实机截图：15:30:41 严重 → 15:31:27 留意 → 15:32:27 严重 → 15:34:13 留意
-#          → 15:34:58 留意，**5 条推送、间隔仅 46 秒**。
-# 根因：老实现 `self._level[key] = level` 无条件覆盖 ⇒ 降级也改写状态 ⇒
-#      下次升回 crit 被判成「等级升级」⇒ 立即推送 ⇒ 静默期被完全绕开。
-CD = 86400
-
-# --- 场景①：老板截图的抖动序列 ⇒ 只应推 1 次 ---
-stj = ma.AlertState(persist=False)
-tj = 1000.0
-seq = [('crit', 96.3), ('warn', 91.9), ('crit', 95.4),
-       ('warn', 89.9), ('warn', 86.8)]
-sends = []
-for lvl, _v in seq:
-    tj += 46
-    sends.append(stj.should_send('cpu', lvl, tj, CD))
-check('★ 抖动序列（crit→warn→crit→warn→warn）只推送 1 次',
-      sum(1 for x in sends if x) == 1, sends)
-check('★ 抖动序列第一次仍推送（边沿触发不丢）',
-      sends[0] is True, sends)
-
-# --- 场景②：真·持续恶化（warn→crit）⇒ 仍推 2 次，设计意图不变 ---
-stu = ma.AlertState(persist=False)
-r1 = stu.should_send('cpu', 'warn', 1000.0, CD)
-r2 = stu.should_send('cpu', 'crit', 1001.0, CD)
-r3 = stu.should_send('cpu', 'warn', 1002.0, CD)
-r4 = stu.should_send('cpu', 'crit', 1003.0, CD)
-check('★ 真·持续恶化：边沿 + 升级 = 推送 2 次',
-      r1 is True and r2 is True and r3 is False and r4 is False,
-      [r1, r2, r3, r4])
-
-# --- 场景③：持续同一级别 ⇒ 只推 1 次 ---
-for lvl in ('warn', 'crit'):
-    sts = ma.AlertState(persist=False)
-    got = [sts.should_send('cpu', lvl, 1000.0 + i, CD) for i in range(5)]
-    check('★ 持续 %s 5 次只推送 1 次' % lvl,
-          sum(1 for x in got if x) == 1, got)
-
-# --- 场景④：降级后 _level 不被改写（内部状态断言）---
-stl = ma.AlertState(persist=False)
-stl.should_send('cpu', 'crit', 1000.0, CD)
-stl.should_send('cpu', 'warn', 1001.0, CD)   # 降级
-snap = stl.snapshot()
-check('★ 降级后 _level 仍记为 crit（只升不降）',
-      snap['levels'].get('cpu|') == 'crit', snap['levels'])
-
-# --- 场景⑤：回到正常后重新触发 ---
-# ★ v1.1.99：语义已变更 —— 回落**不解除**静默期。
-#   老板原话：「同类型的告警应该按配置的静默时间范围不再推送，
-#              目前配置的是24小时，那这类告警应该在明日如果还在再推送」
-#   ⇒ 回落后 24 小时内一律不再推；过静默期后才重新提醒。
-stn = ma.AlertState(persist=False)
-stn.should_send('cpu', 'crit', 1000.0, CD)
-stn.update_normal('cpu')
-check('★ 回到正常后仍在静默期 → 不再推送',
-      stn.should_send('cpu', 'crit', 1001.0, CD) is False)
-check('★ 回到正常后过了静默期 → 重新推送',
-      stn.should_send('cpu', 'crit', 1001.0 + CD, CD) is True)
-
-# --- 场景⑥：静默期用小值时同样生效（抖动用 60 秒静默期）---
-stq = ma.AlertState(persist=False)
-got = []
-for i, lvl in enumerate(['crit', 'warn', 'crit', 'warn', 'crit']):
-    got.append(stq.should_send('cpu', lvl, 2000.0 + i * 5, 60))
-check('★ 60 秒静默期下抖动序列也只推 1 次',
-      sum(1 for x in got if x) == 1, got)
-
-# --- 场景⑦：不同指标之间互不影响 ---
-stm = ma.AlertState(persist=False)
-a = stm.should_send('cpu', 'crit', 1000.0, CD)
-b = stm.should_send('mem', 'crit', 1000.0, CD)
-check('★ 不同指标独立触发（不互相抑制）',
-      a is True and b is True, [a, b])
-
-# --- 场景⑧：完整采集循环复现（老板实机形态）---
-#   ⚠️ 这一段是**端到端**模拟 monitor_collect 的采集循环：
-#      evaluate → 过滤 → update_normal 回落清理 → should_send。
-#      目的：验证「跌回正常再冲高」会被当成**新的一次告警**重新提醒，
-#      这是合理语义（不是绕过静默期），但必须与前端文案一致。
-def _simulate(values, cooldown=CD):
-    """返回推送列表 [(t, value, level)]。"""
-    st = ma.AlertState(persist=False)
-    pushed = []
-    t = 1000.0
-    for v in values:
-        t += 46
-        if v is None:
-            alerts = []
-        else:
-            lv = "crit" if v >= 95 else ("warn" if v >= 85 else None)
-            alerts = ([{"metric": "cpu", "level": lv, "subkey": ""}] if lv else [])
-        active = set("%s|%s" % (a["metric"], a["subkey"]) for a in alerts)
-        for key in list(st.active_metrics()):
-            if key not in active:
-                st.update_normal(key.split("|", 1)[0],
-                                 key.split("|", 1)[1] if "|" in key else "")
-        for a in alerts:
-            if st.should_send(a["metric"], a["level"], t, cooldown, a["subkey"]):
-                pushed.append((t, v, a["level"]))
-    return pushed
-
-# ⑧-1 老板截图的真实序列 ⇒ 只推 1 次
-_p1 = _simulate([96.3, 91.9, 95.4, 89.9, 86.8])
-check('★ 实机序列（5 条抖动）端到端只推 1 次',
-      len(_p1) == 1, _p1)
-
-# ⑧-2 持续抖动 10 分钟 ⇒ 只推 1 次
-_p2 = _simulate([96, 90, 97, 88, 99, 86, 95, 89, 97, 85, 93, 87])
-check('★ 持续抖动 12 轮端到端只推 1 次',
-      len(_p2) == 1, _p2)
-
-# ⑧-3 持续同一级别超限 30 轮 ⇒ 只推 1 次
-_p3 = _simulate([96.3] + [90.0] * 30)
-check('★ 持续超限 30 轮端到端只推 1 次',
-      len(_p3) == 1, _p3)
-
-# ⑧-4 跌回正常（84 < 85）再冲高 ⇒ 仍在静默期内，不重复提醒
-#      ★ v1.1.99 语义变更：回落**不解除**静默期。
-#        老板原话：「这类告警应该在明日如果还在再推送」
-#        ⇒ 24 小时内不再推；过静默期后才重新提醒。
-#        （v1.1.98 的旧语义是「回落 ⇒ 立刻重推」，那正是老板抱怨的刷屏来源）
-_p4 = _simulate([96.3, 91.9, 84.0, 96.5, 91.0])
-check('★ 跌回正常再冲高 → 静默期内不重复提醒',
-      len(_p4) == 1, _p4)
-
-# ⑧-5 抖动期间 _level 不被清空（仍记住 crit）
-_st5 = ma.AlertState(persist=False)
-_st5.should_send('cpu', 'crit', 1000.0, CD)
-_st5.should_send('cpu', 'warn', 1001.0, CD)
-check('★ 抖动期间 _level 不被清空（仍记住 crit）',
-      _st5.snapshot()['levels'].get('cpu|') == 'crit',
-      _st5.snapshot()['levels'])
-
-# ---------------------------------------------------------------------------
-section('I. v1.1.99：静默期不再被绕过（老板实机连推 3 条的根因）')
-# ---------------------------------------------------------------------------
-# 老板实机截图（2026-11-29 16:35~16:36）：静默期设 86400 秒，
-# 却在 31 秒内连推三条**同为「留意」**的处理器告警：
-#     16:35:42 留意 92.7%
-#     16:36:13 留意 92.2%
-#     16:36:43 留意 87.9%
-#
-# 实机取证（/api/monitor/alerts/status）拿到运行时状态：
-#     sent:   cpu||warn=16:36:43   cpu||crit=16:41:14
-#     levels: cpu|=crit
-# ⇒ 16:35:42 / 16:36:13 两条的 sent 记录**消失了**
-# ⇒ 中途执行过 update_normal("cpu")，冷却记录被清掉。
-#
-# 三个根因分别由 I-1 / I-2 / I-3 锁住。
-
-# --- I-1：update_normal 不再删除冷却记录（两种情况都不删） ---
-_st1 = ma.AlertState(persist=False)
-_st1.should_send('cap', 'warn', 1000.0, CD)
-_st1.update_normal('cap', '', confirmed=False)      # 数据缺失
-check('★ 数据缺失（confirmed=False）时 _sent 保留（冷却期不被清）',
-      'cap||warn' in _st1.snapshot()['sent'], _st1.snapshot()['sent'])
-_st1.update_normal('cap', '', confirmed=True)       # 确认回落
-check('★ 确认回落（confirmed=True）时 _sent 也保留（回落不等于可以立刻再推）',
-      'cap||warn' in _st1.snapshot()['sent'], _st1.snapshot()['sent'])
-check('★ 确认回落后 _level 被清（算新告警周期）',
-      _st1.snapshot()['levels'].get('cap|', '') == '',
-      _st1.snapshot()['levels'])
-
-# --- I-2：边沿触发分支不能再无条件发 ---
-#   即使 _level 被清空（任何原因），只要推过且还在冷却期内 ⇒ 不发。
-_st2 = ma.AlertState(persist=False)
-_st2.should_send('cpu', 'warn', 1000.0, CD)
-_st2.update_normal('cpu', '', confirmed=True)      # 清空 _level
-check('★ _level 被清空后仍在冷却期 ⇒ 不再立即推送',
-      _st2.should_send('cpu', 'warn', 1031.0, CD) is False)
-check('★ _level 被清空但已过冷却期 ⇒ 允许再次推送',
-      _st2.should_send('cpu', 'warn', 1000.0 + CD + 1, CD) is True)
-
-# --- I-3：端到端复现「采集抖动 + 持续超限」⇒ 不得反复推送 ---
-def _simulate_flap(values, cooldown=CD, flap_rounds=()):
-    """模拟采集循环：某些轮次指标「没采到数」（从告警列表消失）。
-
-    ⚠️ 与 v1.1.98 的 _simulate 区别：本版会区分「回落」与「缺数据」，
-       缺数据时传 confirmed=False ⇒ 静默期记录保留。
-    """
-    st = ma.AlertState(persist=False)
-    pushed = []
-    t = 1000.0
-    for i, v in enumerate(values):
-        t += 46
-        if v is None:
-            alerts, measured = [], set()
-        else:
-            lv = "crit" if v >= 95 else ("warn" if v >= 85 else None)
-            alerts = ([{"metric": "cpu", "level": lv, "subkey": ""}] if lv else [])
-            measured = {"cpu"} if lv else {"cpu"}
-        active = set("%s|%s" % (a["metric"], a["subkey"]) for a in alerts)
-        for key in list(st.active_metrics()):
-            if key not in active:
-                st.update_normal(key.split("|", 1)[0],
-                                 key.split("|", 1)[1] if "|" in key else "",
-                                 confirmed=(key in measured))
-        for a in alerts:
-            if st.should_send(a["metric"], a["level"], t, cooldown, a["subkey"]):
-                pushed.append((t, v, a["level"]))
-    return pushed
-
-# 老板实机形态：cpu 持续超限，但中间有采集抖动（值缺失）
-_p1 = _simulate_flap([92.7, 92.2, None, 87.9, None, 91.0, None, 88.5])
-check('★ 采集抖动 + 持续超限 ⇒ 端到端只推 1 次',
-      len(_p1) == 1, _p1)
-
-# 持续超限 30 轮，中间随机缺数据 ⇒ 只推 1 次
-_p2 = _simulate_flap([None if i % 3 == 0 else 90.0 for i in range(30)])
-check('★ 持续超限 30 轮（1/3 轮缺数据）⇒ 只推 1 次',
-      len(_p2) == 1, _p2)
-
-# --- I-4：真实回落（确认）后仍受静默期约束（老板原话：「明日如果还在再推送」）---
-#      ⚠️ v1.1.98 的旧语义是「回落 ⇒ 立刻重推」，但那正是老板抱怨的刷屏来源。
-#         v1.1.99 起：**回落不解除静默期** —— 24 小时内一律不再推，
-#         只有「等级升级 warn→crit」才立即推（更严重了必须让用户知道）。
-_p3 = _simulate_flap([96.3, 91.9, 84.0, 96.5, 91.0])
-check('★ 确认回落再冲高 ⇒ 静默期内不再推（明日还在才推）',
-      len(_p3) == 1, _p3)
-# 过了静默期后再冲高 ⇒ 才重新提醒
-_p3b = _simulate_flap([96.3, 91.9, 84.0, 96.5], cooldown=100)
-check('★ 过静默期后（回落过）再冲高 ⇒ 重新提醒',
-      len(_p3b) == 2, _p3b)
-
-# --- I-5：mark_level 也必须「只升不降」---
-_st5b = ma.AlertState(persist=False)
-_st5b.mark_level('cpu', 'crit')
-_st5b.mark_level('cpu', 'warn')
-check('★ mark_level 只升不降（降级不覆盖 _level）',
-      _st5b.snapshot()['levels'].get('cpu|') == 'crit',
-      _st5b.snapshot()['levels'])
-
-# --- I-6：去抖状态持久化（服务重启后静默期继续有效）---
-import tempfile
-_tmpdir = tempfile.mkdtemp(prefix='fnstyle_alert_state_')
-_orig_dir = ma._data_dir
-try:
-    ma._data_dir = lambda: _tmpdir
-    # ★ 这一段**必须**用真实持久化（persist=True）——
-    #   它验证的就是「服务重启后静默期继续有效」这个核心行为。
-    _st6 = ma.AlertState(persist=True)
-    _st6.should_send('cpu', 'warn', 1000.0, CD)
-    check('★ 推送后写出了去抖状态文件',
-          os.path.isfile(os.path.join(_tmpdir, 'alert_state.json')),
-          os.listdir(_tmpdir))
-    # 新实例（模拟服务重启）⇒ 应恢复上次的推送记录
-    _st6b = ma.AlertState(persist=True)
-    check('★ 重启后恢复了上次推送记录（静默期跨重启有效）',
-          'cpu||warn' in _st6b.snapshot()['sent'],
-          _st6b.snapshot()['sent'])
-    check('★ 重启后仍在冷却期内 ⇒ 不重复推送',
-          _st6b.should_send('cpu', 'warn', 1031.0, CD) is False)
-    check('★ 重启后已过冷却期 ⇒ 允许再次推送',
-          _st6b.should_send('cpu', 'warn', 1000.0 + CD + 1, CD) is True)
-finally:
-    ma._data_dir = _orig_dir
-    try:
-        import shutil
-        shutil.rmtree(_tmpdir, ignore_errors=True)
-    except Exception:
-        pass
-
-# --- I-7：evaluate_with_status 能区分「有数据但正常」与「没数据」---
-_alerts, _measured = ma.evaluate_with_status({"cpu": {"percent": 50.0}})
-check('★ evaluate_with_status：cpu 有数据但正常 ⇒ measured 含 cpu',
-      'cpu' in _measured, _measured)
-check('★ evaluate_with_status：正常时无告警',
-      not any(a.get('metric') == 'cpu' for a in _alerts), _alerts)
-_alerts2, _measured2 = ma.evaluate_with_status({"cpu": {"available": False}})
-check('★ evaluate_with_status：cpu 无数据 ⇒ measured 不含 cpu',
-      'cpu' not in _measured2, _measured2)
 
 # ---------------------------------------------------------------------------
 section('H. 消息格式兼容飞书 / 钉钉 / 企业微信')
@@ -871,7 +594,7 @@ check('休眠盘（未唤醒检测）不告警', len(al) == 0, str(al))
 
 # ⑨ 去抖键必须**两级**（metric + subkey）
 #    ⚠️ 只按 metric 去重时，第二条告警会被误判成「同级别重复」而**静默丢掉**。
-_st = ma.AlertState(persist=False)
+_st = ma.AlertState()
 _al = [{'metric': 'diskHealth', 'subkey': 'sda·重映射扇区', 'level': 'warn'},
        {'metric': 'diskHealth', 'subkey': 'sda·UDMA CRC 错误', 'level': 'warn'},
        {'metric': 'diskHealth', 'subkey': 'sdb·UDMA CRC 错误', 'level': 'warn'}]
@@ -886,19 +609,15 @@ _r3 = [_st.should_send(a['metric'], a['level'], 1301.0, 300, a['subkey'])
 check('过静默期后：三条都能再推', all(_r3), str(_r3))
 
 # ⑩ 回到正常后应能重新触发（update_normal 要带 subkey）
-#    ★ v1.1.99：回落不解除静默期 ⇒ 需等静默期过完才重新推
-_st2 = ma.AlertState(persist=False)
+_st2 = ma.AlertState()
 _st2.should_send('diskHealth', 'warn', 1000.0, 300, 'sdc·UDMA CRC 错误')
 _st2.update_normal('diskHealth', 'sdc·UDMA CRC 错误')
-check('回到正常后仍受静默期约束（不立即重推）',
-      _st2.should_send('diskHealth', 'warn', 1001.0, 300, 'sdc·UDMA CRC 错误') is False,
-      '')
-check('回到正常后过静默期 → 重新触发',
-      _st2.should_send('diskHealth', 'warn', 1001.0 + 300, 300, 'sdc·UDMA CRC 错误') is True,
+check('回到正常后重新触发',
+      _st2.should_send('diskHealth', 'warn', 1001.0, 300, 'sdc·UDMA CRC 错误'),
       '')
 
 # ⑪ 等级升级 warn → crit 立即发（不受静默期限制）
-_st3 = ma.AlertState(persist=False)
+_st3 = ma.AlertState()
 _st3.should_send('diskHealth', 'warn', 1000.0, 300, 'sdc·X')
 check('warn → crit 立即推送（不受静默期限制）',
       _st3.should_send('diskHealth', 'crit', 1001.0, 300, 'sdc·X'), '')
