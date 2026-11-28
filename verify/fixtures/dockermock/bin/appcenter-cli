@@ -1,25 +1,11 @@
 #!/bin/bash
 # fnOS appcenter-cli 的最小替身（仅供探针使用）。
 #
-# 🔴🔴 行为必须**逐字贴近真实**，否则探针会假绿（2026-11-29 实测踩坑记录）：
+# 🔴 行为要**贴近真实**，否则探针会假绿：
 #    ① uninstall 必须真的把应用目录删掉 —— 真实 fnOS 卸载失败时目录还在，
 #       install-fpk 对已装应用就是空操作 → 装回旧包 → 服务注册不上。
 #    ② list 必须真的列出已装应用 —— 发布流程的「卸载后校验」依赖它。
 #    ③ install-fpk 对**已装**应用是空操作（不换包）—— 同真实。
-#    ④ 🔴 list 的真实输出是**表格文本**，不是 JSON！
-#       真实样例：
-#           ┌──────────────────────┬──────────────┬─────────┬─────────┐
-#           │       APP NAME       │ DISPLAY NAME │ VERSION │ STATUS  │
-#           ├──────────────────────┼──────────────┼─────────┼─────────┤
-#           │ openlist             │ OpenList     │ 1.0.0   │ running │
-#           └──────────────────────┴──────────────┴─────────┴─────────┘
-#       老实现只按 JSON 解析 → 解析必失败 → 退回字符串匹配 → 恒判「已卸载」
-#       ⇒ 卸载后校验形同虚设。
-#    ⑤ 🔴🔴 uninstall **失败时退出码依然是 0**，错误只打在 stdout：
-#           RC=0
-#           [Info]Uninstall checking
-#           [Error]Failed to uninstall openlist, please uninstall it from Web UI.
-#       ⇒ 只看退出码会把失败判成成功（谎报成功 + wizard 剥离不触发）。
 LOG=/tmp/ddmock/appcenter.log
 echo "[$(date)] $*" >> "$LOG"
 ROOT="${MOCK_APP_ROOT:-/tmp/ddmock/apps}"
@@ -27,35 +13,27 @@ mkdir -p "$ROOT" 2>/dev/null
 case "$1" in
   common) echo '{"volumeId":1}' ;;
   list)
-    # 🔴 真实格式 = 表格文本（不是 JSON）
-    printf '%s\n' '┌──────────────────────┬──────────────┬─────────┬─────────┐'
-    printf '%s\n' '│       APP NAME       │ DISPLAY NAME │ VERSION │ STATUS  │'
-    printf '%s\n' '├──────────────────────┼──────────────┼─────────┼─────────┤'
+    # 已装应用 = ROOT 下有 manifest 的目录
     for d in "$ROOT"/*/; do
       [ -f "$d/manifest" ] || continue
       name=$(grep -E '^appname' "$d/manifest" | awk '{print $3}')
       ver=$(grep -E '^version' "$d/manifest" | awk '{print $3}')
-      [ -n "$name" ] || continue
-      printf '│ %-21s │ %-12s │ %-7s │ %-7s │\n' \
-        "$name" "$name" "${ver:-1.0.0}" "running"
+      [ -n "$name" ] && echo "{\"appName\":\"$name\",\"version\":\"${ver:-1.0.0}\",\"status\":\"running\"}"
     done
-    printf '%s\n' '└──────────────────────┴──────────────┴─────────┴─────────┘'
     ;;
   uninstall)
     NAME="$2"
-    # 🔴🔴 真实场景：fnOS 以「需要自定义向导参数」拦下卸载，
-    #    **退出码是 0**，错误只打在 stdout。
-    #    MOCK_UNINSTALL_STUCK=1 → 模拟该场景（目录还在、没卸掉）。
+    # 🔴 MOCK_UNINSTALL_STUCK=1 → 模拟「卸载失败但目录还在」
+    #    （真实场景：fnOS 以「需要自定义向导参数」拦下卸载）
     if [ -n "${MOCK_UNINSTALL_STUCK:-}" ] && [ -d "$ROOT/$NAME" ]; then
-      echo "[Info]Uninstall checking"
-      echo "[Error]Failed to uninstall $NAME, please uninstall it from Web UI."
-      exit 0          # 🔴 真实行为：退出码 0 却是失败
+      echo "Failed to uninstall $NAME, please uninstall it from Web UI." >&2
+      exit 1
     fi
     if [ -d "$ROOT/$NAME" ]; then
       rm -rf "$ROOT/$NAME"
-      echo "Application [$NAME] uninstall success"
+      echo "uninstall success"
     else
-      echo "Application [$NAME] is not installed."
+      echo "Application [$NAME] is not installed." >&2
       exit 1
     fi
     ;;

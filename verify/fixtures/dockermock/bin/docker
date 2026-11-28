@@ -4,14 +4,7 @@ case "$1" in
   ps)
     echo '{"ID":"abc123def456","Names":"/openlist","Image":"openlistteam/openlist:latest","State":"running","Status":"Up 13 hours","Ports":"0.0.0.0:5244->5244/tcp"}'
     echo '{"ID":"def456abc789","Names":"/pansouweb","Image":"ghcr.io/fish2018/pansou-web:latest","State":"exited","Status":"Exited (0) 2 hours ago","Ports":"0.0.0.0:8888->80/tcp"}'
-    # 🔴 v1.1.97：辅助组件容器（实机 moontv-kvrocks 形态）
-    #    bridge 网络 + 声明 6666/tcp 但**一个都没映射** + 被 moontv-core 依赖
-    echo '{"ID":"ghi789def012","Names":"/moontv-kvrocks","Image":"apache/kvrocks:latest","State":"running","Status":"Up 1 day","Ports":""}'
-    # ★ 依赖方（真实应用）—— 3000 有真映射
-    echo '{"ID":"jkl012mno345","Names":"/moontv-core","Image":"moontv/moontv-core:latest","State":"running","Status":"Up 1 day","Ports":"0.0.0.0:3000->3000/tcp"}'
-    # ★ v1.1.96 行为样本：**没有**任何端口声明、也没有被谁依赖
-    #   ⇒ 按判据「无任何证据」⇒ 保留展示（用户可手填端口）
-    echo '{"ID":"nop456stu789","Names":"/standalone","Image":"alpine:latest","State":"running","Status":"Up 3 hours","Ports":""}'
+    echo '{"ID":"ghi789def012","Names":"/moontv-kvrocks","Image":"redis:latest","State":"running","Status":"Up 1 day","Ports":""}'
     ;;
   inspect)
     ARG="$2"
@@ -22,25 +15,13 @@ case "$1" in
         # 已停止容器：NetworkSettings.Ports 为空，端口只在 HostConfig.PortBindings
         echo '[{"Id":"def456abc789","Name":"/pansouweb","HostConfig":{"NetworkMode":"pansou_default","PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"8888"}]}},"Config":{"Cmd":["/docker-entrypoint.sh"]},"NetworkSettings":{"Ports":{}}}]' ;;
       moontv-kvrocks)
-        # 🔴 辅助组件：bridge 网络、声明 6666/tcp 但全未映射（null）、
-        #    且被 moontv-core 通过 compose depends_on 依赖
-        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["kvrocks"],"ExposedPorts":{"6666/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-kvrocks","com.docker.compose.project":"moontv"}},"NetworkSettings":{"Ports":{"6666/tcp":null}}}]' ;;
-      moontv-core)
-        # 依赖方：真实应用（3000 有真映射），depends_on 指向 kvrocks
-        echo '[{"Id":"jkl012mno345","Name":"/moontv-core","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["node","server.js"],"ExposedPorts":{"3000/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-core","com.docker.compose.depends_on":"moontv-kvrocks:service_started:false","com.docker.compose.project":"moontv"}},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}]}}}]' ;;
+        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","HostConfig":{"NetworkMode":"host","PortBindings":{}},"Config":{"Cmd":["redis-server","--port","6379"]},"NetworkSettings":{"Ports":{}}}]' ;;
       abc123def456)
         echo '[{"Id":"abc123def456","Name":"/openlist","HostConfig":{"NetworkMode":"openlist_default","PortBindings":{}},"Config":{"Cmd":["/bin/sh"]},"NetworkSettings":{"Ports":{"5244/tcp":[{"HostIp":"0.0.0.0","HostPort":"5244"}]}}}]' ;;
       def456abc789)
         echo '[{"Id":"def456abc789","Name":"/pansouweb","HostConfig":{"NetworkMode":"pansou_default","PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"8888"}]}},"Config":{"Cmd":["/docker-entrypoint.sh"]},"NetworkSettings":{"Ports":{}}}]' ;;
       ghi789def012)
-        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["kvrocks"],"ExposedPorts":{"6666/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-kvrocks"}},"NetworkSettings":{"Ports":{"6666/tcp":null}}}]' ;;
-      jkl012mno345)
-        echo '[{"Id":"jkl012mno345","Name":"/moontv-core","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["node","server.js"],"ExposedPorts":{"3000/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-core","com.docker.compose.depends_on":"moontv-kvrocks:service_started:false"}},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}]}}}]' ;;
-      standalone)
-        # ★ 无端口声明、无依赖 ⇒ 保留展示（判据：无任何证据 ⇒ 不武断过滤）
-        echo '[{"Id":"nop456stu789","Name":"/standalone","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"bridge","PortBindings":{}},"Config":{"Cmd":["sleep","infinity"]},"NetworkSettings":{"Ports":{}}}]' ;;
-      nop456stu789)
-        echo '[{"Id":"nop456stu789","Name":"/standalone","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"bridge","PortBindings":{}},"Config":{"Cmd":["sleep","infinity"]},"NetworkSettings":{"Ports":{}}}]' ;;
+        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","HostConfig":{"NetworkMode":"host","PortBindings":{}},"Config":{"Cmd":["redis-server","--port","6379"]},"NetworkSettings":{"Ports":{}}}]' ;;
       *)
         echo "Error: No such object: $ARG" >&2
         exit 1 ;;

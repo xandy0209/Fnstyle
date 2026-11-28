@@ -118,36 +118,16 @@ def main():
         print("\n[F3] 等待列表渲染")
         page.wait_for_selector(".docker-item", timeout=15000)
         n = page.eval_on_selector_all(".docker-item", "els => els.length")
-        # 🔴 v1.1.97：mock 里有 5 个容器，其中 moontv-kvrocks 是**辅助组件**
-        #   ⇒ 可见 4 个（openlist / pansouweb / moontv-core / standalone）
-        check("渲染出 4 个可见容器（辅助组件被过滤）", n == 4, n)
+        check("渲染出 3 个容器", n == 3, n)
 
         print("\n[F4] 状态与内容")
         status = page.eval_on_selector("#dockerStatusLine", "e => e.textContent")
-        check("状态行含「共 4 个」", "共 4 个" in (status or ""), status)
-        check("状态行区分运行中/已停止", "运行中 3" in (status or ""), status)
+        check("状态行含「共 3 个」", "共 3 个" in (status or ""), status)
+        check("状态行区分运行中/已停止", "运行中 2" in (status or ""), status)
         names = page.eval_on_selector_all(".di-name", "els => els.map(e => e.textContent)")
         check("含 openlist", "openlist" in names, names)
         check("含 pansouweb（已停止）", "pansouweb" in names, names)
-        check("含 moontv-core（依赖方，真实应用）", "moontv-core" in names, names)
-        check("含 standalone（无端口但无证据 ⇒ 保留）", "standalone" in names, names)
-        # ★ 老板要求：辅助组件容器不呈现
-        check("★ 辅助组件 moontv-kvrocks 不出现在卡片列表",
-              "moontv-kvrocks" not in names, names)
-
-        print("\n[F4b] 辅助组件被隐藏的透明度")
-        check("状态行说明已隐藏 1 个辅助组件容器",
-              "已隐藏 1 个辅助组件容器" in (status or ""), status)
-        check("页面有可展开的隐藏明细块",
-              page.query_selector(".di-hidden-box") is not None)
-        hidden_txt = page.eval_on_selector(
-            ".di-hidden-box", "e => e.textContent") if page.query_selector(
-            ".di-hidden-box") else ""
-        check("隐藏明细里点名 moontv-kvrocks",
-              "moontv-kvrocks" in (hidden_txt or ""), hidden_txt)
-        check("隐藏明细给出原因",
-              "依赖" in (hidden_txt or "") or "端口" in (hidden_txt or ""),
-              hidden_txt)
+        check("含 moontv-kvrocks", "moontv-kvrocks" in names, names)
 
         print("\n[F5] 已停止容器仍可发布（端口读得到）")
         rows = page.eval_on_selector_all(
@@ -170,28 +150,9 @@ def main():
               by.get("pansouweb", {}).get("port") == "8888", by.get("pansouweb"))
         check("pansouweb 按钮可用",
               by.get("pansouweb", {}).get("disabled") is False, by.get("pansouweb"))
-        # 🔴 v1.1.97：辅助组件 moontv-kvrocks 已被过滤 ⇒ 「无端口但保留」的
-        #    样本改用 standalone（无端口声明、无依赖 ⇒ 无证据 ⇒ 保留）。
-        check("无端口容器：端口输入框仍存在（可手填）",
-              by.get("standalone", {}).get("port") is not None
-              and by.get("standalone", {}).get("port") == "",
-              by.get("standalone"))
-        # 🔴 v1.1.96 语义变更：host 网络模式的容器 Docker 不做端口映射
-        #    （trackferry 就是这种）⇒ 老实现把「发布到桌面」按钮永久 disabled，
-        #    用户连手填端口的机会都没有。
-        #    现在：按钮**不再被永久禁用**，改为「必须自己填端口才让发布」。
-        check("无端口容器：发布按钮不再被永久禁用",
-              by.get("standalone", {}).get("disabled") is False,
-              by.get("standalone"))
-        check("无端口容器：端口输入框有「必填」占位提示",
-              page.eval_on_selector_all(
-                  ".docker-item",
-                  """els => els.some(e => {
-                       const nm = e.querySelector('.di-name').textContent;
-                       if (nm !== 'standalone') return false;
-                       const inp = e.querySelector('.di-port');
-                       return inp && inp.getAttribute('placeholder') === '必填';
-                     })"""), "")
+        check("无端口容器按钮禁用",
+              by.get("moontv-kvrocks", {}).get("disabled") is True,
+              by.get("moontv-kvrocks"))
         check("「端口」标签单行显示", page.evaluate("""() => {
               const l = document.querySelector('.di-port-label');
               if (!l) return false;
@@ -199,26 +160,6 @@ def main():
               const lh = parseFloat(getComputedStyle(l).lineHeight) || 16;
               return r.height <= lh * 1.6;
             }"""))
-
-        print("\n[F5b] 端口为空时点发布 → 前端拦截（不发请求）")
-        # 🔴 v1.1.96：host 模式容器没有自动探测到的端口时，
-        #    前端必须拦住用户，而不是发一个 port=undefined 的请求。
-        # 🔴 v1.1.97：样本换成 standalone（kvrocks 已被过滤，不在列表里）
-        page.click('.docker-item:has(.di-name:text-is("standalone")) [data-publish]')
-        page.wait_for_timeout(700)
-        intercept = page.evaluate("""() => {
-              const line = document.querySelector('#dockerStatusLine');
-              return line ? line.textContent : '';
-            }""")
-        check("端口为空时状态行提示先填端口",
-              ("端口" in (intercept or "")) and ("填写" in (intercept or "")
-                                              or "请先" in (intercept or "")),
-              intercept)
-        kv_btn = page.eval_on_selector_all(
-            ".docker-item [data-publish]",
-            "els => els.map(e => e.textContent)")
-        check("端口为空时按钮未被改成「发布中…」（说明没发请求）",
-              not any("发布中" in t for t in kv_btn), kv_btn)
 
         print("\n[F6] 点击发布（openlist）")
         page.click('.docker-item .di-name:text-is("openlist") ~ * button, '
@@ -230,18 +171,7 @@ def main():
         check("发布中出现「发布中…」或已变「已发布」",
               any("发布中" in t or "已发布" in t for t in mid), mid)
 
-        # ⚠️ v1.1.95：不要用固定 sleep 等「已在桌面」徽标。
-        #   实测徽标出现耗时与后端安装耗时相关（mock 环境实测 2~4 秒，
-        #   真实 NAS 打包安装更慢）⇒ 固定等待必然假红。
-        #   正解：**轮询等待**，最多 20 秒。
-        appeared = False
-        for _ in range(80):
-            page.wait_for_timeout(250)
-            if page.query_selector(".docker-item .di-badge") is not None:
-                appeared = True
-                break
-        check("「已在桌面」徽标在 20 秒内出现", appeared)
-
+        page.wait_for_timeout(2500)
         after = page.eval_on_selector_all(
             ".docker-item",
             """els => els.map(e => ({
@@ -273,27 +203,6 @@ def main():
         check("openlist 有「撤下」按钮", ol_un["unpublish"] is not None, ol_un)
         check("撤下按钮带包名", ol_un["unpublish"] == "fnstyle-dk-openlist", ol_un)
         check("撤下按钮文案正确", (ol_un["btnText"] or "").strip() == "撤下", ol_un)
-
-        print("\n[F9] 刷新请求不会被静默丢弃（loadPending 队列）")
-        # 🔴 v1.1.95 回归点：旧实现 load() 开头 `if (loading) return;`
-        #    ⇒ 发布成功后的重拉若正好撞上一次在飞的 load()，会被**静默丢弃**
-        #    ⇒ 用户点了发布，徽标永远不出现。
-        #    正解：有请求在飞时排队（loadPending），结束后补跑。
-        check("源码里有 loadPending 排队标志",
-              "loadPending" in open(os.path.join(UI, "static", "js",
-                                                 "docker-desktop.js"),
-                                    encoding="utf-8").read())
-        # 实测：连点两次「刷新列表」不能把列表搞没
-        n_before = page.eval_on_selector_all(".docker-item", "els => els.length")
-        page.click("#btnDockerRefresh")
-        page.click("#btnDockerRefresh")
-        page.wait_for_timeout(1200)
-        n_after = page.eval_on_selector_all(".docker-item", "els => els.length")
-        check("连续刷新后列表项数量不变", n_before == n_after,
-              "刷新前 %s → 刷新后 %s" % (n_before, n_after))
-        # 列表内容非空（没被清成骨架）
-        check("刷新后列表不是空的",
-              page.evaluate("() => !!document.querySelector('.docker-item .di-name')"))
 
         page.screenshot(path="/tmp/dd_tools_panel.png", full_page=True)
         browser.close()

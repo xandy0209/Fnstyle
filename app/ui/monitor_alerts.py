@@ -61,22 +61,6 @@ import urllib.request
 # ---------------------------------------------------------------------------
 
 
-def log(msg):
-    """写一行日志到本应用的 server.log（与 fnstyle_server 同目录）。
-
-    ⚠️ 找不到目录就静默跳过 —— 日志失败绝不能影响告警功能。
-    """
-    try:
-        path = os.path.join(_data_dir(), "server.log")
-        d = os.path.dirname(path)
-        if d and not os.path.isdir(d):
-            os.makedirs(d, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write("[%s] [alerts] %s\n" % (time.strftime("%F %T"), msg))
-    except Exception:
-        pass
-
-
 def _data_dir():
     """配置目录（与 monitor_thresholds._data_dir 同一套解析规则）。"""
     for env in ("FNSTYLE_DATA_DIR", "TRIM_PKGVAR"):
@@ -387,54 +371,16 @@ def evaluate(snapshot):
 
     ⚠️ 只在**有数据**时判定。缺数据的指标一律跳过 ———
        把「没采到」当成「正常」是错的（会静默漏报）。
-
-    ★ v1.1.99：新增 `evaluate_with_status()` —— 本函数保留原语义（只返回告警），
-       但采集循环需要区分「指标回落到正常」与「指标本轮没采到数」，
-       以免把「没采到」误当成「正常」而清掉静默期记录（详见 evaluate_with_status）。
-    """
-    alerts, _measured = evaluate_with_status(snapshot)
-    return alerts
-
-
-def evaluate_with_status(snapshot):
-    """判定并额外返回「本轮**有数据**的指标集合」。
-
-    返回 (alerts, measured_keys)：
-      · alerts       —— 超阈值的告警列表（与 evaluate 一致）
-      · measured_keys—— 本轮**成功采到数**的指标标识集合，元素形如
-                        "cpu" / "cap" / "temp" / "diskTemp" /
-                        "diskHealth|sdb·UDMA CRC 错误"
-
-    🔴🔴 v1.1.99 引入（老板截图：静默期 86400 秒仍连推 3 条同级别告警）：
-
-       采集循环原本用「告警列表里没有这个指标」来推断「它回到正常了」，
-       并调用 `update_normal()` 清掉它的**静默期记录**（`_sent`）。
-       但「不在告警列表里」有两种完全不同的原因：
-
-         ① **真的回落到门限以下** —— 确实该清（这是新告警周期的开始）
-         ② **本轮根本没采到数** —— storage / temp / diskHealth 采集失败，
-            或 cpu 的采样窗口（5 秒）与采集周期（3 秒）异步导致瞬时缺失
-            —— 这时**绝不能清静默期**，否则冷却期被绕过 ⇒ 立刻重推。
-
-       实机复现（NAS 上跑真实模块 + 真实快照）证实：
-         round 0: 推送 cpu/cap/diskHealth
-         round 1: storage 采集失败 ⇒ cap 消失 ⇒ cap 被误清
-         round 2: cap 回来 ⇒ **又被当成新告警立即推送** ← 刷屏
-
-       ⇒ 本函数把「有数据」和「超限」分开返回，
-         采集循环据此判断：只有「有数据但没超限」才算出「确认回落」；
-         「本轮无数据」一律按 confirmed=False 处理 ⇒ **静默期记录保留**。
     """
     if not isinstance(snapshot, dict):
-        return [], set()
+        return []
 
     try:
         import monitor_thresholds as mt
     except Exception:
-        return [], set()
+        return []
 
     alerts = []
-    measured = set()
     th = mt.load_config()
 
     def thv(key, fb):
@@ -450,7 +396,6 @@ def evaluate_with_status(snapshot):
     cpu = (snapshot.get("cpu") or {}).get("percent")
     cpu = _num(cpu)
     if cpu is not None:
-        measured.add("cpu")
         w = thv("cpuWarn", 85)
         c = thv("cpuCrit", 95)
         lv, thr = _level_of(cpu, w, c)
@@ -461,7 +406,6 @@ def evaluate_with_status(snapshot):
     mem = (snapshot.get("mem") or {}).get("percent")
     mem = _num(mem)
     if mem is not None:
-        measured.add("mem")
         w = thv("memWarn", 85)
         c = thv("memCrit", 95)
         lv, thr = _level_of(mem, w, c)
@@ -471,7 +415,6 @@ def evaluate_with_status(snapshot):
     # ---- 存储容量（取最大的一盘 / 一池，不取平均）----
     cap, cap_name = _worst_capacity(snapshot)
     if cap is not None:
-        measured.add("cap")
         w = thv("capWarn", 85)
         c = thv("capCrit", 95)
         lv, thr = _level_of(cap, w, c)
@@ -485,7 +428,6 @@ def evaluate_with_status(snapshot):
     # ---- 系统温度（取所有测点里最高的那个）----
     tmax, tname = _max_temp(snapshot)
     if tmax is not None:
-        measured.add("temp")
         w = thv("tempWarn", 60)
         c = thv("tempCrit", 75)
         lv, thr = _level_of(tmax, w, c)
@@ -499,7 +441,6 @@ def evaluate_with_status(snapshot):
     # ---- 硬盘温度（逐盘取最高）----
     dtmax, dtname = _max_disk_temp(snapshot)
     if dtmax is not None:
-        measured.add("diskTemp")
         w = thv("diskTempWarn", 50)
         c = thv("diskTempCrit", 58)
         lv, thr = _level_of(dtmax, w, c)
@@ -513,14 +454,9 @@ def evaluate_with_status(snapshot):
     # ---- 硬盘健康（SMART 判定，**逐盘**，含 warn 级计数）----
     # ⚠️ v1.1.87：从「只报 crit」扩展到「warn 级也报」，
     #    且改为返回列表（原来只返回第一块有问题的盘）。
-    # ★ v1.1.99：同时收集「有数据」的硬盘健康标识（供采集循环区分
-    #    「回落」与「没采到」）。
-    _dh = _disk_health_alerts(snapshot)
-    for a in _dh:
-        measured.add("%s|%s" % (a.get("metric"), a.get("subkey") or ""))
-    alerts.extend(_dh)
+    alerts.extend(_disk_health_alerts(snapshot))
 
-    return alerts, measured
+    return alerts
 
 
 def _level_of(value, warn, crit):
@@ -889,27 +825,9 @@ def dispatch(cfg, alerts):
 class AlertState(object):
     """记录每个告警的上一次级别与推送时间，用于边沿触发与静默期。
 
-    ⚠️ v1.1.99：**去抖状态改为持久化**（见下）。
-
-    🔴🔴🔴 2026-11-29 老板实机证据（静默期 86400 秒仍连推 3 条）：
-
-       实机 /api/monitor/alerts/status 拿到运行时状态：
-         sent:   cpu||warn=16:36:43  cpu||crit=16:41:14
-         levels: cpu|=crit
-       ⇒ 16:35:42 / 16:36:13 那两条的记录**消失了**
-       ⇒ 中途执行过 update_normal("cpu")，冷却记录被清掉。
-
-       三层根因（全部已修）：
-         ① update_normal 不分「回落」与「没采到」⇒ 缺数据也清冷却记录
-            （v1.1.99：加 confirmed 开关，缺数据不清）
-         ② should_send 的边沿分支 `send = True` 无条件发
-            ⇒ _level 一旦被清，冷却期形同虚设
-            （v1.1.99：边沿分支改为「从未推送过 ⇒ 发；推送过 ⇒ 看冷却期」）
-         ③ **状态不持久化** ⇒ 服务一重启 `_sent` 全空 ⇒ 立刻重推
-            实机证据：服务 16:10:25 重启，16:10:41 就推了第一条
-            （`cap||warn` / `temp||warn` / `diskHealth` 三条同批）
-            ⇒ 而老板的静默期配置是 24 小时。
-            （v1.1.99：`_sent` 持久化到磁盘，重启后继续沿用静默期）
+    ⚠️ 状态**不持久化**：服务重启后状态清空，
+       意味着重启后可能会重发一次当前正在发生的告警。
+       这是有意的 —— 静默期本来就不该跨重启生效（重启往往正是问题发生的时候）。
 
     ⚠️ v1.1.87：去抖键从「metric」改成「(metric, subkey)」两级。
        原因：硬盘健康现在是**逐盘逐项**判定（sda 的 UDMA CRC 与 sdb 的
@@ -918,115 +836,12 @@ class AlertState(object):
        subkey 由告警的 `subkey` 字段给出（硬盘是「盘名·问题项」），缺省则为空串。
     """
 
-    def __init__(self, persist=True):
-        """去抖状态机。
-
-        ⚠️ `persist` 参数（v1.1.99 新增）：
-           · True  —— 读写磁盘上的 `alert_state.json`（**生产唯一用法**）
-                      作用：服务重启 / 自动更新后**静默期继续有效**，
-                      不会一重启就把同一批告警重推一遍。
-           · False —— 完全不碰磁盘（**测试用**）
-                      原因：测试里会创建几十个独立的 AlertState 实例，
-                      若共用同一个状态文件，后一个实例会继承前一个的
-                      推送记录 ⇒ 首次判定就落在冷却期内 ⇒ 假红。
-        """
+    def __init__(self):
         self._lock = threading.Lock()
         # key: (metric, subkey, level) -> 上次推送时间戳
         self._sent = {}
         # key: (metric, subkey) -> 上一次的级别（'' 表示正常）
         self._level = {}
-        # ★ v1.1.99：去抖状态持久化文件（跨服务重启沿用静默期）
-        self._persist_enabled = bool(persist)
-        self._state_path = (os.path.join(_data_dir(), "alert_state.json")
-                            if self._persist_enabled else None)
-        if self._persist_enabled:
-            self._load_persisted()
-
-    # ---------------- v1.1.99：去抖状态持久化 ----------------
-
-    def _load_persisted(self):
-        """从磁盘恢复上次推送记录（服务重启后继续沿用静默期）。
-
-        ⚠️ 只恢复 `_sent`（推送时间），**不恢复 `_level`** ——
-           `_level` 表达的是「当前处于什么告警状态」，跨重启没有意义；
-           而 `_sent` 表达的是「上次什么时候提醒过」，
-           这正是静默期要依据的东西 ⇒ 必须跨重启保留。
-
-        ⚠️ 静默期可能配得很大（默认 300 秒，老板会配 86400 秒 = 24 小时），
-           所以恢复时**只丢弃过期过久的记录**（超过 7 天），
-           避免文件无限增长。
-        """
-        try:
-            with open(self._state_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return
-            raw = data.get("sent") or {}
-            # ★ 过期判断用「相对 savedAt」而不是拿 time.time() 直接比 ——
-            #   测试/回放场景会用假时间戳（如 1000.0），直接比会被误判成
-            #   「过期太久」而丢弃 ⇒ 静默期跨重启失效。
-            #   这里只丢弃「明显不合法」的值（非数字 / 非正数），
-            #   真正的过期由 should_send 里的冷却期判定自然兜住
-            #   （过期后 (now - last) >= cooldown ⇒ 允许再次推送）。
-            n = 0
-            for k, ts in raw.items():
-                try:
-                    key = tuple(k.split("|", 2))
-                    if len(key) != 3:
-                        continue
-                    ts = float(ts)
-                except Exception:
-                    continue
-                if ts <= 0:
-                    continue
-                self._sent[key] = ts
-                n += 1
-            if n:
-                log("已恢复告警去抖状态：%d 条推送记录" % n)
-        except Exception:
-            # 文件不存在 / 损坏 → 从零开始（不影响功能正确性）
-            pass
-
-    def _persist(self):
-        """把 `_sent` 落盘（失败不影响功能）。
-
-        ⚠️ 文件会随「指标 × 级别」组合增长（硬盘健康是逐盘逐项的），
-           所以落盘时做一次**条数上限**裁剪（只保留最新的 500 条）
-           ⇒ 文件大小有界，不会无限膨胀。
-
-        ★ v1.1.99：**不做时间窗裁剪**。
-           老想法是「丢掉 30 天前的记录」（早就超出任何合理静默期），
-           但那会引入一个隐蔽 bug：
-             · 落盘用 `now = time.time()`，
-             · 测试 / 回放场景用的是**假时间戳**（如 1000.0），
-             · `floor = now - 30d` 远大于假时间戳 ⇒ **记录被全裁掉**
-               ⇒ `_sent` 清空 ⇒ 后续判定全部落在「真·首次」分支
-               ⇒ 静默期形同虚设。
-           而「过期」这件事本身根本不需要在这里判断 ——
-           `should_send` 里的 `(now - last) >= cooldown` 已经天然兜住：
-           超过静默期的记录自然会再次推送，留着它也不影响正确性。
-        """
-        if not self._persist_enabled:
-            return
-        try:
-            now = time.time()
-            items = [(k, v) for k, v in self._sent.items() if v > 0]
-            # 条数上限：只留最新的 500 条（按时间倒序取）
-            if len(items) > 500:
-                items.sort(key=lambda kv: kv[1], reverse=True)
-                items = items[:500]
-            out = {"savedAt": now,
-                   "sent": {"%s|%s|%s" % k: v for k, v in items}}
-            path = self._state_path
-            d = os.path.dirname(path)
-            if d and not os.path.isdir(d):
-                os.makedirs(d, exist_ok=True)
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False)
-            os.replace(tmp, path)
-        except Exception:
-            pass
 
     def should_send(self, metric, level, now, cooldown, subkey=""):
         """判断这次告警是否该推送。
@@ -1036,144 +851,41 @@ class AlertState(object):
           ② **等级升级**：上次是 warn、这次是 crit → 立即发（不受静默期限制）；
           ③ **同级别重复**：距上次推送不足 cooldown 秒 → 不发；
           ④ 其余情况 → 不发。
-
-        🔴🔴 2026-11-29 修正（老板反馈「静默期设了 86400 秒为什么还在推送」）：
-           老实现有个致命细节 —— `self._level[key] = level` 是**无条件覆盖**，
-           连**降级**也会写进去。于是：
-
-             15:30:41 严重 96.3%  → 推送，_level = crit
-             15:31:27 留意 91.9%  → 静默，但 ** _level 被改写成 warn **
-             15:32:27 严重 95.4%  → 命中规则②「warn → crit 升级」⇒ **立即推送**
-             15:34:13 留意 89.9%  → 又把 _level 改写成 warn
-             15:34:58 留意 86.8%  → …
-
-           ⇒ CPU 在阈值附近**抖动**时，每次「降级 → 升级」都被当成真正的等级升级，
-             86400 秒静默期被**完全绕开** ⇒ 反复刷屏。
-
-           ★ 修正（两处）：
-           ① `_level` 记录的是**本次告警周期内的最高级别**，
-              **降级不覆盖**（只升不降）⇒ 抖动序列 crit→warn→crit 不会触发②；
-              真正回到正常由 `update_normal()` 清空 ⇒ 下次超限仍会正常边沿触发。
-              ★ 这样「持续恶化（warn→crit）」依然会立即推送 —— 设计意图不变。
-           ② 静默期的「上次推送时间」必须取**该指标所有级别**里的最大值，
-              不能只看**当前级别**的 —— 否则「从 crit 降到 warn」时，
-              warn 级别从未推送过 ⇒ `last = 0` ⇒ `(now - 0) >= cooldown`
-              恒成立 ⇒ **降级的那一刻反而会推送一次**（老板截图里 15:31:27
-              那条「留意」就是这么来的）。
         """
         subkey = subkey or ""
         with self._lock:
-            key = (metric, subkey)
-            prev = self._level.get(key, "")
-            # ★ 该指标（不分级别）最近一次推送的时间
-            last = 0
-            for (m, sk, _lv), ts in self._sent.items():
-                if m == metric and sk == subkey and ts > last:
-                    last = ts
+            prev = self._level.get((metric, subkey), "")
+            last = self._sent.get((metric, subkey, level), 0)
             if not prev:
-                # ① 边沿触发（本次告警周期的第一次）
-                #    ★ v1.1.99：这里**不再无条件发**。
-                #      老实现 `send = True` 意味着：只要 `_level` 被清空过
-                #      （无论因为回落、采集抖动、还是任何其它原因），
-                #      下一次超限就**立即推送，冷却期形同虚设**。
-                #      正解：区分「真·首次」与「清空后重来」——
-                #        · 从未推送过（last == 0）⇒ 首次 ⇒ 发；
-                #        · 推送过但还在冷却期内 ⇒ 不发；
-                #        · 推送过且已过冷却期 ⇒ 发（新的提醒周期）。
-                send = (last == 0) or ((now - last) >= cooldown)
-            elif prev != level and level == "crit":
-                # ② 真正的等级升级（warn → crit）⇒ 立即发，不受静默期限制
                 send = True
+            elif prev != level and level == "crit":
+                send = True
+            elif level == "crit" and prev == "crit":
+                send = (now - last) >= cooldown
             else:
-                # ③④ 同级别 / 降级重复 ⇒ 看静默期
                 send = (now - last) >= cooldown
             if send:
                 self._sent[(metric, subkey, level)] = now
-                # ★ v1.1.99：推送后立刻落盘 —— 服务重启后静默期继续有效，
-                #   否则一重启（自动更新 / 手动重启 / 崩溃恢复）就会立刻重推一次。
-                self._persist()
-            # ★ 只升不降：把「降级」记成「曾经到过的最高级别」
-            if not prev or (level == "crit" and prev != "crit"):
-                self._level[key] = level
-            # ⚠️ 降级时**不动** self._level ⇒ 下次再升回 crit 不算「升级」
+            self._level[(metric, subkey)] = level
             return send
 
-    def update_normal(self, metric, subkey="", confirmed=True):
-        """指标**不再处于告警状态** —— 清掉它的「当前级别」记录。
-
-        ⚠️ `confirmed` 的含义：
-          · True  —— 指标**确认回落**到门限以下（这一轮有数据、只是没超限）
-          · False —— 指标**这一轮根本没采到数**（数据缺失）
-
-        ★ v1.1.99：**两种情况都不再删除 `_sent`（上次推送时间）**。
-           静默期的判定完全交给 `should_send` 基于「距上次推送多久」来做，
-           所以：
-             · 数据缺失 ⇒ 静默期继续走，不会因为抖动而重推；
-             · 确认回落 ⇒ 也**不会**立刻重推（老板原话：
-               「这类告警应该在明日如果还在再推送」）
-               ⇒ 24 小时内一律不再推，除非等级升级（warn → crit）。
-
-        🔴🔴🔴 2026-11-29 第二次修正（老板截图：静默期 86400 秒仍连推 3 条）：
-
-           v1.1.98 只修了「等级抖动」，但老板实机仍在 16:35:42 / 16:36:13 /
-           16:36:43 连推三条**同为「留意」**的处理器告警，间隔仅 31~31 秒。
-           实机取证（/api/monitor/alerts/status）拿到运行时状态：
-
-             sent: cpu||warn=16:36:43  cpu||crit=16:41:14
-             levels: cpu|=crit
-
-           ⇒ 16:35:42 与 16:36:13 那两条的 sent 记录**消失了**，
-             说明中途执行过 `update_normal("cpu")` —— 冷却记录被清掉了。
-
-           【真凶】`update_normal` 不区分两种「指标不在告警列表里」的情况：
-             ① 指标**真的回落到门限以下**
-             ② 指标**这一轮根本没采到数**（storage / temp / diskHealth 采集失败、
-                或 cpu 采样窗口与采集周期异步导致瞬时缺失）
-             ② 被误当成 ① ⇒ 冷却记录（`_sent`）被清空
-             ⇒ 下次超限命中 `should_send` 的「边沿触发」分支（`prev` 为空）
-             ⇒ **无条件立即推送，冷却期被完全绕过**。
-
-           ★ 正解（三处）：
-             ① `update_normal` 增加 `confirmed` 开关 ——
-                「数据缺失」传 confirmed=False ⇒ 只清 `_level`（不再算升级），
-                **冷却记录一律保留** ⇒ 静默期跨采集抖动持续有效。
-                ★ 更进一步：**确认回落时也不再删 `_sent`** ——
-                  冷却期的语义是「距上次推送不足 N 秒不再推」，
-                  回落只是「告警周期结束」，**不等于**「可以立刻再推」。
-                  老板原话：「这类告警应该在明日如果还在再推送」
-                  ⇒ 24 小时内**一律不再推**，哪怕中间回落过。
-             ② `should_send` 的边沿分支加冷却兜底 ——
-                `prev` 为空时**不再无条件发**，而是：
-                  · 没有任何历史推送记录（真·首次）⇒ 发；
-                  · 有历史推送记录但距上次不足 cooldown ⇒ **不发**（静默期内）。
-                这样即使 `_level` 因任何原因被清，也不会绕过冷却期。
-             ③ `_sent` 的「上次推送时间」取**该指标所有级别**的最大值
-                （v1.1.98 已做），本条在此基础上继续生效。
-        """
+    def update_normal(self, metric, subkey=""):
+        """指标回到正常 —— 清掉它的告警记录，下次超限会重新触发。"""
         with self._lock:
             key = (metric, subkey or "")
-            # ★ v1.1.99：无论 confirmed 与否，都**只清 _level**（= 告警周期结束），
-            #   **绝不删 `_sent`**（= 上次推送时间）——
-            #   静默期的判定完全交给 should_send 基于「距上次推送多久」来做，
-            #   这样才不会出现「回落一次就绕过 24 小时静默期」。
             self._level[key] = ""
+            for k in list(self._sent.keys()):
+                if k[0] == metric and k[1] == (subkey or ""):
+                    self._sent.pop(k, None)
 
     def mark_level(self, metric, level, subkey=""):
         """只更新当前级别，不推送。
 
         ⚠️ 用于「推送未启用」的场景：照样记住当前处于告警状态，
            这样用户事后启用推送时不会立刻收到一串早已发生的旧告警。
-
-        ★ v1.1.99：**只升不降** —— 与 should_send 保持同一套语义。
-           老实现是无条件覆盖，降级也会写进去 ⇒ 后续升回 crit 时
-           会被误判成「等级升级」⇒ 立即推送，绕过静默期。
-           这里改为：只在新级别更高（或原来为空）时才覆盖。
         """
         with self._lock:
-            key = (metric, subkey or "")
-            prev = self._level.get(key, "")
-            if not prev or (level == "crit" and prev != "crit"):
-                self._level[key] = level or ""
+            self._level[(metric, subkey or "")] = level or ""
 
     def active_metrics(self):
         """当前处于告警状态的告警键列表（给采集循环清理用）。"""

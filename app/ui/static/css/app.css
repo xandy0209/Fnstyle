@@ -5844,40 +5844,8 @@ html.mon-scroll-lock body {
    --------------------------------------------------------------------------
    卡片式列表：每个 Docker 应用一行，左侧名称/镜像/状态/端口，
    右侧端口输入 + 「发布到桌面」按钮。
-
-   v1.1.95 新增：卡片折叠/展开。
-   --------------------------------------------------------------------------
-   设计约定：
-     · 折叠态用 `.card.folded` 标记，body 直接不渲染高度（display:none），
-       header 保留并把分隔线去掉（否则收起后底部多一条横线）。
-     · 折叠按钮是 header 右侧的 icon-btn，箭头随状态翻转 180°。
-     · 折叠状态存 localStorage（纯 UI 偏好，不进后端配置）——
-       与 app.js 里「忽略的版本 / 自动检查更新」同一套存法。
    ========================================================================== */
 .tools-ico { font-size: 1.05rem; line-height: 1; }
-
-/* ------------------------------ 折叠 / 展开 ------------------------------ */
-.btn.icon-btn.card-fold {
-  padding: .3rem .45rem;
-  line-height: 0;
-}
-.btn.icon-btn.card-fold .fold-ico {
-  width: 15px;
-  height: 15px;
-  display: block;
-  stroke: currentColor;
-  transition: transform .18s ease;
-}
-/* 展开态箭头朝上（收起内容）→ 折叠态箭头朝下（展开内容） */
-.card.folded > header .fold-ico { transform: rotate(180deg); }
-
-/* 折叠时：body 隐藏 + header 去掉下边框（否则收起后底部多一条横线） */
-.card.folded > .body { display: none; }
-.card.folded > header { border-bottom: none; }
-
-@media (prefers-reduced-motion: reduce) {
-  .btn.icon-btn.card-fold .fold-ico { transition: none; }
-}
 
 .tools-sub {
   font-size: .8rem;
@@ -6029,20 +5997,6 @@ html.mon-scroll-lock body {
   border-color: var(--accent);
 }
 .di-port:disabled { opacity: .5; cursor: not-allowed; }
-/* v1.1.96：端口没填就点发布 → 红框提示（配合 JS 的 di-port-err 抖动） */
-.di-port.di-port-err {
-  border-color: var(--danger);
-  box-shadow: 0 0 0 2px var(--danger-soft);
-  animation: diPortShake .32s ease;
-}
-@keyframes diPortShake {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(-3px); }
-  75%      { transform: translateX(3px); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .di-port.di-port-err { animation: none; }
-}
 
 /* 已发布态：不再用按钮（禁用按钮看着像故障），用明确的状态标记 */
 .di-done {
@@ -6059,68 +6013,6 @@ html.mon-scroll-lock body {
 .empty.err { color: var(--danger); }
 .empty.err .ic { color: var(--danger); opacity: .75; }
 .empty .dim { color: var(--text-muted); font-size: .78rem; }
-
-/* 🔴 v1.1.97：被隐藏的辅助组件容器（不是可独立打开的真实应用）
-   —— 折叠成一行小字，可展开看是哪些、为什么隐藏。
-   设计原则：透明度优先 —— 隐藏了但要让用户知道「为什么少了一个」。 */
-.di-hidden-box {
-  margin: 0 0 .6rem;
-  padding: .45rem .6rem;
-  border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-secondary);
-  font-size: .74rem;
-  color: var(--text-muted);
-}
-.di-hidden-box summary {
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.di-hidden-box summary::-webkit-details-marker { display: none; }
-.di-hidden-box summary::before {
-  content: '▸';
-  display: inline-block;
-  margin-right: .4em;
-  transition: transform .18s ease;
-}
-.di-hidden-box[open] summary::before { transform: rotate(90deg); }
-.di-hidden-box ul {
-  margin: .45rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-.di-hidden-box li {
-  display: flex;
-  align-items: baseline;
-  gap: .5rem;
-  padding: .18rem 0;
-  border-top: 1px solid var(--border);
-}
-.di-h-name {
-  font-weight: 600;
-  color: var(--text-secondary);
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.di-h-img {
-  opacity: .7;
-  flex: 1 1 auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.di-h-reason {
-  flex: 0 0 auto;
-  opacity: .85;
-  white-space: nowrap;
-}
-@media (prefers-reduced-motion: reduce) {
-  .di-hidden-box summary::before { transition: none; }
-}
 
 /* 窄屏：卡片改为纵向堆叠 */
 @media (max-width: 680px) {
