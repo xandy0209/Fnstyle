@@ -1,0 +1,1251 @@
+#!/usr/bin/env python3
+# ---------------------------------------------------------------------------
+# Docker 应用发布到 fnOS 桌面 —— 能力模块
+#
+# 背景（2026-11-28 实测）：
+#   fnOS 会自动为 Docker 容器端口生成桌面入口，但那是 dockermgr 二进制里
+#   **写死**的 protocol=http（Go struct tag 字面量）→ 每次
+#   RefreshExposedPortsBackground 都会 upsert 重写 ⇒ 改数据库必然被回滚，
+#   is_display=false 同样不持久。唯一持久路径是**为该应用单独生成一个
+#   fnOS 子应用包**（QLink2Desktop 的做法）。
+#
+# 本模块复刻 2026-11-28 已在老板 NAS 上跑通的「Docker 壳应用」方案：
+#   1. build_shell_app：把容器端口包成一个独立 fnOS 子应用 fpk
+#      （ui/index.cgi 用 iframe 内嵌容器端口 + 注入原生标题栏按钮）
+#   2. 用 NAS 本机 /usr/local/bin/appcenter-cli install-fpk 安装
+#      → 应用中心自动在桌面创建图标
+#
+# 🔴 关键设计约束（全部来自 2026-11-28 实测踩坑）：
+#   ① 网关形态必须声明 gatewaySocket + gatewayPrefix，否则桌面 iframe
+#      内嵌明文 HTTP 容器端口会被浏览器「混合内容」拦截。
+#   ② ui/config 必须**最后**写 —— 打包中途 entries 的 url 会被改写
+#      （指向 CGI 承载页），先写 config 会丢掉改写。
+#   ③ entry.state 必须 = running，否则 getEntryList 过滤掉、桌面看不到图标，
+#      且 fnOS 网关对 starting 状态的 entry 直接 404。
+#   ④ appname 不能重复（appcenter-cli 报 10236，无 force 覆盖）。
+#   ⑤ CGI 承载页的日志**禁止追加**（每次访问都触发 → 无限膨胀）。
+# ---------------------------------------------------------------------------
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import time
+
+# ---------------------------------------------------------------------------
+# 桌面图标登记模块（写 trim_sac 库两张表）
+#   降级加载：模块不可用时不影响「发布」主流程，只是桌面图标不会出现。
+# ---------------------------------------------------------------------------
+try:
+    import desktop_entry as _de
+except Exception:  # pragma: no cover - 环境异常
+    _de = None
+
+
+def register_desktop_entry(appname, title=None):
+    """注册桌面图标（委托给 desktop_entry 模块）。
+
+    返回 (ok, result_dict)。模块缺失时返回 (False, {"error": ...})，
+    调用方据此在 steps 里说明，但**不判定整个发布失败**。
+    """
+    if _de is None:
+        return False, {"error": "桌面图标登记模块不可用（缺 desktop_entry.py）"}
+    try:
+        res = _de.register_desktop_entry(appname, title=title)
+        return bool(res.get("success")), res
+    except Exception as e:
+        return False, {"error": "桌面图标登记异常：%r" % (e,)}
+
+# ---------------------------------------------------------------------------
+# 常量
+# ---------------------------------------------------------------------------
+# 壳应用包名前缀：加前缀避免与老板已装的真实应用名冲突
+# （今日已上线 openlist / pansou / lunatv / trackferry 四个壳应用，
+#   它们用的是裸容器名 —— 再次发布同名容器会报 10236）
+PKG_PREFIX = "fnstyle-dk-"
+
+# 应用包落点：优先用 FnStyle 自身的运行目录（随应用卸载一并清掉）。
+# ⚠️ 真机上 /var/apps/fnstyle/var 由应用中心创建且属主是应用用户，
+#    本服务以 root 运行可以写；但本地/异常环境下可能不存在 →
+#    必须有回退路径，否则整个发布功能直接不可用。
+WORK_DIR_CANDIDATES = (
+    "/var/apps/fnstyle/var/docker_desktop",
+    "/var/apps/fnstyle/target/var/docker_desktop",
+    "/tmp/fnstyle-docker-desktop",
+)
+
+# 承载页访问日志（老板约定的中间产物目录，只写一次不追加）
+CGI_LOG_DIR = "/vol1/1000/.nas-probe"
+
+# fnOS 应用中心 CLI（NAS 本机预装）
+APPCENTER_CLI_CANDIDATES = ("/usr/local/bin/appcenter-cli", "appcenter-cli")
+
+# Docker CLI
+DOCKER_CLI_CANDIDATES = ("/usr/bin/docker", "docker")
+
+
+def _log(msg):
+    print("[docker-desktop] %s" % msg, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Docker 容器列表
+# ---------------------------------------------------------------------------
+def _run(cmd, timeout=20):
+    """执行命令，返回 (rc, stdout, stderr)。"""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or ""), (p.stderr or "")
+    except FileNotFoundError:
+        return 127, "", "命令不存在: %s" % cmd[0]
+    except subprocess.TimeoutExpired:
+        return 124, "", "命令超时（%ss）" % timeout
+    except Exception as e:  # pragma: no cover
+        return 1, "", str(e)
+
+
+def _docker_cli():
+    for c in DOCKER_CLI_CANDIDATES:
+        if os.path.isabs(c):
+            if os.path.exists(c):
+                return c
+        else:
+            found = shutil.which(c)
+            if found:
+                return found
+    return None
+
+
+def list_containers(include_stopped=True):
+    """列出 NAS 上的 Docker 容器。
+
+    🔴 运行中 + 已停止**都列出**（老板明确要求）→ 用 `docker ps -a`。
+    ⚠️ `docker ps` 默认只返回运行中 → 漏掉已停止的容器。
+
+    返回结构：
+      [{"id","name","image","state","status","ports":[{public,private,type}],
+        "networks","project","icon","created"}]
+    """
+    cli = _docker_cli()
+    if not cli:
+        return [], "找不到 docker 命令（Docker 服务可能未安装或未运行）"
+
+    args = [cli, "ps", "-a", "--format", "{{json .}}"]
+    rc, out, err = _run(args, timeout=25)
+    if rc != 0:
+        return [], "docker ps 失败：%s" % (err.strip() or out.strip() or "未知错误")
+
+    items = []
+    for line in out.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        items.append(_normalize_container(obj))
+
+    # 端口映射走 `docker inspect`（ps 的 PORTS 列是文本，不可靠）
+    if items:
+        _fill_ports(cli, items)
+    return items, ""
+
+
+def _normalize_container(obj):
+    """把 `docker ps --format {{json .}}` 的字段整理成规整结构。"""
+    names = obj.get("Names") or ""
+    name = names.split(",")[0].strip().lstrip("/")
+    return {
+        "id": (obj.get("ID") or "")[:12],
+        "name": name,
+        "image": obj.get("Image") or "",
+        "state": (obj.get("State") or "").strip(),
+        "status": (obj.get("Status") or "").strip(),
+        "ports": [],
+        "networks": (obj.get("Networks") or "").strip(),
+        "project": (obj.get("Labels") or "").split("=")[-1] if "=" in (obj.get("Labels") or "") else "",
+        "icon": "",
+        "created": obj.get("CreatedAt") or "",
+    }
+
+
+def _fill_ports(cli, items):
+    """用 docker inspect 补齐端口映射与网络模式。
+
+    🔴🔴 关键：**已停止的容器**，`NetworkSettings.Ports` 是**空的**
+       （容器没在跑，Docker 不分配实际端口映射）→ 端口配置只在
+       `HostConfig.PortBindings` 里躺着。两个地方都要读，否则
+       「已停止的容器」全部显示为「未暴露端口」而无法发布。
+
+    ⚠️ 逐个按**容器名** inspect（不用 ID 批量）：
+       批量 inspect 一次失败就全盘皆输，且部分 Docker 版本对
+       已停止容器的短 ID 支持不一致 → 按名字最稳。
+    """
+    for it in items:
+        name = it.get("name")
+        if not name:
+            continue
+        rc, out, err = _run([cli, "inspect", name], timeout=20)
+        if rc != 0:
+            continue
+        try:
+            data = json.loads(out)
+        except Exception:
+            continue
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if not isinstance(data, dict):
+            continue
+        # 🔴 校验返回的是不是目标容器（批量 inspect 可能回退到别的容器）
+        real_name = str(data.get("Name") or "").lstrip("/")
+        if real_name and real_name != name.lstrip("/"):
+            continue
+
+        host_cfg = data.get("HostConfig") or {}
+        net_cfg = data.get("NetworkSettings") or {}
+        ports = []
+        seen = set()
+
+        def _collect(container_map):
+            for pkey, binds in (container_map or {}).items():
+                if not binds:
+                    continue
+                try:
+                    priv = int(pkey.rsplit("/", 1)[0])
+                except Exception:
+                    priv = 0
+                ptype = pkey.rsplit("/", 1)[-1] if "/" in pkey else "tcp"
+                for b in binds:
+                    try:
+                        pub = int(b.get("HostPort") or 0)
+                    except Exception:
+                        pub = 0
+                    if pub > 0 and (pub, priv, ptype) not in seen:
+                        seen.add((pub, priv, ptype))
+                        ports.append({"public": pub, "private": priv,
+                                      "type": ptype})
+
+        # ① 运行中容器的实际映射
+        _collect(net_cfg.get("Ports"))
+        # ② 已停止容器的配置映射（PortBindings）
+        _collect(host_cfg.get("PortBindings"))
+        ports.sort(key=lambda x: (x["public"], x["private"]))
+        it["ports"] = ports
+        it["networks"] = host_cfg.get("NetworkMode") or it.get("networks", "")
+        it["icon"] = ""
+
+
+# ---------------------------------------------------------------------------
+# 壳应用 fpk 生成（复刻 build_shell_app.py --gateway 形态）
+# ---------------------------------------------------------------------------
+CMD_SCRIPTS = [
+    "config_callback", "config_init", "install_callback", "install_init",
+    "main", "uninstall_callback", "uninstall_init",
+    "upgrade_callback", "upgrade_init",
+]
+
+# 🔴 网关形态的 cmd/main：自管 gw_proxy.py 进程（unix socket → 容器端口）
+#
+# 为什么用「应用自带 cmd/main」而不是 systemd unit：
+#   手工 systemd unit = 卸载后定时炸弹（systemd 不会随 fpk 卸载清理）。
+#   → 进程挂在应用生命周期里（start 起、stop 杀），卸载即消失。
+GW_MAIN_SCRIPT = """#!/bin/bash
+# ---------------------------------------------------------------------------
+# {title} —— 同源网关代理的运行控制（start / stop / status）
+#
+# 本应用是「桌面入口壳」：真正的服务由 Docker 容器提供（宿主端口 {port}）。
+# 这里额外跑一个**同源网关代理**，把 fnOS 网关的 /app/{appname}/* 请求
+# 转发到 127.0.0.1:{port}。
+# ---------------------------------------------------------------------------
+set -u
+
+APP_NAME="{appname}"
+APP_ROOT="/var/apps/${APP_NAME}/target"
+UI_DIR="${APP_ROOT}/ui"
+DATA_DIR="/var/apps/${APP_NAME}/var"
+SOCKET_PATH="${APP_ROOT}/{appname}.sock"
+PID_FILE="${DATA_DIR}/gw.pid"
+LOG_FILE="${DATA_DIR}/gw.log"
+TARGET_PORT="{port}"
+PROXY="${UI_DIR}/gw_proxy.py"
+
+mkdir -p "${DATA_DIR}" 2>/dev/null
+
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE" 2>/dev/null; }
+
+alive() { [ -n "${1:-}" ] && kill -0 "${1:-}" 2>/dev/null; }
+
+pid_of() {
+  [ -f "$PID_FILE" ] || return 1
+  local p
+  p="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
+  if alive "$p"; then
+    echo "$p"
+    return 0
+  fi
+  rm -f "$PID_FILE"
+  return 1
+}
+
+wait_upstream() {
+  local i=0
+  while [ $i -lt 30 ]; do
+    if (exec 3<>/dev/tcp/127.0.0.1/"$TARGET_PORT") 2>/dev/null; then
+      exec 3<&- 2>/dev/null; exec 3>&- 2>/dev/null
+      return 0
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+start_app() {
+  if pid_of > /dev/null; then
+    log "already running"
+    return 0
+  fi
+  rm -f "$SOCKET_PATH" 2>/dev/null
+  if ! wait_upstream; then
+    log "WARN upstream 127.0.0.1:$TARGET_PORT not ready yet"
+  fi
+  if [ ! -f "$PROXY" ]; then
+    log "ERROR proxy script missing: $PROXY"
+    return 1
+  fi
+  nohup python3 "$PROXY" \\
+      --sock "$SOCKET_PATH" \\
+      --target "http://127.0.0.1:$TARGET_PORT" \\
+      --prefix "/app/$APP_NAME" \\
+      >> "$LOG_FILE" 2>&1 &
+  local pid=$!
+  echo "$pid" > "$PID_FILE"
+  sleep 1
+  if ! alive "$pid"; then
+    log "ERROR proxy failed to start, see $LOG_FILE"
+    rm -f "$PID_FILE"
+    return 1
+  fi
+  log "started pid=$pid sock=$SOCKET_PATH target=$TARGET_PORT"
+  return 0
+}
+
+stop_app() {
+  local p
+  p="$(pid_of 2>/dev/null || true)"
+  if [ -n "$p" ]; then
+    kill "$p" 2>/dev/null || true
+    local i=0
+    while [ $i -lt 20 ] && alive "$p"; do sleep 0.2; i=$((i + 1)); done
+    kill -9 "$p" 2>/dev/null || true
+    log "stopped pid=$p"
+  fi
+  rm -f "$PID_FILE" "$SOCKET_PATH" 2>/dev/null
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    start_app || exit 1
+    ;;
+  stop)
+    stop_app
+    ;;
+  restart)
+    stop_app
+    start_app || exit 1
+    ;;
+  status)
+    if pid_of > /dev/null; then
+      echo "running (pid=$(cat "$PID_FILE" 2>/dev/null), sock=$SOCKET_PATH)"
+      exit 0
+    fi
+    echo "not running"
+    exit 3
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+"""
+
+# 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
+# 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
+SHELL_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+  html,body{{margin:0;padding:0;height:100%;background:#0b0b0f}}
+  /* ===== iframe 承载区 ===== */
+  /* 🔴 iframe 是 replaced element：Chrome 对 fixed 定位的 iframe 用
+     `inset` 计算高度会退化成默认 150px（实测 top:40 + bottom:0 仍只有 150px 高）。
+     → 必须**显式给 height**。标题栏化后不再需要给顶部留白 → 100% 铺满。 */
+  #fw{{position:fixed;top:0;left:0;right:0;width:100%;height:100%;border:0;display:block;background:#fff}}
+
+  /* ===== 兜底工具条（仅当注入原生标题栏失败时才显示）===== */
+  #bar{{
+    position:fixed;top:0;left:0;right:0;z-index:2147483647;height:36px;
+    display:none;align-items:center;gap:10px;padding:0 10px 0 12px;
+    box-sizing:border-box;
+    background:rgba(20,20,24,.72);
+    border-bottom:1px solid rgba(255,255,255,.12);
+    font:500 13px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
+    color:#f2f2f5;
+  }}
+  #bar.fallback{{display:flex}}
+  #bar .spacer{{flex:1 1 auto;min-width:8px}}
+  #bar .btn{{
+    flex:0 0 auto;height:25px;padding:0 10px;border-radius:7px;box-sizing:border-box;
+    display:inline-flex;align-items:center;gap:5px;
+    font:500 12px/1 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+    color:#f2f2f5;text-decoration:none;cursor:pointer;white-space:nowrap;
+    background:rgba(255,255,255,.10);
+    border:1px solid rgba(255,255,255,.16);
+    transition:background .16s ease,border-color .16s ease,transform .12s ease;
+  }}
+  #bar .btn:hover{{background:rgba(255,255,255,.20);border-color:rgba(255,255,255,.30)}}
+  #bar .btn.primary{{background:rgba(90,200,250,.20);border-color:rgba(90,200,250,.45)}}
+  #bar .ico{{font-size:12px;line-height:1}}
+</style>
+</head>
+<body>
+<div id="bar">
+  <span class="spacer"></span>
+  <a id="btnReload" class="btn" href="#" title="重新加载"><span class="ico">&#8635;</span><span class="lbl">刷新</span></a>
+  <a id="btnPop" class="btn primary" href="{target}" target="_blank" rel="noopener noreferrer" title="在浏览器新标签页打开"><span class="ico">&#8599;</span><span class="lbl">新标签页</span></a>
+</div>
+<iframe id="fw" src="about:blank" allow="clipboard-read; clipboard-write"></iframe>
+<script>
+(function(){{
+  var T = {target_js};
+  var fw = document.getElementById('fw');
+  var bar = document.getElementById('bar');
+  var btnReload = document.getElementById('btnReload');
+  var btnPop = document.getElementById('btnPop');
+  function load() {{ try {{ fw.src = T; }} catch(e) {{}} }}
+
+  // 🔴 直接访问（非 iframe 嵌套）→ 整页跳到应用本体
+  if (window.top === window.self) {{ location.replace(T); return; }}
+  load();
+
+  /* ================================================================
+     注入 fnOS 原生窗口标题栏（老板要求：按钮放到「缩小」图标左侧）
+     ================================================================
+     承载页 /cgi/ThirdParty/<app>/index.cgi 与桌面**同源** → 可直接操作
+     window.top.document（同源策略允许 iframe 访问父页 DOM）。
+
+     标题栏结构（2026-11-28 实测）：
+       .trim-ui__app-layout--header            （h=44，flex justify-between）
+         ├ .trim-ui__app-layout--header-title  （左侧：图标 + 应用名）
+         └ .flex.items-center                   （右侧：控制按钮组 w=138）
+              ├ div (46px) 最小化  x=1112
+              ├ div (46px) 最大化  x=1158
+              └ div (46px) 关闭    x=1204
+     → 做法：在控制按钮组**前面** insertBefore 两个按钮 → 视觉上就在「缩小」左侧。
+     */
+  var INJECT_ID = '__shell_actions__{appname}';
+
+  function findHeader() {{
+    try {{
+      return window.top.document.querySelector('.trim-ui__app-layout--header');
+    }} catch(e) {{ return null; }}
+  }}
+
+  function buildActions() {{
+    // 用**顶层文档**建元素 → 样式与 fnOS 原生栏一致，不受本页 CSS 影响
+    var d = window.top.document;
+    var wrap = d.createElement('div');
+    wrap.id = INJECT_ID;
+    wrap.className = 'flex items-center shrink-0';
+    wrap.setAttribute('data-shell-actions', '{appname}');
+
+    function mkBtn(title, innerHTML) {{
+      var b = d.createElement('div');
+      b.className = 'flex h-full items-center shrink-0 cursor-pointer px-[10px]';
+      b.setAttribute('title', title);
+      b.setAttribute('role', 'button');
+      b.innerHTML = innerHTML;
+      b.addEventListener('click', function(e) {{
+        e.preventDefault(); e.stopPropagation();
+        if (title === '重新加载') {{ load(); }}
+        else {{ window.open(T, '_blank', 'noopener'); }}
+      }});
+      return b;
+    }}
+
+    // 图标 + 文字（fnOS 原生栏是浅色底，文字继承原生颜色）
+    var icoReload = '<span style="display:inline-flex;align-items:center;margin-right:4px;font-size:13px;line-height:1">&#8635;</span>';
+    var icoPop    = '<span style="display:inline-flex;align-items:center;margin-right:4px;font-size:13px;line-height:1">&#8599;</span>';
+    var s1 = '<span style="font-size:13px;line-height:1;white-space:nowrap">刷新</span>';
+    var s2 = '<span style="font-size:13px;line-height:1;white-space:nowrap">新标签页</span>';
+
+    wrap.appendChild(mkBtn('重新加载', icoReload + s1));
+    wrap.appendChild(mkBtn('在浏览器新标签页打开', icoPop + s2));
+    return wrap;
+  }}
+
+  function tryInject() {{
+    var hdr = findHeader();
+    if (!hdr) return false;
+    // 右区 = header 里含 svg 的那个子元素（即控制按钮组）
+    var titleEl = hdr.querySelector('.trim-ui__app-layout--header-title');
+    var ctrlZone = null;
+    for (var i = 0; i < hdr.children.length; i++) {{
+      var c = hdr.children[i];
+      if (c !== titleEl && c.querySelector('svg')) {{ ctrlZone = c; break; }}
+    }}
+    if (!ctrlZone) return false;
+    var old = window.top.document.getElementById(INJECT_ID);
+    if (old && old.parentNode === ctrlZone) return true;
+    if (old) old.parentNode.removeChild(old);
+    var acts = buildActions();
+    // 🔴 插到控制按钮组**最前面** → 落在「最小化」按钮左侧
+    ctrlZone.insertBefore(acts, ctrlZone.firstChild);
+    return true;
+  }}
+
+  var tries = 0;
+  function tick() {{
+    tries++;
+    if (tryInject()) {{
+      bar.classList.remove('fallback');   // 注入成功 → 隐藏兜底工具条，iframe 铺满
+      return;
+    }}
+    if (tries < 40) {{
+      setTimeout(tick, 150);
+    }} else {{
+      // 40 × 150ms = 6s 仍未找到标题栏 → 启用兜底工具条
+      bar.classList.add('fallback');
+      fw.style.top = '36px';
+      fw.style.height = 'calc(100% - 36px)';
+    }}
+  }}
+  setTimeout(tick, 30);
+
+  btnReload.addEventListener('click', function(e) {{ e.preventDefault(); load(); }});
+  btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(T, '_blank', 'noopener'); }});
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+def cgi_redirect(appname, title, target):
+    """同源 CGI 承载页。
+
+    ⚠️ 首次访问打一行标记到 /vol1/1000/.nas-probe/（老板约定的中间产物目录），
+       **只写一次，不追加** —— 承载页每次访问都会被触发，追加会让日志无限膨胀。
+    """
+    body = SHELL_HTML.format(title=title, target=target, appname=appname,
+                             target_js=json.dumps(target))
+    return """#!/bin/bash
+# 桌面入口承载页：顶部标题栏（刷新 / 新标签页）+ iframe 内嵌 %s
+LOG="%s/cgi-hit-%s.log"
+LOG_DIR="$(dirname "$LOG")"
+mkdir -p "$LOG_DIR" 2>/dev/null
+[ -f "$LOG" ] || echo "$(date '+%%F %%T') first-hit" > "$LOG" 2>/dev/null
+printf 'Content-Type: text/html; charset=utf-8\\r\\n'
+printf 'Cache-Control: no-store\\r\\n\\r\\n'
+cat <<'HTMLEOF'
+%s
+HTMLEOF
+""" % (target, CGI_LOG_DIR, appname, body)
+
+
+def _add_file(tf, name, data, mode=0o644):
+    ti = tarfile.TarInfo(name)
+    ti.size = len(data)
+    ti.mode = mode
+    ti.mtime = 1750000000
+    ti.uid = ti.gid = 0
+    ti.uname = ti.gname = "root"
+    tf.addfile(ti, io.BytesIO(data))
+
+
+def _add_dir(tf, name, mode=0o755):
+    ti = tarfile.TarInfo(name)
+    ti.type = tarfile.DIRTYPE
+    ti.mode = mode
+    ti.mtime = 1750000000
+    ti.uid = ti.gid = 0
+    ti.uname = ti.gname = "root"
+    tf.addfile(ti)
+
+
+# 最小合法 PNG（16x16 纯色方块）——无外部图标素材时的兜底
+def make_placeholder_icon(rgb=(120, 160, 240)):
+    import struct
+    import zlib
+
+    w = h = 16
+    rgba = bytes((rgb[0], rgb[1], rgb[2], 255))
+    raw = b"".join(b"\x00" + rgba * w for _ in range(h))
+
+    def chunk(tag, data):
+        body = tag + data
+        return struct.pack(">I", len(data)) + body + struct.pack(
+            ">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+
+def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
+                    icon_png=None, gw_proxy_src=None):
+    """生成壳应用 fpk（同源网关形态）。
+
+    参数：
+      appname  应用包名（不能重复）
+      title    桌面显示名
+      port     容器在宿主机上的端口
+      out_path 输出 fpk 路径
+      icon_png 图标 PNG 字节（None → 用占位图）
+      gw_proxy_src gw_proxy.py 路径（None → 从 ui 目录找）
+
+    返回 (ok, message)
+    """
+    if not port or int(port) <= 0:
+        return False, "端口无效"
+    if not re.match(r"^[a-z0-9][a-z0-9._-]{0,62}$", appname or ""):
+        return False, "包名非法（只允许小写字母、数字、点、下划线、连字符）"
+    icon = icon_png or make_placeholder_icon()
+    if gw_proxy_src is None:
+        cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "gw_proxy.py")
+        if os.path.exists(cand):
+            gw_proxy_src = cand
+    if not gw_proxy_src or not os.path.exists(gw_proxy_src):
+        return False, "找不到 gw_proxy.py（同源网关代理脚本）"
+
+    # ---- app.tgz ----
+    entry_url = "/app/%s/" % appname
+    cgi_url = "/cgi/ThirdParty/%s/index.cgi" % appname
+    item = {
+        "title": title,
+        "icon": "images/icon_{0}.png",
+        "type": "iframe",
+        "width": 1280,
+        "height": 900,
+        "url": entry_url,
+        "allUsers": True,
+        "noDisplay": False,
+        "control": {"showRoute": 1},
+        # 🔴 gatewaySocket 是**相对文件名**，fnOS 解析为
+        #    /var/apps/<app>/target/<app>.sock
+        "gatewaySocket": "%s.sock" % appname,
+        "gatewayPrefix": "/app/%s" % appname,
+    }
+    entries = {"%s.main" % appname: item}
+    ui_config = {".url": entries}
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
+        _add_dir(tf, "ui")
+        _add_dir(tf, "ui/images")
+        _add_file(tf, "ui/images/icon_256.png", icon)
+        _add_file(tf, "ui/images/icon_64.png", icon)
+        _add_file(tf, "ui/gw_proxy.py", open(gw_proxy_src, "rb").read(), mode=0o755)
+        body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
+                                 target_js=json.dumps(entry_url))
+        _add_file(tf, "ui/index.cgi",
+                  cgi_redirect(appname, title, entry_url).encode(), mode=0o755)
+        _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
+        # 🔴 桌面入口改指 CGI 承载页（承载页与桌面同源，才能注入原生标题栏）。
+        #    ⚠️ 必须在写 ui/config **之前**改写 entries ——
+        #       否则写出去的 config 仍是旧 url（实测踩到）。
+        for it in entries.values():
+            if it.get("type") == "iframe" and it.get("url", "").startswith("/app/"):
+                it["url"] = cgi_url
+        # 🔴 ui/config 最后写（entries 刚被改写过）
+        _add_file(tf, "ui/config",
+                  json.dumps(ui_config, ensure_ascii=False, indent=2).encode())
+        _add_dir(tf, "config")
+        _add_file(tf, "config/privilege", b'{"defaults": {"run-as": "root"}}\n')
+        _add_file(tf, "config/resource", b"{}\n")
+    app_tgz = buf.getvalue()
+    checksum = hashlib.md5(app_tgz).hexdigest()
+
+    desc = desc or ("%s 的桌面入口（同源网关内嵌，指向本机 Docker 容器 %s 端口）"
+                    % (title, port))
+
+    main_body = (GW_MAIN_SCRIPT
+                 .replace("{appname}", appname)
+                 .replace("{port}", str(port))
+                 .replace("{title}", title))
+
+    manifest = "\n".join([
+        "appname               = %s" % appname,
+        "version               = %s" % version,
+        "display_name          = %s" % title,
+        "desc                  = %s" % desc,
+        "platform              = x86",
+        "source                = thirdparty",
+        "maintainer            = local",
+        "maintainer_url        = about:blank",
+        "distributor           = local",
+        "distributor_url       = about:blank",
+        "developer             = local",
+        "publisher             = local",
+        "os_min_version        = 0.9.0",
+        "install_type          = root",
+        "service_port          = %s" % port,
+        # 🔴 网关形态：服务端口是「网关代理」而非容器本身；
+        #    checkport=false → 不让应用中心去探测容器端口（容器可能还没起）。
+        "checkport             = false",
+        "desktop_uidir         = ui",
+        "desktop_applaunchname = %s.main" % appname,
+        "ctl_stop              = true",
+        "checksum              = %s" % checksum,
+        "",
+    ]).encode()
+
+    uninstall_wizard = json.dumps([{
+        "stepTitle": "桌面图标",
+        "items": [{
+            "type": "tips",
+            "helpText": "卸载本应用只会移除飞牛桌面图标和应用中心条目，不会删除同名的 Docker 容器与其数据。",
+        }],
+    }], ensure_ascii=False).encode()
+
+    # 🔴🔴 2026-11-29 实测：**带 wizard/uninstall 的壳应用装上去后
+    #    fnOS 不注册应用服务**（status 卡在 start、appServiceInfo 缺失、
+    #    getEntryList 里查不到）→ 比不带 wizard 的 probe2 差一截。
+    #    ⇒ 不再写 wizard/uninstall，卸载提示改挂到 cmd/uninstall_callback。
+    #    副作用：CLI 的 app uninstall 不再被向导拦 → 可脚本化卸载（更好）。
+    uninstall_callback = ("#!/bin/bash\n"
+                          "# 卸载提示：只移除桌面图标与应用中心条目，不动 Docker 容器与数据。\n"
+                          "echo '卸载本应用只会移除飞牛桌面图标和应用中心条目，"
+                          "不会删除同名的 Docker 容器与其数据。'\n"
+                          "exit 0\n")
+
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with tarfile.open(out_path, "w:gz", format=tarfile.GNU_FORMAT) as tf:
+        _add_file(tf, "app.tgz", app_tgz)
+        _add_dir(tf, "cmd")
+        for name in CMD_SCRIPTS:
+            if name == "main":
+                body = main_body
+            elif name == "uninstall_callback":
+                body = uninstall_callback
+            else:
+                body = "#!/bin/bash\nexit 0\n"
+            _add_file(tf, "cmd/%s" % name, body.encode(), mode=0o755)
+        _add_dir(tf, "config")
+        _add_file(tf, "config/privilege", b'{"defaults": {"run-as": "root"}}\n')
+        _add_file(tf, "config/resource", b"{}\n")
+        _add_file(tf, "ICON.PNG", icon)
+        _add_file(tf, "ICON_256.PNG", icon)
+        _add_file(tf, "manifest", manifest)
+        _add_dir(tf, "wizard")
+        _add_file(tf, "wizard/config", b"[]\n")
+
+    return True, "已生成 %s（%d 字节，checksum=%s）" % (
+        out_path, os.path.getsize(out_path), checksum)
+
+
+# ---------------------------------------------------------------------------
+# 安装（NAS 本机 appcenter-cli）
+# ---------------------------------------------------------------------------
+def _appcenter_cli():
+    for c in APPCENTER_CLI_CANDIDATES:
+        if os.path.isabs(c):
+            if os.path.exists(c):
+                return c
+        else:
+            found = shutil.which(c)
+            if found:
+                return found
+    return None
+
+
+def detect_volume_id():
+    """探测应用中心默认卷（安装 fpk 需要 --volume）。"""
+    cli = _appcenter_cli()
+    if not cli:
+        return ""
+    rc, out, err = _run([cli, "common", "volume"], timeout=20)
+    if rc != 0:
+        return ""
+    try:
+        obj = json.loads(out)
+    except Exception:
+        m = re.search(r'"volumeId"\s*:\s*"?(\d+)"?', out)
+        return m.group(1) if m else ""
+    for key in ("volumeId", "volumeID", "id", "volume"):
+        v = obj.get(key)
+        if isinstance(v, int) and v > 0:
+            return str(v)
+        if isinstance(v, str) and v.isdigit() and int(v) > 0:
+            return v
+    return ""
+
+
+def install_fpk(fpk_path, volume_id="", timeout=300):
+    """用 NAS 本机 appcenter-cli 安装 fpk。
+
+    🔴 appcenter-cli install-fpk 对**已安装应用**是空操作（只输出 installed
+       不换包）→ 同名重复发布会被跳过。这里调用前先做卸载。
+    """
+    cli = _appcenter_cli()
+    if not cli:
+        return False, "找不到 appcenter-cli（应用中心 CLI）"
+    if not os.path.exists(fpk_path):
+        return False, "安装包不存在：%s" % fpk_path
+    vid = str(volume_id or "").strip()
+    args = [cli, "install-fpk", fpk_path]
+    if vid:
+        args += ["--volume", vid]
+    _log("执行安装：%s" % " ".join(args))
+    rc, out, err = _run(args, timeout=timeout)
+    text = ((out or "") + (err or "")).strip()
+    if rc == 0:
+        return True, text or "安装完成"
+    return False, text or ("appcenter-cli 退出码 %s" % rc)
+
+
+def _strip_uninstall_wizard(appname):
+    """删掉已安装应用目录里的 wizard/uninstall —— 让 fnOS 放行 CLI 卸载。
+
+    🔴 背景（2026-11-29 实测）：fnOS 判定「该应用需要自定义向导参数」
+       的依据是安装目录里存在 wizard/uninstall → CLI 的 app uninstall
+       直接拒绝（提示「please uninstall it from Web UI」）。
+    🔴 我们现在生成的包**不再**写 wizard/uninstall（那会导致 fnOS 不注册
+       应用服务），但**历史遗留**的包仍带它 → 卸载不掉。
+    ⇒ 兜底：卸载前先把这个文件删掉，再重试。
+
+    返回 True 表示已处理（文件不存在也返回 True）。
+
+    🔴🔴 2026-11-29 实测修正（**路径搞错过一次**）：
+       fnOS 解包 fpk 后，**wizard/ 落在「包根」**，不在 target/ 里：
+           /var/apps/<app>/wizard/uninstall          ← 真正有文件的地方
+           /var/apps/<app>/target/                  ← 只有 config/ 和 ui/
+           /usr/local/apps/@appcenter/<app>/         ← 只有 config/ 和 ui/
+       （`/var/apps/<app>/target` 是软链 → `/usr/local/apps/@appcenter/<app>`）
+       ⇒ 候选路径必须覆盖「包根 wizard」这一层，之前漏了它 → 卸载一直被拦。
+
+    🔴🔴 另外**不能删到一个就 return**：
+       fnOS 可能把向导元数据同时放在多处，只删一处 → 仍然报
+       「requires custom wizard parameters」。
+       ⇒ 遍历所有候选路径，把能删的**全部**删掉，并记录删了哪些。
+    """
+    removed = []
+    for base in ("/var/apps", "/usr/local/apps/@appcenter"):
+        for rel in (("wizard", "uninstall"),
+                    ("target", "wizard", "uninstall")):
+            p = os.path.join(base, appname, *rel)
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+                    removed.append(p)
+            except Exception:
+                continue
+    if removed:
+        _log("已剥离 wizard/uninstall：%s" % "、".join(removed))
+    else:
+        _log("未找到 wizard/uninstall（卸载可能仍被拦）")
+    return True
+
+
+def uninstall_app(appname, timeout=180, clean_db=False):
+    """卸载已安装的壳应用（用于同名重发）。
+
+    🔴 卸载后 fnOS **不会**自动清 trim_sac.entry / user_desktop_entry
+    （2026-11-29 实测）→ 必须显式删，否则桌面留下「点了打不开」的僵尸图标。
+    """
+    cli = _appcenter_cli()
+    if not cli:
+        return False, "找不到 appcenter-cli"
+    rc, out, err = _run([cli, "uninstall", appname], timeout=timeout)
+    text = ((out or "") + (err or "")).strip()
+    ok = rc == 0
+    # 10236 / 不存在 也算「目标已不在」→ 视为成功
+    if not ok and re.search(r"10236|not\s*exist|不存在", text, re.I):
+        ok = True
+    # 🔴 被向导参数拦 → 删掉 wizard/uninstall 再重试一次
+    if not ok and re.search(r"custom wizard|Web UI", text, re.I):
+        try:
+            _strip_uninstall_wizard(appname)
+        except Exception:
+            pass
+        rc2, out2, err2 = _run([cli, "uninstall", appname], timeout=timeout)
+        text2 = ((out2 or "") + (err2 or "")).strip()
+        if rc2 == 0:
+            ok = True
+            text = text2
+        elif re.search(r"10236|not\s*exist|不存在", text2, re.I):
+            ok = True
+            text = text2
+    # 🔴🔴 2026-11-29 实测：CLI 返回成功 **不代表** 应用真的卸掉了。
+    #    `appcenter-cli uninstall` 在向导参数被拦时会返回非 0，
+    #    但也存在「返回 0 却仍留在 app list」的情况。
+    #    ⇒ 卸载后必须**独立校验**：appcenter-cli list 里还有没有它。
+    #    没卸干净就直接返回 False，否则后面 install-fpk 是空操作
+    #    → 装的还是老包 → 服务注册不上 → 桌面图标点了打不开。
+    still = _app_still_installed(appname)
+    if still:
+        return False, (text + " | 卸载后校验：应用仍在已装列表中"
+                             "（appcenter-cli 报告成功但实际未卸载）").strip()
+    # 🔴 卸载时**默认不删** DB 登记 —— 紧接着的「重新注册」会按 app_name
+    #    复用同一行（UPDATE 而非 INSERT）⇒ entry.id / user_desktop_entry.id
+    #    保持稳定，桌面图标不会「消失又出现」，也不会堆积僵尸行。
+    #    但「用户主动从应用中心卸载」这条路径没人清 → 桌面留僵尸图标，
+    #    ⇒ 显式传 clean_db=True 时清掉登记。
+    if clean_db:
+        try:
+            import desktop_entry as _de
+            res = _de.unregister_desktop_entry(appname)
+            if res.get("success"):
+                text = (text + " | 已清理桌面登记：" + "；".join(res.get("steps") or [])
+                        ).strip()
+        except Exception as e:
+            text = (text + " | 清理桌面登记异常：%r" % (e,)).strip()
+    return ok, text
+
+
+def _app_still_installed(appname, timeout=60):
+    """校验应用是否仍留在 appcenter 已装列表里。返回 True = 还在。"""
+    cli = _appcenter_cli()
+    if not cli:
+        return False
+    rc, out, err = _run([cli, "list"], timeout=timeout)
+    text = (out or "") + (err or "")
+    if rc != 0:
+        return False
+    try:
+        data = json.loads(out)
+    except Exception:
+        # 解析不了就退回字符串匹配
+        return bool(re.search(r'"%s"' % re.escape(appname), text))
+    items = []
+    if isinstance(data, list):
+        items = data
+    elif isinstance(data, dict):
+        for key in ("list", "apps", "rows", "data"):
+            v = data.get(key)
+            if isinstance(v, list):
+                items = v
+                break
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        nm = str(it.get("appName") or it.get("name") or "")
+        if nm == appname:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# 对外主入口
+# ---------------------------------------------------------------------------
+def pick_port(container):
+    """从容器端口映射里挑一个可用的宿主机端口。
+
+    规则：优先取 PublicPort > 0 的 TCP 端口；多个时取最小值（通常是主服务端口）。
+    """
+    ports = container.get("ports") or []
+    tcp = [p for p in ports
+           if (p.get("type") or "tcp") == "tcp" and int(p.get("public") or 0) > 0]
+    if not tcp:
+        return 0
+    tcp.sort(key=lambda p: int(p["public"]))
+    return int(tcp[0]["public"])
+
+
+def safe_appname(container_name):
+    """把容器名规整成合法的应用包名。"""
+    name = re.sub(r"[^a-zA-Z0-9._-]+", "-", (container_name or "").strip().lower())
+    name = name.strip("-._")
+    if not name:
+        name = "app"
+    return name
+
+
+def _resolve_work_dir(preferred=None):
+    """挑一个**可写**的工作目录（按候选顺序试）。
+
+    ⚠️ 不硬编码单一路径 —— 真机上 /var/apps/fnstyle/var 存在且可写，
+       但本地调试 / 异常环境下可能缺失 → 必须有回退，否则功能不可用。
+    """
+    cands = []
+    if preferred:
+        cands.append(preferred)
+    env = os.environ.get("FNSTYLE_DOCKER_WORK_DIR")
+    if env:
+        cands.append(env)
+    cands.extend(WORK_DIR_CANDIDATES)
+    for c in cands:
+        try:
+            os.makedirs(c, exist_ok=True)
+            # 真写一次确认可写（exists_ok 不会报权限错，但写会）
+            probe = os.path.join(c, ".wtest")
+            with open(probe, "w") as f:
+                f.write("1")
+            os.remove(probe)
+            return c
+        except Exception:
+            continue
+    return ""
+
+
+def publish_to_desktop(container_name, title=None, port=None,
+                        work_dir=None, version="1.0.0"):
+    """把一个 Docker 容器发布到 fnOS 桌面。
+
+    流程：
+      1. 读容器信息（拿端口）
+      2. 生成壳应用 fpk
+      3. 先卸载同名旧包（appcenter-cli 对已装应用是空操作）
+      4. appcenter-cli install-fpk 安装 → 应用中心自动建桌面图标
+
+    返回 dict：{success, appname, title, port, message, steps}
+    """
+    steps = []
+    cli = _docker_cli()
+    if not cli:
+        return {"success": False, "error": "找不到 docker 命令"}
+
+    # ---- ① 查容器 ----
+    rc, out, err = _run([cli, "inspect", container_name], timeout=25)
+    if rc != 0:
+        return {"success": False,
+                "error": "找不到容器 %s：%s" % (container_name, (err or out).strip())}
+    try:
+        data = json.loads(out)
+    except Exception:
+        return {"success": False, "error": "解析容器信息失败"}
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    if not isinstance(data, dict):
+        return {"success": False, "error": "解析容器信息失败"}
+
+    # 🔴🔴 必须校验「inspect 返回的确实是目标容器」。
+    #    docker inspect 对不存在的名字会报错（rc≠0），但某些环境下会回退到
+    #    返回**别的**容器的信息（多 ID 批量 inspect 的副作用）→
+    #    不校验就会拿别的容器的端口去发布，静默发布错应用。
+    real_name = str(data.get("Name") or "").lstrip("/")
+    if real_name and real_name != container_name.lstrip("/"):
+        return {"success": False,
+                "error": "容器信息不匹配（期望 %s，实际 %s）"
+                          % (container_name, real_name)}
+
+    host_cfg = data.get("HostConfig") or {}
+    net_cfg = data.get("NetworkSettings") or {}
+    ports = []
+    seen = set()
+    # ① 运行中容器的实际映射
+    for pkey, binds in (net_cfg.get("Ports") or {}).items():
+        if not binds:
+            continue
+        try:
+            priv = int(pkey.rsplit("/", 1)[0])
+        except Exception:
+            priv = 0
+        ptype = pkey.rsplit("/", 1)[-1] if "/" in pkey else "tcp"
+        for b in binds:
+            try:
+                pub = int(b.get("HostPort") or 0)
+            except Exception:
+                pub = 0
+            if pub > 0 and (pub, priv, ptype) not in seen:
+                seen.add((pub, priv, ptype))
+                ports.append({"public": pub, "private": priv, "type": ptype})
+    # ② 已停止容器的配置映射（PortBindings）—— 与 _fill_ports 同一口径
+    for pkey, binds in (host_cfg.get("PortBindings") or {}).items():
+        if not binds:
+            continue
+        try:
+            priv = int(pkey.rsplit("/", 1)[0])
+        except Exception:
+            priv = 0
+        ptype = pkey.rsplit("/", 1)[-1] if "/" in pkey else "tcp"
+        for b in binds:
+            try:
+                pub = int(b.get("HostPort") or 0)
+            except Exception:
+                pub = 0
+            if pub > 0 and (pub, priv, ptype) not in seen:
+                seen.add((pub, priv, ptype))
+                ports.append({"public": pub, "private": priv, "type": ptype})
+    ports.sort(key=lambda x: (x["public"], x["private"]))
+
+    # host 网络模式的容器没有 Ports 映射 → 从命令行里找监听端口
+    if not ports:
+        host_mode = (host_cfg.get("NetworkMode") == "host")
+        if host_mode:
+            cmd_list = (data.get("Config") or {}).get("Cmd") or []
+            cmd = " ".join(str(x) for x in cmd_list)
+            m = re.search(r"\b(\d{2,5})\b", cmd)
+            if m:
+                p = int(m.group(1))
+                if 1 < p < 65536:
+                    ports = [{"public": p, "private": p, "type": "tcp"}]
+
+    if port is None:
+        tcp = [p for p in ports if p["type"] == "tcp"]
+        port = tcp[0]["public"] if tcp else (ports[0]["public"] if ports else 0)
+    port = int(port or 0)
+    if port <= 0:
+        return {"success": False,
+                "error": "容器 %s 没有暴露端口，无法生成桌面入口" % container_name}
+
+    # ---- ② 定包名与标题 ----
+    base = safe_appname(container_name)
+    appname = PKG_PREFIX + base
+    title = (title or "").strip() or base
+    # 包名长度上限（fnOS 应用名有约束），超长截断并加短哈希
+    if len(appname) > 60:
+        appname = appname[:52] + "-" + hashlib.md5(base.encode()).hexdigest()[:6]
+
+    # ---- ③ 生成 fpk ----
+    wdir = _resolve_work_dir(work_dir)
+    if not wdir:
+        return {"success": False, "error": "找不到可写的临时工作目录",
+                "steps": steps}
+    fpk_path = os.path.join(wdir, "%s.fpk" % appname)
+    desc = "%s 的桌面入口（由 FN定制化配置生成，指向 Docker 容器 %s:%s）" % (
+        title, container_name, port)
+    ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
+                              version=version)
+    steps.append("生成安装包：%s" % msg)
+    if not ok:
+        return {"success": False, "error": msg, "steps": steps}
+
+    # ---- ④ 先卸载同名旧包 ----
+    # 🔴 appcenter-cli install-fpk 对已安装应用是**空操作**（只输出 installed
+    #    不换包）→ 同名重发必须先卸载，否则改了内容也不生效。
+    ok2, msg2 = uninstall_app(appname)
+    steps.append("清理同名旧应用：%s" % (msg2.strip().split("\n")[-1][:120]
+                                       if msg2 else "无"))
+
+    # 🔴🔴 2026-11-29 实测：卸载失败**必须在这里就停**。
+    #    继续往下 install-fpk 是空操作 → 装的还是老包 → 服务注册不上
+    #    → 桌面图标出现但点了打不开（status=start、无 appServiceInfo）。
+    #    「图标在、点不开」比「没有图标」更难排查 ⇒ 宁可明确失败。
+    if not ok2 and _app_still_installed(appname):
+        steps.append("🔴 旧应用未能卸载，已中止本次发布"
+                     "（继续安装只会装回旧包，桌面图标会点了打不开）")
+        try:
+            if os.path.exists(fpk_path):
+                os.remove(fpk_path)
+        except Exception:
+            pass
+        return {"success": False,
+                "error": "同名旧应用「%s」卸载失败，本次发布已中止。"
+                         "请到应用中心手动卸载该应用后重试。" % appname,
+                "appname": appname, "title": title, "port": port,
+                "container": container_name, "steps": steps}
+
+    # ---- ⑤ 安装 ----
+    vid = detect_volume_id()
+    ok3, msg3 = install_fpk(fpk_path, volume_id=vid)
+    steps.append("安装：%s" % (msg3.strip().split("\n")[-1][:160] if msg3 else ""))
+
+    # 🔴 老板铁律：NAS 上产生的文件收尾必须全部删除
+    #    → 安装包用完即删（不留 .fpk 垃圾在 NAS 上）。
+    try:
+        if os.path.exists(fpk_path):
+            os.remove(fpk_path)
+            steps.append("已清理临时安装包")
+    except Exception:
+        pass
+
+    if not ok3:
+        return {"success": False, "error": msg3 or "安装失败",
+                "appname": appname, "steps": steps}
+
+    # ---- ⑥ 校验服务是否真的注册 ----
+    # 🔴🔴 2026-11-29 实测（最权威的「能不能用」判据）：
+    #    装了 fpk 但 **appcenter.app_service 里没有 <app>.main 行**
+    #    ⇒ fnOS 没把它当服务应用 ⇒ status 卡在 start、无 appServiceInfo
+    #    ⇒ 桌面图标点得开、里面却是坏的。
+    #    典型触发：包里带了 wizard/uninstall（fnOS 会跳过服务注册）。
+    #    ⇒ 安装后必须查一次 app_service，有行才继续。
+    svc_ok, svc_msg = _check_service_registered(appname)
+    steps.append("服务注册校验：%s" % svc_msg)
+    if not svc_ok:
+        return {"success": False,
+                "error": "应用已安装，但 fnOS 未注册应用服务（%s）。"
+                         "桌面图标会打不开，请卸载后重试。" % svc_msg,
+                "appname": appname, "title": title, "port": port,
+                "container": container_name, "steps": steps}
+
+    # ---- ⑦ 注册桌面图标 ----
+    # 🔴🔴 装 fpk **不会**自动建桌面图标（2026-11-29 实测）：
+    #    appcenter 三张表都对，但 trim_sac.entry + user_desktop_entry 缺行
+    #    → 应用能跑能看见，桌面却没有图标。
+    #    必须显式写这两张表。
+    ok4, reg = register_desktop_entry(appname, title=title)
+    if ok4:
+        steps.append("注册桌面图标：%s" % "；".join(reg.get("steps") or []))
+    else:
+        steps.append("注册桌面图标失败：%s" % (reg.get("error") or "未知错误"))
+
+    return {
+        "success": True,
+        "appname": appname,
+        "title": title,
+        "port": port,
+        "container": container_name,
+        "desktopRegistered": bool(ok4),
+        "message": "已发布到桌面：%s（%s:%s）" % (title, container_name, port),
+        "steps": steps,
+    }
+
+
+def _check_service_registered(appname, timeout=30):
+    """校验 appcenter.app_service 里是否已有 <appname>.main 行。
+
+    返回 (ok, 说明文字)。查不到表 / 查不到行都算不通过。
+    """
+    try:
+        import desktop_entry as de
+    except Exception as e:
+        return True, "跳过校验（%s）" % e
+    rows, err = de._rows(de.APPCENTER_DB, "SELECT service_name FROM app_service "
+                                           "WHERE service_name = '%s.main';"
+                                           % appname.replace("'", "''"))
+    if rows is None:
+        return True, "跳过校验（查不到 app_service：%s）" % err
+    if rows:
+        return True, "appcenter.app_service 已有 %s.main 行" % appname
+    return False, "appcenter.app_service 缺少 %s.main 行（fnOS 未把它当服务应用）" % appname
+
+
+def cleanup_work_dir(work_dir=None):
+    """清理生成的安装包（老板铁律：NAS 上产生的文件收尾必须全部删除）。"""
+    removed = []
+    targets = []
+    if work_dir:
+        targets.append(work_dir)
+    else:
+        targets.extend(WORK_DIR_CANDIDATES)
+        env = os.environ.get("FNSTYLE_DOCKER_WORK_DIR")
+        if env:
+            targets.insert(0, env)
+    for base in targets:
+        try:
+            if not os.path.isdir(base):
+                continue
+            for name in os.listdir(base):
+                p = os.path.join(base, name)
+                try:
+                    if os.path.isdir(p):
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        os.remove(p)
+                    removed.append(p)
+                except Exception:
+                    pass
+        except Exception:
+            continue
+    return removed

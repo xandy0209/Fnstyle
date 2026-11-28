@@ -35,7 +35,7 @@
     </div>
     <!-- 顶栏右侧：当前版本号 + 检查更新入口 + 新页面打开 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.1.90</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.1.92</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -59,6 +59,7 @@
     <button class="tab active" data-tab="personalize">🎚 Fnstyle个性化设置</button>
     <button class="tab" data-tab="themes">🎨 Fnstyle主题库</button>
     <button class="tab" data-tab="monitor">📊 系统监控</button>
+    <button class="tab" data-tab="tools">🧰 系统工具</button>
     <div class="spacer"></div>
     <span class="tab-action" id="tabAction"></span>
   </div>
@@ -391,6 +392,34 @@
   </div>
 </div>
 
+  <!-- ====================== 面板四：系统工具 ====================== -->
+  <!-- 🧰 系统工具：目前提供「Docker 应用发布桌面」能力卡片。
+       能力本身复刻 2026-11-28 已在飞牛上跑通的「Docker 壳应用」方案：
+       为容器端口生成一个独立 fnOS 子应用包（fpk），经应用中心安装后
+       自动在桌面创建图标（同源网关内嵌，全程 HTTPS）。 -->
+  <div class="panel" id="panel-tools">
+    <div class="card tools-card">
+      <header>
+        <h2><span class="tools-ico" aria-hidden="true">🐳</span>Docker 应用发布桌面</h2>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btnDockerRefresh" type="button">刷新列表</button>
+      </header>
+      <div class="body">
+        <div class="tools-sub">
+          把 NAS 上的 Docker 容器发布为飞牛桌面图标，点击即可在桌面窗口内打开。
+        </div>
+        <div class="tools-status" id="dockerStatusLine">正在读取 Docker 应用列表…</div>
+        <div id="dockerAppList" class="docker-list">
+          <div class="loading"><span class="spin"></span> 正在读取 Docker 应用列表…</div>
+        </div>
+        <div class="tools-foot">
+          说明：发布后会在应用中心生成一个独立子应用，桌面图标指向该应用；
+          卸载该子应用不会删除 Docker 容器与数据。
+        </div>
+      </div>
+    </div>
+  </div>
+
 <!-- ================== 硬盘详情抽屉（右侧滑出） ==================
      顶部标题改成一个下拉：列出所有硬盘，切换即换盘，不用回列表再点一次。 -->
 <div class="mon-drawer-overlay" id="monDrawerOverlay" hidden>
@@ -487,6 +516,10 @@
      （它要用 window.FnStyleThresholds），但可放在 overview.js 之后，
      因为它只在用户点击顶栏按钮时才工作。 -->
 <script src="static/js/thresholds-ui.js"></script>
+<!-- 🧰 系统工具：Docker 应用发布桌面。
+     ⚠️ 必须在 app.js **之后**加载 —— 它要用 app.js 挂在 window 上的
+     FnStyleToast（提示样式统一），并在切到「系统工具」标签时被调用。 -->
+<script src="static/js/docker-desktop.js"></script>
 
 </body>
 </html>

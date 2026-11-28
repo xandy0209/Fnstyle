@@ -1,0 +1,61 @@
+#!/bin/bash
+# fnOS appcenter-cli 的最小替身（仅供探针使用）。
+#
+# 🔴 行为要**贴近真实**，否则探针会假绿：
+#    ① uninstall 必须真的把应用目录删掉 —— 真实 fnOS 卸载失败时目录还在，
+#       install-fpk 对已装应用就是空操作 → 装回旧包 → 服务注册不上。
+#    ② list 必须真的列出已装应用 —— 发布流程的「卸载后校验」依赖它。
+#    ③ install-fpk 对**已装**应用是空操作（不换包）—— 同真实。
+LOG=/tmp/ddmock/appcenter.log
+echo "[$(date)] $*" >> "$LOG"
+ROOT="${MOCK_APP_ROOT:-/tmp/ddmock/apps}"
+mkdir -p "$ROOT" 2>/dev/null
+case "$1" in
+  common) echo '{"volumeId":1}' ;;
+  list)
+    # 已装应用 = ROOT 下有 manifest 的目录
+    for d in "$ROOT"/*/; do
+      [ -f "$d/manifest" ] || continue
+      name=$(grep -E '^appname' "$d/manifest" | awk '{print $3}')
+      ver=$(grep -E '^version' "$d/manifest" | awk '{print $3}')
+      [ -n "$name" ] && echo "{\"appName\":\"$name\",\"version\":\"${ver:-1.0.0}\",\"status\":\"running\"}"
+    done
+    ;;
+  uninstall)
+    NAME="$2"
+    # 🔴 MOCK_UNINSTALL_STUCK=1 → 模拟「卸载失败但目录还在」
+    #    （真实场景：fnOS 以「需要自定义向导参数」拦下卸载）
+    if [ -n "${MOCK_UNINSTALL_STUCK:-}" ] && [ -d "$ROOT/$NAME" ]; then
+      echo "Failed to uninstall $NAME, please uninstall it from Web UI." >&2
+      exit 1
+    fi
+    if [ -d "$ROOT/$NAME" ]; then
+      rm -rf "$ROOT/$NAME"
+      echo "uninstall success"
+    else
+      echo "Application [$NAME] is not installed." >&2
+      exit 1
+    fi
+    ;;
+  install-fpk)
+    FPK="$2"
+    if [ ! -f "$FPK" ]; then
+      echo "package not found: $FPK" >&2
+      exit 1
+    fi
+    NAME=$(tar xzf "$FPK" -O manifest 2>/dev/null | grep -E '^appname' | awk '{print $3}')
+    if [ -z "$NAME" ]; then
+      echo "cannot read appname from package" >&2
+      exit 1
+    fi
+    if [ -d "$ROOT/$NAME" ]; then
+      # 🔴 同真实 fnOS：已安装的应用再装一次是**空操作**（不换包）。
+      echo "Application [$NAME] is installed."
+    else
+      mkdir -p "$ROOT/$NAME"
+      tar xzf "$FPK" -O manifest > "$ROOT/$NAME/manifest" 2>/dev/null
+      echo "installed $NAME"
+    fi
+    ;;
+esac
+exit 0

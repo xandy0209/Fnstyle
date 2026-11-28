@@ -185,6 +185,91 @@ UPDATE_STATE = {
 _UPDATE_LOCK = threading.Lock()
 _UPDATE_DIR = os.environ.get("TMPDIR") or "/tmp"
 
+# ---------------------- Docker 应用发布到桌面（系统工具）----------------------
+# 「Docker 应用发布到桌面」能力模块。
+# 🔴 导入失败**绝不能**让整个服务起不来（监控等其它功能要照常工作）——
+#    与 monitor_collect 的处理方式一致：降级为「该能力不可用」。
+_dd = None
+_DD_IMPORT_ERROR = ""
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import docker_desktop as _dd
+except Exception as _e:  # pragma: no cover
+    _DD_IMPORT_ERROR = str(_e)
+    print("[docker-desktop] 能力模块加载失败：%s" % _e, flush=True)
+
+
+def _dd_pkg_name(container_name):
+    """容器名 → 壳应用包名（与 docker_desktop.publish_to_desktop 保持一致）。"""
+    if _dd is None:
+        return ""
+    return _dd.PKG_PREFIX + _dd.safe_appname(container_name)
+
+
+def _dd_published_map():
+    """返回 {包名: True} —— 哪些壳应用**真的在桌面上有图标**。
+
+    🔴🔴 判据演进（2026-11-29 实测踩坑）：
+       ① 最初用「应用目录存在」判定 → 不准。应用装上了、appcenter 三张表都对了，
+          但 trim_sac.entry / user_desktop_entry 缺行 ⇒ 桌面**没有图标**，
+          前端却显示「已在桌面」→ 用户点不到。
+       ② 现在改为查 trim_sac.entry 表里有同名 app_name ⇒ 这才是「桌面上有图标」
+          的真实判据（entry 是桌面图标的唯一来源）。
+       ③ 同时保留目录判据作为兜底（DB 不可用时不至于全显示未发布）。
+    """
+    out = {}
+    if _dd is None:
+        return out
+    # 兜底：应用目录存在
+    for base in ("/var/apps", "/usr/local/apps/@appcenter"):
+        try:
+            if not os.path.isdir(base):
+                continue
+            for name in os.listdir(base):
+                if name.startswith(_dd.PKG_PREFIX):
+                    out[name] = True
+        except Exception:
+            continue
+    # 权威判据：trim_sac.entry 里有登记
+    try:
+        import desktop_entry as de
+        res = de.list_desktop_entries()
+        if res.get("success"):
+            for it in res.get("items") or []:
+                nm = it.get("appName") or ""
+                if nm.startswith(_dd.PKG_PREFIX):
+                    out[nm] = True
+    except Exception:
+        pass
+    return out
+
+
+def _dd_list_published():
+    """已发布的壳应用清单（给前端展示用）。
+
+    标题优先取 trim_sac.entry.title（用户在卡片里自定义过的名字），
+    取不到再退回包名后缀。
+    """
+    titles = {}
+    try:
+        import desktop_entry as de
+        res = de.list_desktop_entries()
+        if res.get("success"):
+            for it in res.get("items") or []:
+                nm = it.get("appName") or ""
+                if nm.startswith(_dd.PKG_PREFIX) if _dd else False:
+                    t = (it.get("title") or "").strip()
+                    if t:
+                        titles[nm] = t
+    except Exception:
+        pass
+    names = sorted(_dd_published_map().keys())
+    out = []
+    for n in names:
+        fallback = n[len(_dd.PKG_PREFIX):] if _dd else n
+        out.append({"pkgName": n, "title": titles.get(n) or fallback})
+    return out
+
 
 def _json_safe(obj):
     """把对象里的 inf / nan 递归替换成 None，保证能序列化成**合法 JSON**。
@@ -488,6 +573,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_storage_scan()
         if p == "/api/storage/history":
             return self._handle_storage_history()
+        # ---------- Docker 应用发布到桌面（系统工具）----------
+        if p == "/api/docker/apps":
+            return self._handle_docker_apps()
+        if p == "/api/docker/publish":
+            if self.command == "POST":
+                return self._handle_docker_publish()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
+        if p == "/api/docker/desktop-list":
+            return self._handle_docker_desktop_list()
+        if p == "/api/docker/unpublish":
+            if self.command == "POST":
+                return self._handle_docker_unpublish()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
         return False
 
     def _handle_storage_scan(self):
@@ -534,6 +634,110 @@ class Handler(BaseHTTPRequestHandler):
             return True
         self._send_json(200, {"success": True, "dev": dev, "serial": serial,
                               "history": rows})
+        return True
+
+    # ================= Docker 应用发布到桌面（系统工具） =================
+    def _handle_docker_apps(self):
+        """列出 NAS 上的 Docker 容器（运行中 + 已停止都列出）。"""
+        if _dd is None:
+            self._send_json(503, {"success": False, "available": False,
+                                  "error": "Docker 桌面发布能力不可用：%s"
+                                          % (_DD_IMPORT_ERROR or "未知原因"),
+                                  "items": []})
+            return True
+        try:
+            items, err = _dd.list_containers(include_stopped=True)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        if err:
+            self._send_json(503, {"success": False, "available": False,
+                                  "error": err, "items": []})
+            return True
+        # 标注每个容器是否已被发布到桌面
+        published = _dd_published_map()
+        for it in items:
+            pkg = _dd_pkg_name(it.get("name") or "")
+            it["published"] = published.get(pkg, False)
+            it["pkgName"] = pkg
+            it["suggestPort"] = _dd.pick_port(it)
+        self._send_json(200, {"success": True, "available": True,
+                              "count": len(items), "items": items})
+        return True
+
+    def _handle_docker_publish(self):
+        """把指定 Docker 容器发布到 fnOS 桌面（POST）。
+
+        请求体：{"container": "openlist", "title": "可选显示名", "port": 5244}
+        """
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        container = str((body or {}).get("container") or "").strip()
+        if not container:
+            self._send_json(400, {"success": False, "error": "缺少 container 参数"})
+            return True
+        if _dd is None:
+            self._send_json(503, {"success": False,
+                                  "error": "Docker 桌面发布能力不可用：%s"
+                                          % (_DD_IMPORT_ERROR or "未知原因")})
+            return True
+        title = str((body or {}).get("title") or "").strip()
+        port_raw = (body or {}).get("port")
+        port = None
+        if port_raw not in (None, "", "0", 0):
+            try:
+                port = int(port_raw)
+            except Exception:
+                self._send_json(400, {"success": False, "error": "端口参数非法"})
+                return True
+        try:
+            result = _dd.publish_to_desktop(container, title=title, port=port)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        code = 200 if result.get("success") else 400
+        self._send_json(code, result)
+        return True
+
+    def _handle_docker_desktop_list(self):
+        """已发布的 Docker 桌面入口列表（供前端标注「已在桌面」）。"""
+        items = _dd_list_published()
+        self._send_json(200, {"success": True, "items": items})
+        return True
+
+    def _handle_docker_unpublish(self):
+        """把已发布的桌面入口撤下（POST）：{"pkgName": "fnstyle-dk-openlist"}。
+
+        只撤「桌面入口」，**不动**同名 Docker 容器与其数据。
+        """
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        pkg = str((body or {}).get("pkgName") or "").strip()
+        if not pkg:
+            self._send_json(400, {"success": False, "error": "缺少 pkgName 参数"})
+            return True
+        if _dd is None:
+            self._send_json(503, {"success": False,
+                                  "error": "Docker 桌面发布能力不可用：%s"
+                                          % (_DD_IMPORT_ERROR or "未知原因")})
+            return True
+        try:
+            ok, msg = _dd.uninstall_app(pkg, clean_db=True)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200 if ok else 400,
+                        {"success": bool(ok),
+                         "message": ("已撤下桌面入口：%s"
+                                     "（同名 Docker 容器与数据未受影响）" % pkg)
+                                    if ok else (msg or "撤下失败"),
+                         "detail": msg})
         return True
 
     def _handle_monitor(self):

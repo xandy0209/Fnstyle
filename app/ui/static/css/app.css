@@ -5838,3 +5838,184 @@ html.mon-scroll-lock body {
 @media (max-width: 680px) {
   .ov-metrics { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   🧰 系统工具 —— Docker 应用发布桌面（v1.1.91）
+   --------------------------------------------------------------------------
+   卡片式列表：每个 Docker 应用一行，左侧名称/镜像/状态/端口，
+   右侧端口输入 + 「发布到桌面」按钮。
+   ========================================================================== */
+.tools-ico { font-size: 1.05rem; line-height: 1; }
+
+.tools-sub {
+  font-size: .8rem;
+  color: var(--text-secondary);
+  margin-bottom: .6rem;
+  line-height: 1.5;
+}
+
+.tools-status {
+  font-size: .76rem;
+  color: var(--text-muted);
+  margin-bottom: .55rem;
+  min-height: 1.1em;
+}
+
+.tools-foot {
+  margin-top: .75rem;
+  padding-top: .6rem;
+  border-top: 1px solid var(--border);
+  font-size: .73rem;
+  color: var(--text-muted);
+  line-height: 1.55;
+}
+
+.docker-list {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+}
+
+.docker-item {
+  display: flex;
+  align-items: center;
+  gap: .9rem;
+  padding: .6rem .75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  transition: border-color .15s, background-color .15s;
+}
+.docker-item:hover { border-color: var(--border-strong); }
+.docker-item.published { opacity: .78; }
+
+.di-main { flex: 1 1 auto; min-width: 0; }
+
+.di-title {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  margin-bottom: .22rem;
+}
+
+/* 状态圆点 */
+.di-state {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: var(--text-muted);
+}
+.di-state.ok   { background: var(--success); box-shadow: 0 0 6px var(--success-soft); }
+.di-state.stop { background: var(--text-muted); }
+.di-state.warn { background: var(--warning); }
+.di-state.idle { background: var(--border-strong); }
+
+.di-name {
+  font-size: .86rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.di-badge {
+  flex: 0 0 auto;
+  font-size: .66rem;
+  padding: .1rem .4rem;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid rgba(34, 197, 94, .3);
+}
+
+.di-meta {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  font-size: .73rem;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+.di-image {
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono, monospace);
+}
+.di-state-txt { color: var(--text-secondary); }
+.di-status { opacity: .8; }
+
+.di-ports {
+  margin-top: .22rem;
+  font-size: .72rem;
+  color: var(--text-secondary);
+}
+.di-ports.dim { color: var(--text-muted); opacity: .75; }
+
+.di-action {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+.di-port-label {
+  /* 🔴 「端口」二字独立成元素，不要把 input 塞进 label 里 ——
+     input[type=number] 的行盒会把 label 撑成两行高度（实测 41px），
+     「端」「口」被迫上下排列。 */
+  font-size: .73rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  line-height: 1.6;
+}
+.di-port {
+  width: 5.2em;
+  height: 26px;
+  padding: 0 .4rem;
+  font: inherit;
+  font-size: .78rem;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  text-align: center;
+  /* 🔴 隐藏 number 输入框的原生上下箭头：
+     它在 Chrome 里默认就占高度，且窄框里几乎点不中。 */
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.di-port::-webkit-outer-spin-button,
+.di-port::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.di-port:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.di-port:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 已发布态：不再用按钮（禁用按钮看着像故障），用明确的状态标记 */
+.di-done {
+  font-size: .76rem;
+  padding: .24rem .6rem;
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+  color: var(--success);
+  border: 1px solid rgba(34, 197, 94, .3);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.empty.err { color: var(--danger); }
+.empty.err .ic { color: var(--danger); opacity: .75; }
+.empty .dim { color: var(--text-muted); font-size: .78rem; }
+
+/* 窄屏：卡片改为纵向堆叠 */
+@media (max-width: 680px) {
+  .docker-item { flex-direction: column; align-items: stretch; gap: .55rem; }
+  .di-action { justify-content: flex-end; }
+}

@@ -1,0 +1,280 @@
+/* =============================================================================
+ * 🧰 系统工具 —— Docker 应用发布桌面
+ *
+ * 能力：列出 NAS 上的 Docker 容器（运行中 + 已停止都列出），选择其一发布到
+ *       飞牛桌面（后端生成 fnOS 子应用包 → 应用中心安装 → 桌面自动建图标）。
+ *
+ * 设计约束：
+ *   - 后端返回 {success, available, items:[...]}；available=false 时要显示
+ *     明确原因（Docker 未运行 / 命令不存在），不能白屏。
+ *   - 每个请求都要有超时 + 兜底（复用 app.js 的 api()，它已带 AbortController）。
+ *   - 端口可手工改（多端口容器时主端口不一定是第一个）。
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  /* 相对路径：页面 URL 形如 /cgi/ThirdParty/fnstyle/index.cgi/ 或 /app/fnstyle/
+     → 'api/xxx' 会正确落到 index.cgi 之下（与 app.js 的 api('config') 同源）。 */
+  var loaded = false;
+  var loading = false;
+
+  function $(sel) { return document.querySelector(sel); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  /* 轻量提示：优先用 app.js 的 toast，挂不上就退回 alert */
+  function notify(msg, kind) {
+    try {
+      if (typeof window.FnStyleToast === 'function') {
+        window.FnStyleToast(msg, kind);
+        return;
+      }
+    } catch (e) { /* ignore */ }
+    if (kind === 'err') { window.alert(msg); }
+  }
+
+  function api(path, opts) {
+    opts = opts || {};
+    var url = path;
+    var init = { method: opts.method || 'GET', headers: {} };
+    if (opts.body !== undefined) {
+      init.headers['Content-Type'] = 'application/json';
+      init.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body);
+    }
+    /* ⚠️ 服务重启期间 fetch 会 pending（既不 resolve 也不 reject）→
+       必须 AbortController 主动超时，否则页面卡在骨架且无提示。 */
+    var ctrl = null, timedOut = false;
+    try {
+      ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    } catch (e) { ctrl = null; }
+    if (ctrl) {
+      init.signal = ctrl.signal;
+      setTimeout(function () {
+        timedOut = true;
+        try { ctrl.abort(); } catch (e) { /* ignore */ }
+      }, opts.timeout || 20000);
+    }
+    return fetch(url, init).then(function (r) {
+      return r.text().then(function (txt) {
+        try { return JSON.parse(txt); }
+        catch (e) { return { success: false, message: '响应解析失败: ' + txt.slice(0, 120) }; }
+      });
+    }).catch(function (e) {
+      if (timedOut) return { success: false, message: '请求超时，请稍后重试' };
+      return { success: false, message: '后端服务不可用：' + (e && e.message ? e.message : e) };
+    });
+  }
+
+  function stateClass(state) {
+    var s = (state || '').toLowerCase();
+    if (s === 'running') return 'ok';
+    if (s === 'exited' || s === 'created' || s === 'dead') return 'stop';
+    if (s === 'restarting' || s === 'paused') return 'warn';
+    return 'idle';
+  }
+
+  function stateText(state) {
+    var s = (state || '').toLowerCase();
+    if (s === 'running') return '运行中';
+    if (s === 'exited') return '已停止';
+    if (s === 'created') return '已创建';
+    if (s === 'restarting') return '重启中';
+    if (s === 'paused') return '已暂停';
+    if (s === 'dead') return '已退出';
+    return state || '未知';
+  }
+
+  function portsText(item) {
+    var ps = item.ports || [];
+    if (!ps.length) return '';
+    return ps.map(function (p) {
+      return (p.public ? p.public : '—') + '→' + (p.private || '—') + '/' + (p.type || 'tcp');
+    }).join('，');
+  }
+
+  function render(items) {
+    var box = $('#dockerAppList');
+    if (!box) return;
+    if (!items.length) {
+      box.innerHTML = '<div class="empty"><span class="ic">🐳</span>' +
+        '未发现任何 Docker 应用<br>请先在 Docker 管理中创建容器</div>';
+      return;
+    }
+    box.innerHTML = items.map(function (it) {
+      var name = it.name || '(未命名)';
+      var p = it.suggestPort || 0;
+      var published = !!it.published;
+      return '' +
+        '<div class="docker-item' + (published ? ' published' : '') + '" data-cid="' + esc(it.id) + '">' +
+          '<div class="di-main">' +
+            '<div class="di-title">' +
+              '<span class="di-state ' + stateClass(it.state) + '"></span>' +
+              '<span class="di-name">' + esc(name) + '</span>' +
+              (published ? '<span class="di-badge">已在桌面</span>' : '') +
+            '</div>' +
+            '<div class="di-meta">' +
+              '<span class="di-image" title="' + esc(it.image) + '">' + esc(it.image || '未知镜像') + '</span>' +
+              '<span class="di-state-txt">' + esc(stateText(it.state)) + '</span>' +
+              (it.status ? '<span class="di-status">' + esc(it.status) + '</span>' : '') +
+            '</div>' +
+            (portsText(it)
+              ? '<div class="di-ports">端口：' + esc(portsText(it)) + '</div>'
+              : '<div class="di-ports dim">未暴露端口，无法发布</div>') +
+          '</div>' +
+          '<div class="di-action">' +
+            (p
+              ? '<span class="di-port-label">端口</span>' +
+                '<input class="di-port" type="number" min="1" max="65535" value="' + p + '"' +
+                (published ? ' disabled' : '') + '>'
+              : '') +
+            (published
+              ? '<span class="di-done">已在桌面</span>' +
+                '<button class="btn sm ghost" data-unpublish="' + esc(it.pkgName || '') + '">' +
+                '撤下</button>'
+              : '<button class="btn sm primary" data-publish="' + esc(name) + '"' +
+                (p ? '' : ' disabled') + '>发布到桌面</button>') +
+          '</div>' +
+        '</div>';
+    }).join('');
+  }
+
+  function setStatus(text) {
+    var el = $('#dockerStatusLine');
+    if (el) el.textContent = text;
+  }
+
+  function load() {
+    if (loading) return;
+    loading = true;
+    setStatus('正在读取 Docker 应用列表…');
+    var box = $('#dockerAppList');
+    if (box && !box.querySelector('.docker-item')) {
+      box.innerHTML = '<div class="loading"><span class="spin"></span> 正在读取 Docker 应用列表…</div>';
+    }
+    api('api/docker/apps', { timeout: 25000 }).then(function (r) {
+      loading = false;
+      if (!r || r.success === false) {
+        var msg = (r && (r.error || r.message)) || '读取失败';
+        setStatus('读取失败：' + msg);
+        if (box) {
+          box.innerHTML = '<div class="empty err"><span class="ic">⚠️</span>' +
+            esc(msg) + '<br><span class="dim">请确认 Docker 服务已启动</span></div>';
+        }
+        return;
+      }
+      var items = r.items || [];
+      var running = 0;
+      items.forEach(function (i) { if (i.state === 'running') running++; });
+      setStatus('共 ' + items.length + ' 个 Docker 应用（运行中 ' + running +
+        '，已停止 ' + (items.length - running) + '）');
+      render(items);
+    }).catch(function (e) {
+      loading = false;
+      setStatus('读取失败：' + (e && e.message ? e.message : e));
+    });
+  }
+
+  function publish(name, btn) {
+    var item = btn.closest ? btn.closest('.docker-item') : null;
+    var portInput = item ? item.querySelector('.di-port') : null;
+    var port = portInput ? parseInt(portInput.value, 10) : 0;
+    var orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '发布中…';
+    setStatus('正在发布「' + name + '」到桌面，请稍候…');
+
+    api('api/docker/publish', {
+      method: 'POST',
+      body: { container: name, port: (port > 0 ? port : undefined) },
+      timeout: 180000
+    }).then(function (r) {
+      if (r && r.success) {
+        btn.textContent = '已发布';
+        setStatus((r.message || '发布成功'));
+        notify((r.message || '发布成功'), 'ok');
+        /* 重新拉列表，让「已在桌面」标记刷新 */
+        setTimeout(load, 1200);
+      } else {
+        btn.disabled = false;
+        btn.textContent = orig;
+        var msg = (r && (r.error || r.message)) || '发布失败';
+        setStatus('发布失败：' + msg);
+        notify('发布失败：' + msg, 'err');
+      }
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = orig;
+      var msg = (e && e.message) || '发布失败';
+      setStatus('发布失败：' + msg);
+      notify('发布失败：' + msg, 'err');
+    });
+  }
+
+  function unpublish(pkg, btn) {
+    if (!pkg) return;
+    if (!window.confirm('确定撤下「' + pkg + '」的桌面入口吗？\n' +
+      '只移除桌面图标与应用中心条目，不会删除同名的 Docker 容器与其数据。')) {
+      return;
+    }
+    var orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '撤下中…';
+    setStatus('正在撤下「' + pkg + '」的桌面入口…');
+    api('api/docker/unpublish', {
+      method: 'POST',
+      body: { pkgName: pkg },
+      timeout: 120000
+    }).then(function (r) {
+      if (r && r.success) {
+        setStatus(r.message || '撤下成功');
+        notify(r.message || '撤下成功', 'ok');
+        setTimeout(load, 1000);
+      } else {
+        btn.disabled = false;
+        btn.textContent = orig;
+        var msg = (r && (r.error || r.message)) || '撤下失败';
+        setStatus('撤下失败：' + msg);
+        notify('撤下失败：' + msg, 'err');
+      }
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = orig;
+      var msg = (e && e.message) || '撤下失败';
+      setStatus('撤下失败：' + msg);
+      notify('撤下失败：' + msg, 'err');
+    });
+  }
+
+  function bind() {
+    var btn = $('#btnDockerRefresh');
+    if (btn && !btn.__bound) {
+      btn.__bound = true;
+      btn.addEventListener('click', function () { load(); });
+    }
+    var box = $('#dockerAppList');
+    if (box && !box.__bound) {
+      box.__bound = true;
+      box.addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute) return;
+        var pkg = t.getAttribute('data-unpublish');
+        if (pkg) { unpublish(pkg, t); return; }
+        var name = t.getAttribute('data-publish');
+        if (name) { publish(name, t); }
+      });
+    }
+  }
+
+  function ensure() {
+    bind();
+    if (!loaded) {
+      loaded = true;
+      load();
+    }
+  }
+
+  /* 暴露给 app.js 的标签切换钩子 */
+  window.FnStyleDockerDesktop = { ensure: ensure, reload: function () { loaded = true; load(); } };
+})();

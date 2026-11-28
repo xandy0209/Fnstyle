@@ -174,6 +174,10 @@
     }, 2600);
   }
 
+  /* 🧰 供系统工具模块（docker-desktop.js）复用同一套提示样式，
+     避免两套 toast 实现各说各话。 */
+  try { window.FnStyleToast = toast; } catch (e) { /* ignore */ }
+
   /* 顶栏的「已连接」状态胶囊已移除（它只判定一次，后端挂了也不变红，
      还容易被误读成网络连接状态）。失败反馈统一走 toast。 */
 
@@ -1575,7 +1579,7 @@
   var AUTOINSTALL_KEY = 'fnstyle_autoinstall_update_v1';
   /* 当前版本号：与 manifest 的 version 保持一致，发版时同步修改。
      顶栏版本胶囊与「发现新版本」提示都基于它展示。 */
-  var APP_VERSION = '1.1.90';
+  var APP_VERSION = '1.1.92';
 
   /* 顶栏右侧更新控件：版本胶囊 + 检查/下载按钮 + 状态文字。
      reason：error 态下展示在状态文字与悬停提示里的诊断摘要（可省略）。
@@ -1883,6 +1887,15 @@
       var p = $('#panel-' + name);
       if (p) p.classList.add('active');
       syncTabAction(name);
+      /* 🧰 系统工具：切到该标签时才加载 Docker 应用列表（懒加载，
+         避免首屏就调 docker CLI —— 列表数据只在用户要看时才有意义）。 */
+      if (name === 'tools') {
+        try {
+          if (window.FnStyleDockerDesktop && window.FnStyleDockerDesktop.ensure) {
+            window.FnStyleDockerDesktop.ensure();
+          }
+        } catch (e) { /* ignore */ }
+      }
     }
 
     /* 「应用到系统」按钮只在「飞牛个性化设置」标签下显示，

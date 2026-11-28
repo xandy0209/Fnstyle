@@ -1,0 +1,30 @@
+#!/bin/bash
+# mock docker CLI —— 按**容器名**匹配，模拟真机行为
+case "$1" in
+  ps)
+    echo '{"ID":"abc123def456","Names":"/openlist","Image":"openlistteam/openlist:latest","State":"running","Status":"Up 13 hours","Ports":"0.0.0.0:5244->5244/tcp"}'
+    echo '{"ID":"def456abc789","Names":"/pansouweb","Image":"ghcr.io/fish2018/pansou-web:latest","State":"exited","Status":"Exited (0) 2 hours ago","Ports":"0.0.0.0:8888->80/tcp"}'
+    echo '{"ID":"ghi789def012","Names":"/moontv-kvrocks","Image":"redis:latest","State":"running","Status":"Up 1 day","Ports":""}'
+    ;;
+  inspect)
+    ARG="$2"
+    case "$ARG" in
+      openlist)
+        echo '[{"Id":"abc123def456","Name":"/openlist","HostConfig":{"NetworkMode":"openlist_default","PortBindings":{}},"Config":{"Cmd":["/bin/sh","/opt/openlist/data/setup.sh"]},"NetworkSettings":{"Ports":{"5244/tcp":[{"HostIp":"0.0.0.0","HostPort":"5244"}]}}}]' ;;
+      pansouweb)
+        # 已停止容器：NetworkSettings.Ports 为空，端口只在 HostConfig.PortBindings
+        echo '[{"Id":"def456abc789","Name":"/pansouweb","HostConfig":{"NetworkMode":"pansou_default","PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"8888"}]}},"Config":{"Cmd":["/docker-entrypoint.sh"]},"NetworkSettings":{"Ports":{}}}]' ;;
+      moontv-kvrocks)
+        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","HostConfig":{"NetworkMode":"host","PortBindings":{}},"Config":{"Cmd":["redis-server","--port","6379"]},"NetworkSettings":{"Ports":{}}}]' ;;
+      abc123def456)
+        echo '[{"Id":"abc123def456","Name":"/openlist","HostConfig":{"NetworkMode":"openlist_default","PortBindings":{}},"Config":{"Cmd":["/bin/sh"]},"NetworkSettings":{"Ports":{"5244/tcp":[{"HostIp":"0.0.0.0","HostPort":"5244"}]}}}]' ;;
+      def456abc789)
+        echo '[{"Id":"def456abc789","Name":"/pansouweb","HostConfig":{"NetworkMode":"pansou_default","PortBindings":{"80/tcp":[{"HostIp":"","HostPort":"8888"}]}},"Config":{"Cmd":["/docker-entrypoint.sh"]},"NetworkSettings":{"Ports":{}}}]' ;;
+      ghi789def012)
+        echo '[{"Id":"ghi789def012","Name":"/moontv-kvrocks","HostConfig":{"NetworkMode":"host","PortBindings":{}},"Config":{"Cmd":["redis-server","--port","6379"]},"NetworkSettings":{"Ports":{}}}]' ;;
+      *)
+        echo "Error: No such object: $ARG" >&2
+        exit 1 ;;
+    esac
+    ;;
+esac
