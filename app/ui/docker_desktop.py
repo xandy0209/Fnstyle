@@ -2139,10 +2139,10 @@ def publish_to_desktop(container_name, title=None, port=None,
         _hidden = []
     for h in (_hidden or []):
         if (h.get("name") or "") == str(container_name).lstrip("/"):
+            reason = h.get("helperReason") or "无宿主可达端口"
             return {"success": False,
-                    "error": "容器 %s 是辅助组件（%s），不是可独立打开的应用，"
-                              "已跳过发布" % (container_name,
-                                          h.get("helperReason") or "无宿主可达端口")}
+                    "error": "容器 %s 不是可独立打开的应用（%s），已跳过发布"
+                              % (container_name, reason)}
 
     # ---- ② 定包名与标题 ----
     base = safe_appname(container_name)
