@@ -26,11 +26,41 @@
 
   function key(id) { return STORE_PREFIX + id; }
 
-  function readState(id) {
+  /* 卡片是否「默认折叠」。
+   *
+   * ⚠️ v1.1.99：老板要求「系统监控页的存储 / 处理器内存显卡 / 温度和散热 /
+   *    能耗四张卡片**默认为收缩显示**」。
+   *    原来的实现里 readState() 读不到 localStorage 时返回 false
+   *    ⇒ 默认**展开** ⇒ 不满足需求。
+   *
+   * 判据（按优先级）：
+   *   ① 卡片上的 data-card-default-folded="1" ⇒ 默认折叠
+   *   ② 否则默认展开（保持系统工具卡片等既有行为不变）
+   *
+   * ★ 只有在 localStorage **没有**记录时才用默认值 ——
+   *   用户手动展开过的卡片，下次进来必须保持展开（不能被默认值覆盖）。
+   */
+  function defaultFolded(card) {
+    if (!card || !card.getAttribute) return false;
+    var v = card.getAttribute('data-card-default-folded');
+    if (v === null || v === undefined) return false;
+    v = String(v).trim().toLowerCase();
+    return v === '1' || v === 'true' || v === 'yes';
+  }
+
+  function readState(id, card) {
     if (Object.prototype.hasOwnProperty.call(state, id)) return state[id];
     var v = false;
-    try { v = localStorage.getItem(key(id)) === '1'; }
-    catch (e) { v = false; }
+    var has = false;
+    try {
+      var raw = localStorage.getItem(key(id));
+      if (raw !== null && raw !== undefined) {
+        has = true;
+        v = raw === '1';
+      }
+    } catch (e) { has = false; }
+    /* ⚠️ 没有历史记录 ⇒ 用卡片声明的默认值 */
+    if (!has) v = defaultFolded(card);
     state[id] = v;
     return v;
   }
@@ -58,7 +88,7 @@
     if (!card) return;
     var id = card.getAttribute('data-card-id');
     if (!id) return;
-    applyCard(card, readState(id));
+    applyCard(card, readState(id, card));
   }
 
   function restoreAll() {
@@ -73,6 +103,31 @@
     var next = !card.classList.contains('folded');
     writeState(id, next);
     applyCard(card, next);
+    /* ★ v1.1.99：折叠态下 body 是 display:none，
+     *   里面的图表/定时器需要重算尺寸 ⇒ 派发自定义事件让订阅者重绘。
+     *   （原实现只在注释里说「派发事件」，实际没派 ⇒ 展开后图表可能尺寸错乱） */
+    dispatchToggle(card, next);
+  }
+
+  /* 派发「折叠状态变化」事件（展开时订阅者应重绘图表） */
+  function dispatchToggle(card, folded) {
+    if (!card || !document.dispatchEvent) return;
+    var id = card.getAttribute('data-card-id');
+    var ev;
+    try {
+      ev = new CustomEvent('fnstyle:card-fold', {
+        bubbles: true,
+        detail: { id: id, folded: !!folded, card: card }
+      });
+    } catch (e) {
+      /* 老浏览器没有 CustomEvent 构造器 ⇒ 退回 createEvent */
+      try {
+        ev = document.createEvent('CustomEvent');
+        ev.initCustomEvent('fnstyle:card-fold', true, false,
+          { id: id, folded: !!folded, card: card });
+      } catch (e2) { return; }
+    }
+    card.dispatchEvent(ev);
   }
 
   function onClick(e) {
@@ -110,6 +165,17 @@
     restore: restore,
     restoreAll: restoreAll,
     toggle: toggle,
-    isFolded: function (id) { return readState(id); },
+    /* ⚠️ 不传 card 时也要能拿到「默认折叠」——
+     *   否则查 data-card-id="mon-store" 会返回 false，
+     *   与 restore() 实际渲染出来的折叠态不一致。
+     *   ⇒ 传 card 用它；不传就按 id 反查 DOM 里的卡片。 */
+    isFolded: function (id, card) {
+      if (!card && id && document.querySelector) {
+        card = document.querySelector('[data-card-id="' + id + '"]');
+      }
+      return readState(id, card);
+    },
+    /* v1.1.99：查某张卡片的默认折叠声明（供探针与 UI 自检） */
+    defaultFolded: defaultFolded,
   };
 })();

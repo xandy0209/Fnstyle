@@ -24,7 +24,7 @@ set -uo pipefail
 # ------------------------- 版本与更新检查 -------------------------
 # ⚠️ 必须与 manifest 的 version 保持一致（自动更新靠它判断「是否比线上新」）。
 # GitHub 发布新版本时，两处都要改：manifest 的 version + 本常量。
-APP_VERSION="1.1.98"
+APP_VERSION="1.1.99"
 
 # ----------------------------- 路径配置 -----------------------------
 # APP_ROOT 是 fnOS 安装后创建的标准软链：
@@ -34,6 +34,11 @@ APP_NAME="fnstyle"
 APP_ROOT="/var/apps/${APP_NAME}/target"
 UI_DIR="${APP_ROOT}/ui"
 STATIC_DIR="${UI_DIR}/static"
+# ⚠️ v1.1.99：出厂默认配置目录（seed/）。
+#   install_callback 会把 seed/ 播种到 data-share；
+#   这里用它给「缺失的 key」补出厂默认值（GET /api/config 的读时补齐）。
+#   注意：install 时 app/ 这一层会被剥掉，seed 在 <target>/seed/。
+SEED_DIR="${APP_ROOT}/seed"
 
 # ---- 数据共享目录（跨设备可移植，勿硬编码 /vol1）----
 # ⚠️ 不同设备的系统盘可能是 vol2 / vol3，甚至存在多卷，
@@ -150,8 +155,60 @@ json_merge_file() {
     # 直接 mv 会把原本 644 的配置文件变成 600 —— 之后写进 www.zip
     # 就会让 nginx（www-data）读不到 → 403。
     chmod 644 "$tmp" 2>/dev/null
+    # ★ v1.1.99：写入审计（配置溯源）。
+    #   ⚠️ 必须在 mv **之前**记录写前的 key 数 —— mv 之后就只剩写后的了。
+    #   背景：2026-11-29 实机上配置曾被写成只剩 5 个媒体字段
+    #   （其余 16 项全丢，属主 root，mtime 16:29:36），
+    #   但应用内 4 条写入路径全部排除后仍无结论 ⇒ 需要**留痕**。
+    local before_cnt after_cnt
+    before_cnt=$(cfg_count_keys "$target" 2>/dev/null)
     mv -f "$tmp" "$target"
+    after_cnt=$(cfg_count_keys "$target" 2>/dev/null)
+    cfg_audit "$before_cnt" "$after_cnt" "$kvfile"
     return 0
+}
+
+# 配置写入审计：写一行到 deskdata/config_audit.log
+#
+# ⚠️ v1.1.99 新增。目的是「下一次配置异常时能立刻定位写入者」，
+#    而不是像这次一样靠猜（应用内 4 条写入路径全部排除后仍无结论）。
+#
+# ⚠️ 审计必须覆盖**所有**写配置的路径（json_merge_file / json_set /
+#    normalize_cfg_file_nulls / apply 流程），否则还是有盲区。
+cfg_audit() {
+    local before="$1" after="$2" kvfile="$3"
+    local keys pid parent
+    keys=$(cut -f1 "$kvfile" 2>/dev/null | tr '\n' ',' | sed 's/,$//')
+    pid=$$
+    parent=$(awk '{print $4}' /proc/$pid/stat 2>/dev/null)
+    {
+        printf '%s pid=%s ppid=%s keys=[%s] total=%s→%s\n' \
+            "$(date '+%F %T')" "$pid" "${parent:-?}" "$keys" "${before:-?}" "${after:-?}"
+    } >> "${DATA_DIR}/config_audit.log" 2>/dev/null || true
+    # ★ 异常告警：key 数减少 ⇒ 说明有东西在「删配置」，必须显眼
+    if [ -n "$before" ] && [ -n "$after" ] && [ "$after" -lt "$before" ]; then
+        {
+            printf '%s ⚠️⚠️ WARN key 数减少：%s → %s（pid=%s ppid=%s keys=[%s]）\n' \
+                "$(date '+%F %T')" "$before" "$after" "$pid" "${parent:-?}" "$keys"
+        } >> "${DATA_DIR}/config_audit.log" 2>/dev/null || true
+    fi
+}
+
+# 统计一个扁平 JSON 对象的 key 数（不依赖 jq，python3 缺失时返回空）
+cfg_count_keys() {
+    local f="$1"
+    [ -f "$f" ] || return 1
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$f" 2>/dev/null <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding='utf-8') as fh:
+        d = json.load(fh)
+    print(len(d) if isinstance(d, dict) else 0)
+except Exception:
+    print("")
+PY
+    fi
 }
 
 # 解析一个 JSON 请求体（从 stdin），输出 "key<TAB>value" 行。
@@ -296,7 +353,13 @@ normalize_cfg_file_nulls() {
             ' "$cfgf" > "${cfgf}.norm.$$" 2>/dev/null
             if [ -s "${cfgf}.norm.$$" ]; then
                 chmod 644 "${cfgf}.norm.$$" 2>/dev/null
+                # ★ v1.1.99：归一化也是写配置 ⇒ 也要审计
+                #   （它在 apply 流程里原地改 CFG_FILE）
+                local nc_before nc_after
+                nc_before=$(cfg_count_keys "$cfgf" 2>/dev/null)
                 mv -f "${cfgf}.norm.$$" "$cfgf"
+                nc_after=$(cfg_count_keys "$cfgf" 2>/dev/null)
+                cfg_audit "$nc_before" "$nc_after" "${cfgf}.normbak"
                 changed=1
                 log_debug "配置归一化：$key null → $off"
             else
@@ -2009,8 +2072,51 @@ PY
     /api/config)
         if [ "$REQ_METHOD" = "GET" ]; then
             [ -f "$CFG_FILE" ] || { echo '{}' > "$CFG_FILE"; chmod 644 "$CFG_FILE"; }
-            # 显式输出头（Content-Length 用字节数），避免网关截断
-            http_json_file "200 OK" "$CFG_FILE"
+            # ⚠️ v1.1.99（老板反馈「图片和壁纸中的各个图片默认路径为什么没有显示，
+            #   默认显示的为空」）：
+            #   存量配置可能**缺 key**（例如配置文件被重写/污染过），
+            #   直接原样输出 ⇒ 前端拿不到值 ⇒ 界面显示为空。
+            #   正解：**用出厂默认补齐缺失的 key**（只补缺失，不覆盖用户已有值）。
+            #   ★ 补齐结果是「读时补」—— **不写回磁盘**，
+            #     避免把出厂默认当成用户数据持久化（用户真正保存时才落盘）。
+            #
+            #   实现用 python3（fnOS 自带）：json_tool.awk 的 parse 模式
+            #   **不支持跨行数组**（如 FndeskMenu），走 awk 会解析失败。
+            #   python3 不可用时回退到原始文件，绝不返回空。
+            _CFG_OUT="${DATA_DIR}/.cfg_out.$$"
+            if command -v python3 >/dev/null 2>&1; then
+                python3 - "$CFG_FILE" "${SEED_DIR}/fnstyle.json" > "$_CFG_OUT" 2>/dev/null <<'PY'
+import json, sys
+cfg_path, seed_path = sys.argv[1], sys.argv[2]
+
+
+def load(p):
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+cfg = load(cfg_path)
+seed = load(seed_path)
+# 只补**缺失**的 key：用户已有值（含 null / 空串）一律保留
+for k, v in seed.items():
+    if k not in cfg:
+        cfg[k] = v
+print(json.dumps(cfg, ensure_ascii=False, indent=2))
+PY
+            fi
+            if [ -s "$_CFG_OUT" ]; then
+                # 显式输出头（Content-Length 用字节数），避免网关截断
+                http_json_file "200 OK" "$_CFG_OUT"
+                rm -f "$_CFG_OUT"
+            else
+                # 补齐失败（python3 不可用 / 配置损坏）⇒ 回退原始文件，绝不返回空
+                rm -f "$_CFG_OUT"
+                http_json_file "200 OK" "$CFG_FILE"
+            fi
             exit 0
         fi
         # POST：body 形如 {"key": value, ...}，批量写入
