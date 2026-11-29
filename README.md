@@ -5,6 +5,7 @@
 - **个性化设置** —— 改写登录页与桌面的标题、LOGO、壁纸、任务栏样式，一键应用到系统，卸载时自动还原原生样式。
 - **主题库** —— 内置主题素材库，一键把整套主题资源应用到登录页与桌面。
 - **系统监控** —— 处理器 / 内存 / 存储 / 温度 / 网络 / 功耗的实时看板，带用电量统计、阈值门限与告警推送。
+- **系统工具** —— 把 NAS 上的 Docker 容器发布成飞牛桌面图标，点击即可在桌面窗口内打开。
 
 以独立 fpk 应用分发，安装后即可用，不依赖任何其他软件。
 
@@ -98,6 +99,20 @@
 - 刷新节奏：前端拉取 **3 秒**；处理器采样窗口 **5 秒**（与系统自身「运行状态」卡片对齐）；主采集循环 **3 秒**；告警判定 **15 秒**；历史入库 **60 秒**；SMART 全盘巡检 **6 小时**。
 - 各指标由 5 个后台线程独立采集（主采集 / 处理器采样 / 硬盘巡检 / 历史写入 / 告警），HTTP 请求只读缓存，不阻塞页面。
 
+### 四、系统工具
+
+单个「🧰 系统工具」标签页，目前提供「Docker 应用发布桌面」能力卡片。
+
+**Docker 应用发布桌面**
+
+- 把 NAS 上的 **Docker 容器**（运行中与已停止都列出）发布为**飞牛桌面图标**。
+- 实现方式：为容器端口生成一个**独立 fnOS 子应用包**（fpk），经应用中心安装后自动在桌面创建图标；点击图标在桌面窗口内内嵌打开，全程 HTTPS 走同源网关，不暴露容器端口到外网。
+- 桌面窗口标题栏右侧提供 **「重新加载」** 与 **「在浏览器新标签页打开」** 两个按钮。
+  - 按钮只注入到**该应用自己所属的窗口**，不会跑到同一桌面的其他窗口里去。
+  - 首次打开若标题栏尚未就绪，会先显示兜底工具条，并**持续低频重试**，就绪后自动切换回标题栏。
+- 点「撤下」可解除桌面对应关系：会先卸载该子应用（失败会如实报错，不谎报成功），再清理桌面条目。
+- **撤下或卸载不会删除 Docker 容器与数据**，也不影响容器运行状态。
+
 ---
 
 ## 安装
@@ -106,15 +121,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.90_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.90/fnstyle_1.1.90_all.fpk |
+| `fnstyle_1.1.93_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.93/fnstyle_1.1.93_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.90) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.93) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.90_all.fpk` | 1,548,917 | `b27f0dffefa5f06dab15bb63bfc512d1` | `bfdbf95f155ea2a09a940e8b2db02489ed9dfc47dba09114c1fe776720076dea` |
+| `fnstyle_1.1.93_all.fpk` | 1,590,742 | `c7631f19bb431bc0cfeb229998fd7003` | `9f9c81d9109cfef38859bd78c761f23a960a84bdd7d12138566f34f4f13b9404` |
 
 ### 安装步骤
 
@@ -123,8 +138,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.90_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.90_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.93_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.93_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -177,7 +192,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.90_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.93_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
@@ -207,9 +222,11 @@ app/ui/
   history_collect.py           历史指标入库
   gpu_pmu.py / mem_slots.py / proc_collect.py  显卡 / 内存插槽 / 进程
   fnos_notify.py               系统通知中心通道探测与投递
+  docker_desktop.py            系统工具：Docker 容器发布为桌面图标（壳应用打包 / 卸载 / 校验）
+  static/js/docker-desktop.js   系统工具前端：容器列表、发布 / 撤下交互
 app/seed/                       出厂数据：默认配置、5 张图片、5 个库源、31 个主题与库源离线快照
 pic/                            出厂图片原始素材
-verify/                         40 组验证脚本 + 39 个实机探针 + 2 个故障复现脚本
+verify/                         34 组验证脚本 + 43 个实机探针 + 2 个故障复现脚本
 dist/                           已构建的 fpk 安装包
 version.json                    远程版本清单（自动更新读取此文件）
 ```
@@ -218,7 +235,7 @@ version.json                    远程版本清单（自动更新读取此文件
 
 ## 验证
 
-`verify/` 下 40 组验证脚本与 39 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计等；`verify/result_*.json` 是对应结果。
+`verify/` 下 34 组验证脚本与 43 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）；`verify/result_*.json` 是对应结果。
 
 ---
 
