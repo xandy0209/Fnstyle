@@ -17,6 +17,8 @@
      → 'api/xxx' 会正确落到 index.cgi 之下（与 app.js 的 api('config') 同源）。 */
   var loaded = false;
   var loading = false;
+  /* 🔴 v1.1.95：被排队等待补跑的刷新请求（详见 load() 里的注释） */
+  var loadPending = false;
 
   function $(sel) { return document.querySelector(sel); }
   function esc(s) {
@@ -146,8 +148,17 @@
   }
 
   function load() {
-    if (loading) return;
+    /* ⚠️🔴 v1.1.95 修复「发布成功但列表不刷新」：
+       原来的守卫是 `if (loading) return;` —— 发布成功后会 setTimeout(load,1200)
+       重新拉列表；若那一刻正好有一次 load() 在飞行中（首次加载还没回来），
+       这次重拉会被**静默丢弃** ⇒ 用户点了「发布到桌面」，按钮变成「已发布」，
+       但「已在桌面」徽标和「撤下」按钮永远不出现（实测要等 4 秒才出现，
+       而不少情况下根本不出现）。
+       正解：排队而不是丢弃 —— 有请求在飞就记一个 pending 标志，
+       当前请求结束后自动补跑一次。 */
+    if (loading) { loadPending = true; return; }
     loading = true;
+    loadPending = false;
     setStatus('正在读取 Docker 应用列表…');
     var box = $('#dockerAppList');
     if (box && !box.querySelector('.docker-item')) {
@@ -170,9 +181,12 @@
       setStatus('共 ' + items.length + ' 个 Docker 应用（运行中 ' + running +
         '，已停止 ' + (items.length - running) + '）');
       render(items);
+      /* 🔴 补跑被排队的那次刷新（发布成功后触发的重拉就在这里） */
+      if (loadPending) { loadPending = false; setTimeout(load, 0); }
     }).catch(function (e) {
       loading = false;
       setStatus('读取失败：' + (e && e.message ? e.message : e));
+      if (loadPending) { loadPending = false; setTimeout(load, 0); }
     });
   }
 
@@ -194,8 +208,11 @@
         btn.textContent = '已发布';
         setStatus((r.message || '发布成功'));
         notify((r.message || '发布成功'), 'ok');
-        /* 重新拉列表，让「已在桌面」标记刷新 */
-        setTimeout(load, 1200);
+        /* 🔴 v1.1.95：立刻重新拉列表，让「已在桌面」标记刷新。
+           旧实现是 setTimeout(load, 1200) —— 固定等 1.2 秒，
+           加上后端安装耗时，用户要等 4 秒以上才看到徽标（实测），
+           期间界面像卡住了一样。改成「立刻拉 + 有请求在飞就排队补跑」。 */
+        load();
       } else {
         btn.disabled = false;
         btn.textContent = orig;
@@ -230,7 +247,8 @@
       if (r && r.success) {
         setStatus(r.message || '撤下成功');
         notify(r.message || '撤下成功', 'ok');
-        setTimeout(load, 1000);
+        /* 🔴 v1.1.95：同 publish —— 立刻刷新，去掉固定延迟 */
+        load();
       } else {
         btn.disabled = false;
         btn.textContent = orig;

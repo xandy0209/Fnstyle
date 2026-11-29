@@ -35,7 +35,7 @@
     </div>
     <!-- 顶栏右侧：当前版本号 + 检查更新入口 + 新页面打开 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.1.94</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.1.95</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -273,6 +273,47 @@
     </div>
   </div>
 
+  <!-- ====================== 面板四：系统工具 ====================== -->
+  <!-- 🧰 系统工具：目前提供「Docker 应用发布桌面」能力卡片。
+       能力本身复刻 2026-11-28 已在飞牛上跑通的「Docker 壳应用」方案：
+       为容器端口生成一个独立 fnOS 子应用包（fpk），经应用中心安装后
+       自动在桌面创建图标（同源网关内嵌，全程 HTTPS）。
+
+       ⚠️ v1.1.95：本面板必须**留在 .wrap 容器内部**。
+       旧版把它放在 .wrap 关闭标签之后 ⇒ 卡片撑满整个视口（实测 1431px），
+       而其他标签页的卡片被 .wrap 的 max-width:1180px 约束在 1135.22px
+       ⇒ 「系统工具」的卡片宽度/排版与其它标签页对不上。 -->
+  <div class="panel" id="panel-tools">
+    <div class="card tools-card" id="toolsDockerCard" data-card-id="tools-docker">
+      <header>
+        <h2><span class="tools-ico" aria-hidden="true">🐳</span> Docker 应用发布桌面</h2>
+        <span class="spacer"></span>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="tools-docker" title="收起" aria-label="收起"
+                aria-expanded="true">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button class="btn sm" id="btnDockerRefresh" type="button">刷新列表</button>
+      </header>
+      <div class="body">
+        <div class="tools-sub">
+          把 NAS 上的 Docker 容器发布为飞牛桌面图标，点击即可在桌面窗口内打开。
+        </div>
+        <div class="tools-status" id="dockerStatusLine">正在读取 Docker 应用列表…</div>
+        <div id="dockerAppList" class="docker-list">
+          <div class="loading"><span class="spin"></span> 正在读取 Docker 应用列表…</div>
+        </div>
+        <div class="tools-foot">
+          说明：发布后会在应用中心生成一个独立子应用，桌面图标指向该应用；
+          卸载该子应用不会删除 Docker 容器与数据。
+        </div>
+      </div>
+    </div>
+  </div>
+
 </div>
 
 <div class="notice" id="notice"></div>
@@ -392,34 +433,6 @@
   </div>
 </div>
 
-  <!-- ====================== 面板四：系统工具 ====================== -->
-  <!-- 🧰 系统工具：目前提供「Docker 应用发布桌面」能力卡片。
-       能力本身复刻 2026-11-28 已在飞牛上跑通的「Docker 壳应用」方案：
-       为容器端口生成一个独立 fnOS 子应用包（fpk），经应用中心安装后
-       自动在桌面创建图标（同源网关内嵌，全程 HTTPS）。 -->
-  <div class="panel" id="panel-tools">
-    <div class="card tools-card">
-      <header>
-        <h2><span class="tools-ico" aria-hidden="true">🐳</span>Docker 应用发布桌面</h2>
-        <span class="spacer"></span>
-        <button class="btn sm" id="btnDockerRefresh" type="button">刷新列表</button>
-      </header>
-      <div class="body">
-        <div class="tools-sub">
-          把 NAS 上的 Docker 容器发布为飞牛桌面图标，点击即可在桌面窗口内打开。
-        </div>
-        <div class="tools-status" id="dockerStatusLine">正在读取 Docker 应用列表…</div>
-        <div id="dockerAppList" class="docker-list">
-          <div class="loading"><span class="spin"></span> 正在读取 Docker 应用列表…</div>
-        </div>
-        <div class="tools-foot">
-          说明：发布后会在应用中心生成一个独立子应用，桌面图标指向该应用；
-          卸载该子应用不会删除 Docker 容器与数据。
-        </div>
-      </div>
-    </div>
-  </div>
-
 <!-- ================== 硬盘详情抽屉（右侧滑出） ==================
      顶部标题改成一个下拉：列出所有硬盘，切换即换盘，不用回列表再点一次。 -->
 <div class="mon-drawer-overlay" id="monDrawerOverlay" hidden>
@@ -499,6 +512,10 @@
 </div>
 
 <script src="static/js/app.js"></script>
+<!-- 🧰 卡片折叠 / 展开（v1.1.95）——
+     必须放在 app.js **之后**：它用事件委托挂在 document 上，
+     任何带 data-card-id 的卡片都会自动获得折叠能力。 -->
+<script src="static/js/card-fold.js"></script>
 <!-- ⚠️ v1.1.79：thresholds.js 必须**先于** monitor.js / compute.js / overview.js
      加载 —— 后三者要在顶层取 TH（阈值 getter），thresholds.js 负责在
      window 上挂 window.FnStyleThresholds。即使顺序反了也不会崩
