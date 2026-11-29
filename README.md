@@ -115,6 +115,14 @@
 - 折叠状态记在浏览器本地，**刷新页面后保持**折叠态。
 - 折叠是**通用能力**：任何卡片加上 `data-card-id` 与一个 `data-card-fold` 按钮即可折叠，不限于系统工具。
 
+**容器端口提取（host 网络模式也认）**
+
+- Docker 容器的端口映射从 `docker inspect` 的 `NetworkSettings.Ports`（运行中实际映射）与 `HostConfig.PortBindings`（已停止容器的配置映射）两处读取。
+- ★ **`network_mode: host` 的容器也能正确识别端口**：该模式下 Docker **从不做端口映射**，上两处必然都是空的。此时改为**实测容器进程真正监听的端口** —— 读 `/proc/<pid>/fd` 拿到进程持有的 socket inode，再在 `/proc/net/tcp{,6}` 中按 inode 反查 LISTEN 状态端口。
+- 实测样本：`trackferry`（host 模式）→ 端口 **18561**，与 `ss -ltnp` 显示的 `users:(("trackferry",pid=2952,fd=19))` 完全一致；其余 bridge 网络容器均不误报。
+- 实测端口取不到时，回落到容器**声明**的 `Config.ExposedPorts`（Dockerfile 里 `EXPOSE` 的端口），并在界面上标注来源（`（实测监听）` / `（容器声明）`），不把「探测」伪装成「Docker 端口转发」。
+- 端口完全未知时，发布按钮**不再被禁用**：界面仍给出可编辑的端口输入框，填入端口即可发布；未填端口直接点发布会就地提示。
+
 **Docker 应用发布桌面**
 
 - 把 NAS 上的 **Docker 容器**（运行中与已停止都列出）发布为**飞牛桌面图标**。
@@ -139,15 +147,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.95_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.95/fnstyle_1.1.95_all.fpk |
+| `fnstyle_1.1.96_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.96/fnstyle_1.1.96_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.95) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.96) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.95_all.fpk` | 1,601,151 | `731310460adf5d05094d4a8acf4d0d47` | `c3b0104081062ede34433b6e5a00a54e4aa76a508f6ddd57ca28c145ca6e0a39` |
+| `fnstyle_1.1.96_all.fpk` | 1,604,409 | `067e385c8dd3f3c0676138f987b4b05e` | `a14288bf8b1efac43de82c67ba5b8baafa39aed9c778770eb71cb628494d0277` |
 
 ### 安装步骤
 
@@ -156,8 +164,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.95_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.95_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.96_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.96_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -210,7 +218,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.95_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.96_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
@@ -254,7 +262,7 @@ version.json                    远程版本清单（自动更新读取此文件
 
 ## 验证
 
-`verify/` 下 46 组验证脚本与 46 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）、桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注），以及卡片布局一致性（实测四个标签页卡片的真实像素）与卡片收缩/展开（结构 / 初始态 / 收起 / 展开 / 持久化 / 布局一致性）；`verify/result_*.json` 是对应结果。
+`verify/` 下 47 组验证脚本与 47 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）、桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注），以及卡片布局一致性（实测四个标签页卡片的真实像素）、卡片收缩/展开（结构 / 初始态 / 收起 / 展开 / 持久化 / 布局一致性），以及 Docker 端口提取规则（host 网络模式的进程级实测反查、来源标注、前端手填端口与拦截逻辑）；`verify/result_*.json` 是对应结果。
 
 ---
 

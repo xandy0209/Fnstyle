@@ -35,3 +35,4 @@ venv/
 
 # ---- 系统工具能力探针的 mock 运行产物（探针自建，不入库）----
 verify/fixtures/dockermock/_run/
+verify/fixtures/portmock/_run/

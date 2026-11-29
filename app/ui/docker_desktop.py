@@ -170,6 +170,83 @@ def _normalize_container(obj):
     }
 
 
+def _proc_listen_ports(pid):
+    """反查某个宿主进程**真实监听**的 TCP 端口。
+
+    🔴🔴 2026-11-29 实测（host 网络模式容器端口提取的正解）：
+       `network_mode: host` 的容器，Docker **不做任何端口映射** ⇒
+       `NetworkSettings.Ports` 与 `HostConfig.PortBindings` **全是空的**
+       ⇒ 老实现只能报「未暴露端口，无法发布」。
+       但 host 模式下容器进程**就在宿主机上**（`State.Pid` 是宿主 PID），
+       它的监听 socket 也会出现在宿主的 `/proc/net/tcp*` 里。
+
+       做法（纯标准库，NAS 实测有效）：
+         ① 读 `/proc/<pid>/fd/*` 的符号链接 → 拿到 `socket:[<inode>]` 集合；
+         ② 扫 `/proc/net/tcp` 与 `/proc/net/tcp6`，取 `st == 0A`（LISTEN）的行，
+            用 inode 反查端口。
+       ⇒ 得到的是**该进程自己**监听的端口，不会把宿主其它服务算进来。
+
+    实测样本（trackferry，pid=2952）：
+       socket inodes = ['22489', '6015648']
+       /proc/net/tcp6  port 18561  inode 22489   ← 与 `ss` 的
+       `users:(("trackferry",pid=2952,fd=19))` 完全一致。
+
+    ⚠️ 需要 root 才能读别人的 `/proc/<pid>/fd` —— 本服务以 root 运行，
+       但仍做了「读不到就返回空列表」的降级，绝不抛异常。
+
+    返回 sorted 的端口号列表（升序）；读不到返回 []。
+    """
+    try:
+        pid = int(pid)
+    except Exception:
+        return []
+    if pid <= 0:
+        return []
+
+    # ① 收集该进程持有的 socket inode
+    inodes = set()
+    fd_dir = "/proc/%d/fd" % pid
+    try:
+        names = os.listdir(fd_dir)
+    except Exception:
+        return []
+    for name in names:
+        try:
+            link = os.readlink(os.path.join(fd_dir, name))
+        except Exception:
+            continue
+        m = re.match(r"socket:\[(\d+)\]", link)
+        if m:
+            inodes.add(m.group(1))
+    if not inodes:
+        return []
+
+    # ② 在 /proc/net/tcp{,6} 里按 inode 反查 LISTEN 端口
+    ports = set()
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(path, "r") as f:
+                f.readline()  # 跳过表头
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10:
+                        continue
+                    # parts[3] 是状态，0A = TCP_LISTEN
+                    if parts[3] != "0A":
+                        continue
+                    if parts[9] not in inodes:
+                        continue
+                    try:
+                        port = int(parts[1].rsplit(":", 1)[1], 16)
+                    except Exception:
+                        continue
+                    if 0 < port < 65536:
+                        ports.add(port)
+        except Exception:
+            continue
+    return sorted(ports)
+
+
 def _fill_ports(cli, items):
     """用 docker inspect 补齐端口映射与网络模式。
 
@@ -230,9 +307,64 @@ def _fill_ports(cli, items):
         _collect(net_cfg.get("Ports"))
         # ② 已停止容器的配置映射（PortBindings）
         _collect(host_cfg.get("PortBindings"))
+
+        net_mode = host_cfg.get("NetworkMode") or ""
+
+        # 🔴🔴 2026-11-29（老板反馈「trackferry 实际是有端口的」）：
+        #    `network_mode: host` 的容器 Docker **不做端口映射**
+        #    ⇒ 上面两处全是空的 ⇒ 必然落到「未暴露端口，无法发布」。
+        #    补充两级规则（按可信度从高到低）：
+        #
+        #    ★ 规则 A（最可信）：**进程级实测** —— host 模式下容器进程就在
+        #      宿主机上，`State.Pid` 是宿主 PID ⇒ 读它的 socket inode，
+        #      在 `/proc/net/tcp{,6}` 里反查它**真正**监听的端口。
+        #      实测 trackferry → 18561，与 `ss` 的
+        #      `users:(("trackferry",pid=2952,fd=19))` 完全一致。
+        #
+        #    ★ 规则 B（兜底）：容器**声明**的 `Config.ExposedPorts`
+        #      （trackferry 声明了 18561/tcp）。这是 Dockerfile 里
+        #      `EXPOSE` 出来的端口，在 host 模式下**就是**容器监听端口。
+        #      但它可能与实际监听不符（如只声明未真正绑定）⇒ 只在前者
+        #      拿不到时使用，且在 ports 上打标记区分来源。
+        #
+        #    ⚠️ 两种来源都要标记 `source`，前端要如实告诉用户
+        #       「这是怎么测出来的」，不能让人以为 Docker 做了映射。
+        if not ports and net_mode == "host":
+            pid = (data.get("State") or {}).get("Pid") or 0
+            live = _proc_listen_ports(pid)
+            for p in live:
+                ports.append({"public": p, "private": p, "type": "tcp",
+                              "source": "listen"})
+            if not ports:
+                # 规则 B：读 Config.ExposedPorts
+                exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
+                for pkey in exposed:
+                    try:
+                        priv = int(str(pkey).rsplit("/", 1)[0])
+                    except Exception:
+                        continue
+                    ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
+                    if ptype != "tcp" or not (0 < priv < 65536):
+                        continue
+                    ports.append({"public": priv, "private": priv,
+                                  "type": "tcp", "source": "exposed"})
+        # 非 host 模式但也映射不出来（异常容器）→ 同样用声明端口兜底
+        elif not ports:
+            exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
+            for pkey in exposed:
+                try:
+                    priv = int(str(pkey).rsplit("/", 1)[0])
+                except Exception:
+                    continue
+                ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
+                if ptype != "tcp" or not (0 < priv < 65536):
+                    continue
+                ports.append({"public": priv, "private": priv,
+                              "type": "tcp", "source": "exposed"})
+
         ports.sort(key=lambda x: (x["public"], x["private"]))
         it["ports"] = ports
-        it["networks"] = host_cfg.get("NetworkMode") or it.get("networks", "")
+        it["networks"] = net_mode or it.get("networks", "")
         it["icon"] = ""
 
 
@@ -1600,16 +1732,37 @@ def _app_still_installed(appname, timeout=60):
 # 对外主入口
 # ---------------------------------------------------------------------------
 def pick_port(container):
-    """从容器端口映射里挑一个可用的宿主机端口。
+    """从容器端口里挑一个宿主机上可访问的端口。
 
-    规则：优先取 PublicPort > 0 的 TCP 端口；多个时取最小值（通常是主服务端口）。
+    🔴🔴 2026-11-29 修正（老板反馈「trackferry 实际是有端口的，
+       端口是 18561」但卡片显示「未暴露端口，无法发布」）：
+       原来只认 `ports` 里 Docker **真的做了映射**的项
+       （`public > 0`），而 `network_mode: host` 的容器 Docker
+       **从不做映射** ⇒ 永远挑不出端口。
+       现在 `_fill_ports` 已为 host 模式补上「进程实测监听端口」，
+       这里按**可信度**排序挑选：
+
+         ① source=listen  —— 实测进程真正监听的端口（最可信）
+         ② 无 source       —— Docker 真实端口映射
+         ③ source=exposed —— 容器声明的 EXPOSE 端口（兜底）
+
+       同一档内取**最小**端口（通常是主服务端口）。
     """
     ports = container.get("ports") or []
     tcp = [p for p in ports
            if (p.get("type") or "tcp") == "tcp" and int(p.get("public") or 0) > 0]
     if not tcp:
         return 0
-    tcp.sort(key=lambda p: int(p["public"]))
+
+    def _rank(p):
+        src = p.get("source") or ""
+        if src == "listen":
+            return 0
+        if not src:
+            return 1
+        return 2
+
+    tcp.sort(key=lambda p: (_rank(p), int(p["public"])))
     return int(tcp[0]["public"])
 
 
@@ -1730,17 +1883,43 @@ def publish_to_desktop(container_name, title=None, port=None,
                 ports.append({"public": pub, "private": priv, "type": ptype})
     ports.sort(key=lambda x: (x["public"], x["private"]))
 
-    # host 网络模式的容器没有 Ports 映射 → 从命令行里找监听端口
+    # 🔴🔴 2026-11-29（老板反馈 trackferry 端口 18561 没提取出来）：
+    #    host 网络模式的容器 Docker 不做端口映射 ⇒ 上面两处都是空的。
+    #    老实现在这里只从 `Config.Cmd` 正则抠数字，而 trackferry 的
+    #    Cmd 是 ["serve"]（不含端口）⇒ 必然失败。
+    #    现在与 `_fill_ports` **同一口径**：
+    #      ① 实测进程监听端口（最可信）→ ② 声明的 ExposedPorts
+    #      → ③ Cmd 正则（最后兜底）
     if not ports:
         host_mode = (host_cfg.get("NetworkMode") == "host")
         if host_mode:
+            pid = (data.get("State") or {}).get("Pid") or 0
+            live = _proc_listen_ports(pid)
+            for p in live:
+                ports.append({"public": p, "private": p, "type": "tcp",
+                              "source": "listen"})
+        if not ports:
+            exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
+            for pkey in exposed:
+                try:
+                    priv = int(str(pkey).rsplit("/", 1)[0])
+                except Exception:
+                    continue
+                ptype = str(pkey).rsplit("/", 1)[-1] if "/" in str(pkey) else "tcp"
+                if ptype != "tcp" or not (0 < priv < 65536):
+                    continue
+                ports.append({"public": priv, "private": priv,
+                              "type": "tcp", "source": "exposed"})
+        if not ports:
             cmd_list = (data.get("Config") or {}).get("Cmd") or []
             cmd = " ".join(str(x) for x in cmd_list)
             m = re.search(r"\b(\d{2,5})\b", cmd)
             if m:
                 p = int(m.group(1))
                 if 1 < p < 65536:
-                    ports = [{"public": p, "private": p, "type": "tcp"}]
+                    ports = [{"public": p, "private": p, "type": "tcp",
+                              "source": "cmd"}]
+        ports.sort(key=lambda x: (x["public"], x["private"]))
 
     if port is None:
         tcp = [p for p in ports if p["type"] == "tcp"]

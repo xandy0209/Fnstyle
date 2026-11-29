@@ -92,7 +92,13 @@
     var ps = item.ports || [];
     if (!ps.length) return '';
     return ps.map(function (p) {
-      return (p.public ? p.public : '—') + '→' + (p.private || '—') + '/' + (p.type || 'tcp');
+      var s = (p.public ? p.public : '—') + '→' + (p.private || '—') + '/' + (p.type || 'tcp');
+      /* 🔴 v1.1.96：host 网络模式没有 Docker 端口映射，
+         端口是「实测进程监听」或「容器声明」来的 ⇒ 标注来源，
+         不能让人误以为 Docker 做了端口转发。 */
+      if (p.source === 'listen') return s + '（实测监听）';
+      if (p.source === 'exposed') return s + '（容器声明）';
+      return s;
     }).join('，');
   }
 
@@ -123,20 +129,26 @@
             '</div>' +
             (portsText(it)
               ? '<div class="di-ports">端口：' + esc(portsText(it)) + '</div>'
-              : '<div class="di-ports dim">未暴露端口，无法发布</div>') +
+              : '<div class="di-ports dim">未检测到端口，请手动填写端口后再发布</div>') +
           '</div>' +
           '<div class="di-action">' +
-            (p
-              ? '<span class="di-port-label">端口</span>' +
-                '<input class="di-port" type="number" min="1" max="65535" value="' + p + '"' +
-                (published ? ' disabled' : '') + '>'
-              : '') +
+            /* 🔴 v1.1.96：端口输入框**始终渲染**。
+               老实现只在 suggestPort > 0 时才渲染输入框，且 p === 0 时
+               把「发布到桌面」按钮永久 disabled ⇒ host 网络模式的容器
+               （Docker 不做端口映射）根本没法发布。
+               现在：没探测到端口时给空输入框让用户手填，
+               填了就能发布。 */
+            '<span class="di-port-label">端口</span>' +
+            '<input class="di-port" type="number" min="1" max="65535" ' +
+              'placeholder="' + (p ? String(p) : '必填') + '" ' +
+              'value="' + (p ? p : '') + '"' +
+              (published ? ' disabled' : '') + '>' +
             (published
               ? '<span class="di-done">已在桌面</span>' +
                 '<button class="btn sm ghost" data-unpublish="' + esc(it.pkgName || '') + '">' +
                 '撤下</button>'
-              : '<button class="btn sm primary" data-publish="' + esc(name) + '"' +
-                (p ? '' : ' disabled') + '>发布到桌面</button>') +
+              : '<button class="btn sm primary" data-publish="' + esc(name) + '">' +
+                '发布到桌面</button>') +
           '</div>' +
         '</div>';
     }).join('');
@@ -194,6 +206,22 @@
     var item = btn.closest ? btn.closest('.docker-item') : null;
     var portInput = item ? item.querySelector('.di-port') : null;
     var port = portInput ? parseInt(portInput.value, 10) : 0;
+    /* 🔴 v1.1.96：端口为空时**直接拦下**并给出可执行的提示。
+       老实现把 port 传成 undefined 发给后端 → 后端自己挑一个端口，
+       在 host 网络模式下又会挑错（挑不到就报「没有暴露端口」）。
+       现在：必须显式填端口才允许发布。 */
+    if (!(port > 0) || port > 65535) {
+      setStatus('请先填写「' + name + '」的端口号再发布');
+      notify('请先填写端口号', 'err');
+      if (portInput) {
+        portInput.focus();
+        portInput.classList.add('di-port-err');
+        setTimeout(function () {
+          portInput.classList.remove('di-port-err');
+        }, 1600);
+      }
+      return;
+    }
     var orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = '发布中…';
@@ -201,7 +229,7 @@
 
     api('api/docker/publish', {
       method: 'POST',
-      body: { container: name, port: (port > 0 ? port : undefined) },
+      body: { container: name, port: port },
       timeout: 180000
     }).then(function (r) {
       if (r && r.success) {
