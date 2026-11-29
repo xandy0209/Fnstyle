@@ -62,16 +62,33 @@ case "$1" in
   ps)
     echo '{"ID":"abc123def456","Names":"/openlist","Image":"openlistteam/openlist:latest","State":"running","Status":"Up 13 hours","Ports":"0.0.0.0:5244->5244/tcp"}'
     echo '{"ID":"tf1234567890","Names":"/trackferry","Image":"madrays/trackferry:latest","State":"running","Status":"Up 27 hours (healthy)","Ports":""}'
+    # 🔴 v1.1.97：辅助组件样本（实机 moontv-kvrocks 形态）
+    echo '{"ID":"kv1234567890","Names":"/moontv-kvrocks","Image":"apache/kvrocks:latest","State":"running","Status":"Up 5 hours","Ports":""}'
+    # ★ 依赖方（真实应用）—— 必须在容器列表里，否则依赖表建立不出来
+    echo '{"ID":"mc12345678901","Names":"/moontv-core","Image":"moontv/moontv-core:latest","State":"running","Status":"Up 5 hours","Ports":"0.0.0.0:3000->3000/tcp"}'
+    # 🔴 v1.1.97：陷阱样本 —— openlist2 的 5245 是 null（同容器另有真映射 5246）
+    echo '{"ID":"ol21234567890","Names":"/openlist2","Image":"openlistteam/openlist:latest","State":"running","Status":"Up 1 hour","Ports":"0.0.0.0:5246->5246/tcp"}'
     ;;
   inspect)
     case "$2" in
       openlist)
         echo '[{"Id":"abc123def456","Name":"/openlist","HostConfig":{"NetworkMode":"openlist_default","PortBindings":{}},"Config":{"Cmd":["/bin/sh"],"ExposedPorts":{"5244/tcp":{}}},"NetworkSettings":{"Ports":{"5244/tcp":[{"HostIp":"0.0.0.0","HostPort":"5244"}]}}}]' ;;
+      openlist2)
+        # ★ 陷阱：5245/tcp 是 null（声明了没映射），但 5246 有真映射
+        #   ⇒ 它是**真实应用**，不能因为「有 null 端口」就被过滤掉
+        echo '[{"Id":"ol21234567890","Name":"/openlist2","HostConfig":{"NetworkMode":"openlist2_default","PortBindings":{}},"Config":{"Cmd":["/bin/sh"],"ExposedPorts":{"5245/tcp":{},"5246/tcp":{}}},"NetworkSettings":{"Ports":{"5245/tcp":null,"5246/tcp":[{"HostIp":"0.0.0.0","HostPort":"5246"}]}}}]' ;;
       trackferry)
         # 🔴 实机形态：host 网络模式 ⇒ Docker 完全不做端口映射
         #    Config.ExposedPorts 声明了 18561/tcp（Dockerfile EXPOSE）
         #    Cmd 是 ["serve"] —— **不含端口数字**（老实现靠 Cmd 正则必然失败）
         echo '[{"Id":"tf1234567890","Name":"/trackferry","State":{"Pid":999999,"Status":"running"},"HostConfig":{"NetworkMode":"host","PortBindings":{},"PublishAllPorts":false},"Config":{"Cmd":["serve"],"Entrypoint":["/trackferry"],"ExposedPorts":{"18561/tcp":{}},"Env":["TRACKFERRY_LISTEN=:18561","TRACKFERRY_URL=http://192.168.1.10:18561"]},"NetworkSettings":{"Ports":{},"IPAddress":""}}]' ;;
+      moontv-kvrocks)
+        # 🔴 实机形态：辅助组件 —— 只声明 6666/tcp 且**一个都没映射**（null），
+        #    且被 moontv-core 通过 compose depends_on 依赖
+        echo '[{"Id":"kv1234567890","Name":"/moontv-kvrocks","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["kvrocks"],"ExposedPorts":{"6666/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-kvrocks","com.docker.compose.project":"moontv"}},"NetworkSettings":{"Ports":{"6666/tcp":null}}}]' ;;
+      moontv-core)
+        # 依赖方：真实应用（3000 有真映射），depends_on 指向 kvrocks
+        echo '[{"Id":"mc12345678901","Name":"/moontv-core","State":{"Pid":0,"Status":"running"},"HostConfig":{"NetworkMode":"lunatv_moontv-network","PortBindings":{}},"Config":{"Cmd":["node","server.js"],"ExposedPorts":{"3000/tcp":{}},"Labels":{"com.docker.compose.service":"moontv-core","com.docker.compose.depends_on":"moontv-kvrocks:service_started:false","com.docker.compose.project":"moontv"}},"NetworkSettings":{"Ports":{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}]}}}]' ;;
       *) echo "Error: No such object: $2" >&2; exit 1 ;;
     esac
     ;;
@@ -137,7 +154,7 @@ def main():
 
     # -----------------------------------------------------------------------
     print("\n[B] _fill_ports() / pick_port() 对 host 模式的处理")
-    items, err = dd.list_containers(include_stopped=True)
+    items, err, hidden = dd.list_containers(include_stopped=True)
     check("list_containers 无错误", err == "", err)
     names = [i["name"] for i in items]
     check("列出 openlist 与 trackferry", "openlist" in names and "trackferry" in names,
@@ -267,6 +284,129 @@ def main():
           "var(--danger)" in css and "var(--danger-soft)" in css, "")
     check("尊重 prefers-reduced-motion",
           "prefers-reduced-motion" in css, "")
+
+    # -----------------------------------------------------------------------
+    print("\n[E] 辅助组件容器识别与过滤（v1.1.97）")
+    # 老板原话：「像这种容器其实不是一个真实的应用，类似这种不是真实应用的
+    #   容器（可能是辅助真实应用的其他的容器）就不要呈现了」
+    vis_names = [i["name"] for i in items]
+    hidden_names = [h["name"] for h in (hidden or [])]
+
+    check("辅助组件 moontv-kvrocks 不在可见列表中",
+          "moontv-kvrocks" not in vis_names, vis_names)
+    check("moontv-kvrocks 出现在隐藏列表中",
+          "moontv-kvrocks" in hidden_names, hidden_names)
+    kv = next((h for h in (hidden or []) if h["name"] == "moontv-kvrocks"), None)
+    check("隐藏项带原因说明",
+          kv is not None and bool(kv.get("helperReason")), kv)
+    check("隐藏原因提到被谁依赖",
+          kv is not None and "依赖" in (kv.get("helperReason") or ""),
+          kv.get("helperReason") if kv else None)
+
+    # ★ 陷阱用例：openlist2 的 5245/tcp 是 null，但同容器有真映射 5246
+    #   ⇒ 它是**真实应用**，绝不能因为「存在 null 端口」被误伤
+    check("陷阱：含 null 端口但有真映射的容器仍可见（openlist2）",
+          "openlist2" in vis_names, vis_names)
+    ol2 = next((i for i in items if i["name"] == "openlist2"), None)
+    check("openlist2 端口仍取到真映射 5246",
+          ol2 is not None and dd.pick_port(ol2) == 5246,
+          ol2.get("ports") if ol2 else None)
+
+    # ★ host 网络模式的容器天然可见（端口天然可达）
+    check("host 模式容器 trackferry 仍可见",
+          "trackferry" in vis_names, vis_names)
+    # ★ 被别人依赖但自己也有真映射 ⇒ 仍是真实应用
+    check("依赖方 moontv-core（自身有真映射）仍可见",
+          "moontv-core" in vis_names, vis_names)
+    mc = next((i for i in items if i["name"] == "moontv-core"), None)
+    check("moontv-core 端口 = 3000",
+          mc is not None and dd.pick_port(mc) == 3000,
+          mc.get("ports") if mc else None)
+
+    check("可见项都带 isHelper 标记（默认 false）",
+          all(i.get("isHelper") is False for i in items),
+          [(i["name"], i.get("isHelper")) for i in items])
+    check("隐藏项 isHelper 为 True",
+          all(h.get("isHelper") is True for h in (hidden or [])), hidden)
+
+    # -----------------------------------------------------------------------
+    print("\n[E2] _detect_helper_container() 的边界判定")
+    # 无端口、无依赖、无声明 ⇒ 无任何证据 ⇒ 保留
+    ok_none, why_none = dd._detect_helper_container(
+        "plain", {"Config": {"Labels": {}}},
+        {"Ports": {}}, {"NetworkMode": "bridge", "PortBindings": {}},
+        False, {})
+    check("无端口无声明无依赖 ⇒ 不判为辅助组件",
+          ok_none is False, why_none)
+    # host 模式 ⇒ 保留
+    ok_host, why_host = dd._detect_helper_container(
+        "h", {"Config": {}}, {"Ports": {}},
+        {"NetworkMode": "host", "PortBindings": {}}, False, {})
+    check("host 网络模式 ⇒ 不判为辅助组件", ok_host is False, why_host)
+    # 有真映射 ⇒ 保留
+    ok_real, why_real = dd._detect_helper_container(
+        "r", {"Config": {}},
+        {"Ports": {"80/tcp": [{"HostPort": "8080"}]}},
+        {"NetworkMode": "bridge", "PortBindings": {}}, True, {})
+    check("有宿主可达端口 ⇒ 不判为辅助组件", ok_real is False, why_real)
+    # 声明了端口但一个都没映射 ⇒ 判为辅助组件
+    ok_unmapped, why_unmapped = dd._detect_helper_container(
+        "u", {"Config": {"ExposedPorts": {"6666/tcp": {}}}},
+        {"Ports": {"6666/tcp": None}},
+        {"NetworkMode": "bridge", "PortBindings": {}}, False, {})
+    check("声明端口但全未映射 ⇒ 判为辅助组件",
+          ok_unmapped is True, why_unmapped)
+    # 被依赖 ⇒ 判为辅助组件（即使端口声明为空也不误伤有真映射的）
+    ok_dep, why_dep = dd._detect_helper_container(
+        "d", {"Config": {"Labels": {"com.docker.compose.service": "d"}}},
+        {"Ports": {}}, {"NetworkMode": "bridge", "PortBindings": {}},
+        False, {"d": ["core"]})
+    check("被别的容器依赖 ⇒ 判为辅助组件", ok_dep is True, why_dep)
+    check("依赖原因里点名依赖方",
+          ok_dep and "core" in (why_dep or ""), why_dep)
+
+    # -----------------------------------------------------------------------
+    print("\n[E3] 依赖表构建：depends_on 是单向的")
+    deps = dd._build_dependents_map([
+        ("moontv-core", {"Config": {"Labels": {
+            "com.docker.compose.service": "moontv-core",
+            "com.docker.compose.depends_on": "moontv-kvrocks:service_started:false"}}}),
+        ("moontv-kvrocks", {"Config": {"Labels": {
+            "com.docker.compose.service": "moontv-kvrocks"}}}),
+    ])
+    check("依赖表把 kvrocks 登记为被依赖方",
+          "moontv-kvrocks" in deps, list(deps))
+    check("依赖方记录为 moontv-core",
+          "moontv-core" in (deps.get("moontv-kvrocks") or []),
+          deps.get("moontv-kvrocks"))
+    check("kvrocks 自己没有依赖 ⇒ 不在依赖表里",
+          "moontv-kvrocks" not in (deps.get("moontv-kvrocks") and [] or []),
+          deps)
+
+    # -----------------------------------------------------------------------
+    print("\n[E4] API 层：隐藏项以 hidden 字段返回（不静默消失）")
+    server_src = open(os.path.join(UI, "fnstyle_server.py"),
+                      encoding="utf-8").read()
+    s_code = _code_only(server_src)
+    check("API 返回 hiddenCount 字段", '"hiddenCount"' in s_code, "")
+    check("API 返回 hidden 明细", '"hidden": hidden_brief' in s_code, "")
+    check("API 兼容 list_containers 的三元返回",
+          "items, err, hidden = _dd.list_containers" in s_code, "")
+
+    # -----------------------------------------------------------------------
+    print("\n[E5] 前端：被隐藏项如实告知用户")
+    check("前端展示已隐藏数量",
+          "已隐藏 " in js and "hidden.length" in js, "")
+    check("前端渲染隐藏明细（可展开）",
+          "di-hidden-box" in js, "")
+    check("状态行带上隐藏数量说明",
+          "hiddenNote" in js, "")
+
+    css2 = open(os.path.join(UI, "static", "css", "app.css"),
+                encoding="utf-8").read()
+    check("CSS 有 .di-hidden-box 样式", ".di-hidden-box" in css2, "")
+    check("隐藏块用 CSS 变量而非写死颜色",
+          "var(--border-strong)" in css2 and "var(--text-muted)" in css2, "")
 
     # -----------------------------------------------------------------------
     print("\n" + "=" * 66)
