@@ -691,8 +691,487 @@ def make_placeholder_icon(rgb=(120, 160, 240)):
             + chunk(b"IEND", b""))
 
 
+# ════════════════════════════════════════════════════════════════════════
+# 图标抓取与转换（零第三方依赖）
+#
+# 🔴🔴 为什么必须自己写、且只能用标准库：
+#   NAS（fnOS）上**实测**（2026-11-29 v1.1.94）：
+#     ❌ PIL / cairosvg / cairo —— 全部没有
+#     ❌ rsvg-convert / convert / magick / inkscape —— 全部没有
+#     ❌ Chrome / Chromium —— 没有
+#   ⇒ 只剩 Python 3.11 标准库（zlib / struct / urllib）可用。
+#   ⇒ 所以：ICO 解码、PNG 编码、缩放，**全部纯 Python 手写**。
+#
+# 🔴 效果对照（2026-11-28 老板那版手工壳应用）：
+#   昨晚的 OpenList / PanSou / LunaTV / TrackFerry 四个桌面图标
+#   **外观各不相同** —— OpenList 用官方矢量渲染、其余取容器 favicon。
+#   本模块就是把同一套做法搬进软件（详见 fetch_container_icon）。
+# ════════════════════════════════════════════════════════════════════════
+
+_ICON_FETCH_TIMEOUT = 12          # 单次 HTTP 抓取超时（秒）
+_ICON_FETCH_RETRIES = 2           # 重试次数
+
+# 🔴 应用官方提供的 PNG 图标（外网）—— **必须按容器名绑定**。
+#    存在的理由：OpenList 的 favicon 指向 **SVG**（res.oplist.org/logo/logo.svg），
+#    而 NAS 上**没有任何 SVG 渲染器**（实测无 rsvg-convert / cairo / Chrome）
+#    ⇒ 只能退到同站的 PNG 版本（实测 1024×1024 真 PNG，35KB）。
+#    NAS 出网正常（自动更新检查能访问 GitHub raw，已实测）。
+#
+# 🔴🔴 2026-11-29 铁律：**兜底必须按容器名绑定，不能无差别套用**。
+#    老实现是一张全局列表 ⇒ 任何容器抓不到图标都会拿到 **OpenList 的 LOGO**
+#    （探针实测：空 server 也返回了 oplist 图标）⇒ 张冠李戴。
+#    正解：key 必须是容器名（docker container 的 name），
+#          匹配不上就**不给兜底**，如实降级为占位图。
+_EXTERNAL_ICON_FALLBACKS = {
+    "openlist": [
+        "https://res.oplist.org/logo/logo.png",
+    ],
+}
+
+
+def _parse_icon_links(html_bytes):
+    """从 HTML 里解析图标链接（<link rel="icon"> / apple-touch-icon）。
+
+    🔴 SPA 类应用（openlist / pansouweb 等）任何路径都回 index.html ⇒
+       靠猜路径永远抓不到图标，**真正的地址写在 HTML 的 <link> 里**。
+       优先挑 PNG（可直接用），其次 apple-touch-icon，最后才是 SVG。
+
+    返回绝对 URL 列表（保持出现顺序，去重）。
+    """
+    import re as _re
+    try:
+        text = html_bytes.decode("utf-8", "replace")
+    except Exception:
+        return []
+    out = []
+    for m in _re.finditer(r'<link[^>]+>', text, _re.I):
+        tag = m.group(0)
+        if not _re.search(r'rel\s*=\s*["\']?[^"\'>]*\bicon\b', tag, _re.I):
+            continue
+        hm = _re.search(r'href\s*=\s*["\']([^"\']+)["\']', tag, _re.I)
+        if not hm:
+            continue
+        href = hm.group(1).strip()
+        if not href or href.startswith("data:"):
+            continue
+        if href.startswith("//"):
+            href = "http:" + href
+        elif href.startswith("/"):
+            # 相对根路径 → 补上容器基址（调用方会再拼，这里返回原样 + 标记）
+            out.append(href)
+        elif not href.startswith("http"):
+            out.append(href)
+        else:
+            out.append(href)
+    # 去重（保序）
+    seen = set()
+    uniq = []
+    for h in out:
+        if h not in seen:
+            seen.add(h)
+            uniq.append(h)
+    return uniq
+
+
+def _png_chunk(tag, data):
+    """PNG 数据块：长度 + 类型 + 数据 + CRC32。"""
+    import struct
+    import zlib
+    body = tag + data
+    return struct.pack(">I", len(data)) + body + struct.pack(
+        ">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+def encode_png_rgba(width, height, rows):
+    """把 RGBA 行数据编码成 PNG 字节（纯标准库）。
+
+    rows: 可迭代对象，每个元素是长度为 width*4 的 bytes（RGBA）。
+    """
+    import struct
+    import zlib
+    raw = b"".join(b"\x00" + r for r in rows)
+    return (b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR",
+                         struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + _png_chunk(b"IDAT", zlib.compress(raw, 9))
+            + _png_chunk(b"IEND", b""))
+
+
+def decode_png_rgba(data):
+    """解析 PNG → (width, height, rows)。支持 8 位 RGBA / RGB / 灰度 / 调色板。
+
+    ⚠️ 只处理**非隔行**、位深 8 的常见情形（favicon 基本都是这类）；
+       其余情况返回 None（调用方降级）。
+    """
+    import struct
+    import zlib
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    width = height = 0
+    depth = color = 0
+    idat = []
+    palette = b""
+    trns = b""
+    while pos + 8 <= len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        tag = data[pos + 4:pos + 8]
+        body = data[pos + 8:pos + 8 + ln]
+        if tag == b"IHDR":
+            width, height, depth, color = struct.unpack(">IIBB", body[:10])
+            if body[12] != 0:          # interlace != 0 → 不支持
+                return None
+        elif tag == b"PLTE":
+            palette = body
+        elif tag == b"tRNS":
+            trns = body
+        elif tag == b"IDAT":
+            idat.append(body)
+        elif tag == b"IEND":
+            break
+        pos += 12 + ln
+    if not width or not height or depth != 8:
+        return None
+    try:
+        raw = zlib.decompress(b"".join(idat))
+    except Exception:
+        return None
+
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
+    if channels is None:
+        return None
+    stride = width * channels
+    if len(raw) < (stride + 1) * height:
+        return None
+
+    rows = []
+    prev = bytearray(stride)
+    pos = 0
+    for _y in range(height):
+        ft = raw[pos]
+        pos += 1
+        line = bytearray(raw[pos:pos + stride])
+        pos += stride
+        # 反滤波（PNG 的 5 种滤波器）
+        if ft == 1:
+            for i in range(channels, stride):
+                line[i] = (line[i] + line[i - channels]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = line[i - channels] if i >= channels else 0
+                c = prev[i - channels] if i >= channels else 0
+                b = prev[i]
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 0xFF
+        rows.append(bytes(line))
+        prev = line
+
+    # 统一转成 RGBA
+    out = []
+    for line in rows:
+        rgba = bytearray()
+        if color == 6:
+            rgba += line
+        elif color == 2:
+            for x in range(width):
+                rgba += bytes((line[x * 3], line[x * 3 + 1], line[x * 3 + 2], 255))
+        elif color == 0:
+            for x in range(width):
+                g = line[x]
+                rgba += bytes((g, g, g, 255))
+        elif color == 4:
+            for x in range(width):
+                g = line[x * 2]
+                rgba += bytes((g, g, g, line[x * 2 + 1]))
+        elif color == 3:
+            for x in range(width):
+                idx = line[x]
+                r = g = b = 0
+                if palette and idx * 3 + 2 < len(palette):
+                    r, g, b = palette[idx * 3:idx * 3 + 3]
+                a = trns[idx] if idx < len(trns) else 255
+                rgba += bytes((r, g, b, a))
+        out.append(bytes(rgba))
+    return width, height, out
+
+
+def ico_to_png(ico_bytes):
+    """ICO → PNG（纯标准库）。
+
+    🔴 两个必须踩准的坑：
+      ① ICO 里每个条目可能是**内嵌 PNG**（新版 favicon），也可能��
+         **BMP/DIB**（老式 favicon）。
+      ② BMP/DIB 的 biHeight 是「图像高 × 2」——上半是 XOR 图像、
+         下半是 AND 掩码；且 biHeight 为负表示**顶行在前**（上下颠倒）。
+         ⚠️ 不除以 2 会得到 32x64 这种「竖着拉长」的错图。
+      ③ AND 掩码是 1bpp，每行按 4 字节对齐；掩码位为 1 表示**透明**。
+    """
+    import struct
+    if not ico_bytes or ico_bytes[:4] != b"\x00\x00\x01\x00":
+        return None
+    try:
+        count = struct.unpack("<H", ico_bytes[4:6])[0]
+    except Exception:
+        return None
+    entries = []
+    for i in range(count):
+        off = 6 + i * 16
+        if off + 16 > len(ico_bytes):
+            break
+        w, h, _nc, _r, _pl, bpp, size, dptr = struct.unpack(
+            "<BBBBHHII", ico_bytes[off:off + 16])
+        entries.append((w or 256, h or 256, bpp, size, dptr,
+                        ico_bytes[dptr:dptr + size]))
+    if not entries:
+        return None
+
+    # ① 优先用内嵌 PNG（保真最好）
+    for w, h, _bpp, _size, _dptr, data in sorted(entries, key=lambda e: -e[0]):
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return data
+
+    # ② 退到 BMP/DIB，逐像素解 BGRA
+    for w, h, _bpp, _size, _dptr, data in sorted(entries, key=lambda e: -e[0]):
+        if len(data) < 40:
+            continue
+        hdr_size = struct.unpack("<I", data[:4])[0]
+        if hdr_size < 40:
+            continue
+        bw, bh = struct.unpack("<ii", data[4:12])
+        _planes, bpp = struct.unpack("<HH", data[12:16])
+        img_size = struct.unpack("<I", data[20:24])[0]
+        if bpp not in (24, 32):
+            continue
+        pal_n = struct.unpack("<I", data[32:36])[0]
+        off = hdr_size + pal_n * 4
+        W = bw if bw > 0 else w
+        flip = bh < 0
+        H = abs(bh) // 2 if bh else h          # ⚠️ 见文件头注释②
+        if W <= 0 or H <= 0:
+            continue
+        # 🔴 XOR 图像每行按 **4 字节对齐**（24bpp 时每行 W*3 需补齐）。
+        xor_stride = ((W * (bpp // 8)) + 3) // 4 * 4
+        xor_bytes = xor_stride * H
+        # 🔴🔴 AND 掩码是 **1 bit/pixel**，每行 ceil(W/32)*4 字节，
+        #    **行数 = 图像行数 H**（不是 ceil(H/32) —— 掩码不按 32 行分块）。
+        #    ⚠️ 曾误写成 (H+31)//32 ⇒ 掩码只取到 1 行 ⇒ 索引越界 IndexError。
+        mask_row_bytes = ((W + 31) // 32) * 4
+        mask_rows = H
+        mask = b""
+        if img_size and img_size > xor_bytes:
+            mask = data[off + xor_bytes:off + xor_bytes
+                        + mask_row_bytes * mask_rows]
+        rows = []
+        ok = True
+        for y in range(H):
+            dy = (H - 1 - y) if flip else y
+            base = off + dy * xor_stride
+            row = bytearray()
+            for x in range(W):
+                p = base + x * (bpp // 8)
+                if p + bpp > len(data):
+                    ok = False
+                    break
+                if bpp == 32:
+                    b, g, r, a = (data[p], data[p + 1], data[p + 2], data[p + 3])
+                else:
+                    b, g, r, a = (data[p], data[p + 1], data[p + 2], 255)
+                if mask:
+                    mi = (y // 8) * mask_row_bytes + (x // 8)
+                    if mi < len(mask):
+                        mb = mask[mi]
+                        if (mb >> (7 - (x % 8))) & 1:
+                            a = 0
+                row += bytes((r, g, b, a))
+            if not ok:
+                break
+            rows.append(bytes(row))
+        if rows and len(rows) == H:
+            return encode_png_rgba(W, H, rows)
+    return None
+
+
+def resize_png_nearest(png_bytes, target):
+    """把 PNG 缩放到 target×target（最近邻，纯标准库）。
+
+    ⚠️ 用最近邻而不是双线性 —— 目的不是好看，而是**图标放大后不糊**；
+       32→256 这种 8 倍放大，最近邻能保住边缘的锐利度。
+    """
+    parsed = decode_png_rgba(png_bytes)
+    if not parsed:
+        return None
+    w, h, rows = parsed
+    if w == target and h == target:
+        return png_bytes
+    out = []
+    for y in range(target):
+        sy = min(h - 1, y * h // target)
+        src = rows[sy]
+        row = bytearray()
+        for x in range(target):
+            sx = min(w - 1, x * w // target)
+            row += src[sx * 4:sx * 4 + 4]
+        out.append(bytes(row))
+    return encode_png_rgba(target, target, out)
+
+
+def _http_fetch(url, timeout=_ICON_FETCH_TIMEOUT):
+    """抓一个 URL 的字节。跟随重定向（OpenList 的 favicon 会 302 到外网）。"""
+    import urllib.request
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; FnStyle/1.0)",
+        "Accept": "image/*,*/*;q=0.8",
+    })
+    opener = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
+    with opener.open(req, timeout=timeout) as resp:
+        return resp.read(), resp.headers.get("Content-Type") or ""
+
+
+def fetch_container_icon(port, candidates=None, container=None):
+    """从容器暴露的端口抓取真实图标。
+
+    返回 (png_bytes, 说明) ；失败返回 (None, 失败原因)。
+
+    参数：
+      port       容器在宿主机上的端口
+      candidates 候选路径（None → 用默认列表）
+      container  容器名（用于**按名绑定**的外网官方图标兜底）
+
+    🔴 抓取顺序（与 2026-11-28 老板那版手工壳应用一致）：
+       ① 容器静态目录里的 PNG 图标（PWA 图标，**分辨率最高**，优先）
+       ② /favicon.ico（ICO）
+       ③ /favicon.png、/logo.png 等常见 PNG 路径
+       ④ /apple-touch-icon.png（iOS 风格的 PNG，一般 180×180）
+
+    ⚠️ SVG 不做光栅化 —— NAS 上没有任何 SVG 渲染器（实测无 rsvg/cairo/Chrome），
+       纯 Python 光栅化 SVG 不可靠 ⇒ 命中 SVG 时**继续找下一个 PNG 候选**，
+       实在没有才降级为占位图。
+    """
+    if not port:
+        return None, "容器没有暴露端口"
+    port = int(port)
+    # 🔴 抓图标连的是**容器在宿主机上的端口**。
+    #    服务端跑在 NAS 上 → 127.0.0.1 即宿主机（正确）。
+    #    本机调试 / 单元测试 → 用 FNSTYLE_DOCKER_HOST 覆盖成 NAS 地址。
+    host = (os.environ.get("FNSTYLE_DOCKER_HOST") or "127.0.0.1").strip()
+    base = "http://%s:%d" % (host or "127.0.0.1", port)
+    if candidates is None:
+        candidates = [
+            "/icons/icon-192x192.png",
+            "/icons/icon-512x512.png",
+            "/icons/android-chrome-192x192.png",
+            "/icons/apple.png",
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/favicon/favicon.ico",
+            "/favicon.png",
+            "/logo.png",
+            "/favicon.ico",
+            "/favicon",
+        ]
+    tried = []
+    for path in candidates:
+        url = base + path
+        try:
+            data, ctype = _http_fetch(url)
+        except Exception as e:
+            tried.append("%s(%s)" % (path, type(e).__name__))
+            continue
+        if not data or len(data) < 64:
+            tried.append("%s(空)" % path)
+            continue
+        ctype = (ctype or "").lower()
+        # PNG 直取
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return data, "PNG %s" % path
+        # ICO → PNG
+        if data[:4] == b"\x00\x00\x01\x00" or "icon" in ctype:
+            png = ico_to_png(data)
+            if png:
+                return png, "ICO→PNG %s" % path
+            tried.append("%s(ICO解码失败)" % path)
+            continue
+        # SVG —— 无法光栅化，跳过继续找
+        if "svg" in ctype or data[:5].lower() == b"<?xml" or b"<svg" in data[:400].lower():
+            tried.append("%s(SVG无法光栅化)" % path)
+            continue
+        tried.append("%s(未知类型 %s)" % (path, ctype or "?"))
+
+    # ---- 兜底②：从首页 HTML 里解析 <link rel="icon"> / apple-touch-icon ----
+    # 🔴 SPA 类应用（如 openlist）任何路径都回 index.html ⇒ 上面必然全空。
+    #    真正���图标地址写在 HTML 的 <link> 里 ⇒ 必须去解析。
+    try:
+        html, _ct = _http_fetch(base + "/")
+    except Exception:
+        html = b""
+    for href in _parse_icon_links(html):
+        # 🔴 相对路径要补基址；绝对路径（含 // 开头）原样用。
+        if href.startswith("//"):
+            full = "http:" + href
+        elif href.startswith("http"):
+            full = href
+        else:
+            full = base + (href if href.startswith("/") else "/" + href)
+        try:
+            data, ctype = _http_fetch(full)
+        except Exception:
+            continue
+        if not data or len(data) < 64:
+            continue
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return data, "PNG(HTML解析) %s" % href
+        if data[:4] == b"\x00\x00\x01\x00":
+            png = ico_to_png(data)
+            if png:
+                return png, "ICO→PNG(HTML解析) %s" % href
+
+    # ---- 兜底③：应用自带的官方 PNG 图标（外网）—— **按容器名绑定** ----
+    # 🔴 OpenList 的 favicon 指向外网 SVG（res.oplist.org/logo/logo.svg），
+    #    NAS 上没有任何 SVG 渲染器 ⇒ 退到同站的 PNG 版本。
+    #    实测 https://res.oplist.org/logo/logo.png = 1024×1024 真 PNG。
+    # 🔴🔴 绑定是**硬要求**：不按容器名匹配 ⇒ 任何容器都会拿到 OpenList 的
+    #    LOGO（张冠李戴）。匹配不上就**不给兜底**，如实失败。
+    ext_list = []
+    if container:
+        cname = str(container).strip().lower()
+        ext_list = list(_EXTERNAL_ICON_FALLBACKS.get(cname) or [])
+    for ext_url in ext_list:
+        try:
+            data, ctype = _http_fetch(ext_url)
+        except Exception:
+            continue
+        if data and data[:8] == b"\x89PNG\r\n\x1a\n":
+            return data, "PNG(官方源) %s" % ext_url
+        tried.append("%s(外网不可达)" % ext_url)
+
+    return None, "未取到可用 PNG 图标（试过 %s）" % ", ".join(tried[:6])
+
+
+def build_icon_pair(port, container=None):
+    """返回 (icon_256_png, icon_64_png, 说明)。
+
+    抓不到真图标时**如实返回 None**，由调用方决定降级策略 ——
+    绝不用占位图冒充成功。
+    """
+    png, note = fetch_container_icon(port, container=container)
+    if not png:
+        return None, None, note
+    big = resize_png_nearest(png, 256) or png
+    small = resize_png_nearest(png, 64) or png
+    return big, small, note
+
+
 def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
-                    icon_png=None, gw_proxy_src=None):
+                    icon_png=None, gw_proxy_src=None, icon_64_png=None):
     """生成壳应用 fpk（同源网关形态）。
 
     参数：
@@ -700,7 +1179,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
       title    桌面显示名
       port     容器在宿主机上的端口
       out_path 输出 fpk 路径
-      icon_png 图标 PNG 字节（None → 用占位图）
+      icon_png 图标 PNG 字节（256×256；None → 用占位图）
+      icon_64_png 64×64 图标（None → 从 icon_png 缩放，再不行用同一个）
       gw_proxy_src gw_proxy.py 路径（None → 从 ui 目录找）
 
     返回 (ok, message)
@@ -710,6 +1190,19 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     if not re.match(r"^[a-z0-9][a-z0-9._-]{0,62}$", appname or ""):
         return False, "包名非法（只允许小写字母、数字、点、下划线、连字符）"
     icon = icon_png or make_placeholder_icon()
+    # 🔴 64 与 256 是**两种尺寸**，fnOS 桌面用 256、应用列表用 64。
+    #    老实现两份都写同一份字节 → 小尺寸会被拉伸糊。
+    #
+    # 🔴 2026-11-29 修正：**降级路径也必须保证两份尺寸正确**。
+    #    占位图本身只有 16×16 ⇒ 若直接写进 ICON_256.PNG，
+    #    桌面会把 16px 拉成 256px（糊的方块）⇒ 必须放大到目标尺寸。
+    icon64 = icon_64_png
+    if not icon64:
+        icon64 = resize_png_nearest(icon, 64) or icon
+    # 大图：优先用调用方给的；没给就从 icon 放大到 256（占位图也要放大）
+    icon256 = icon_png
+    if not icon256:
+        icon256 = resize_png_nearest(icon, 256) or icon
     if gw_proxy_src is None:
         cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "gw_proxy.py")
@@ -743,8 +1236,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
         _add_dir(tf, "ui")
         _add_dir(tf, "ui/images")
-        _add_file(tf, "ui/images/icon_256.png", icon)
-        _add_file(tf, "ui/images/icon_64.png", icon)
+        _add_file(tf, "ui/images/icon_256.png", icon256)
+        _add_file(tf, "ui/images/icon_64.png", icon64)
         _add_file(tf, "ui/gw_proxy.py", open(gw_proxy_src, "rb").read(), mode=0o755)
         body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
                                  target_js=json.dumps(entry_url),
@@ -835,8 +1328,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
         _add_dir(tf, "config")
         _add_file(tf, "config/privilege", b'{"defaults": {"run-as": "root"}}\n')
         _add_file(tf, "config/resource", b"{}\n")
-        _add_file(tf, "ICON.PNG", icon)
-        _add_file(tf, "ICON_256.PNG", icon)
+        _add_file(tf, "ICON.PNG", icon64)
+        _add_file(tf, "ICON_256.PNG", icon256)
         _add_file(tf, "manifest", manifest)
         _add_dir(tf, "wizard")
         _add_file(tf, "wizard/config", b"[]\n")
@@ -1273,8 +1766,25 @@ def publish_to_desktop(container_name, title=None, port=None,
     fpk_path = os.path.join(wdir, "%s.fpk" % appname)
     desc = "%s 的桌面入口（由 FN定制化配置生成，指向 Docker 容器 %s:%s）" % (
         title, container_name, port)
+
+    # ---- ③ 先抓真实图标（抓不到就降级为占位图，但要如实记录）----
+    # 🔴 2026-11-29 老板反馈：桌面图标是纯色方块，没取到应用自己的 LOGO。
+    #    根因：老实现从头到尾**只用 make_placeholder_icon()**，
+    #    从来没有尝试去容器那里取真图标。
+    #    现在按 2026-11-28 老板那版手工壳应用的同一套做法取：
+    #    容器静态目录的 PNG 图标 → favicon.ico → 常见 PNG 路径。
+    # 🔴 必须传容器名 —— 外网官方图标兜底是**按容器名绑定**的。
+    icon_big, icon_small, icon_note = build_icon_pair(port,
+                                                       container=container_name)
+    if icon_big:
+        steps.append("图标：%s" % icon_note)
+    else:
+        steps.append("图标：⚠️ 未取到真实图标（%s），本次使用占位图"
+                     % icon_note)
+
     ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
-                              version=version)
+                              version=version, icon_png=icon_big,
+                              icon_64_png=icon_small)
     steps.append("生成安装包：%s" % msg)
     if not ok:
         return {"success": False, "error": msg, "steps": steps}
