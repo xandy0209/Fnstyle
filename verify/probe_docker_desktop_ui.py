@@ -150,9 +150,26 @@ def main():
               by.get("pansouweb", {}).get("port") == "8888", by.get("pansouweb"))
         check("pansouweb 按钮可用",
               by.get("pansouweb", {}).get("disabled") is False, by.get("pansouweb"))
-        check("无端口容器按钮禁用",
-              by.get("moontv-kvrocks", {}).get("disabled") is True,
+        check("无端口容器：端口输入框仍存在（可手填）",
+              by.get("moontv-kvrocks", {}).get("port") is not None
+              and by.get("moontv-kvrocks", {}).get("port") == "",
               by.get("moontv-kvrocks"))
+        # 🔴 v1.1.96 语义变更：host 网络模式的容器 Docker 不做端口映射
+        #    （trackferry 就是这种）⇒ 老实现把「发布到桌面」按钮永久 disabled，
+        #    用户连手填端口的机会都没有。
+        #    现在：按钮**不再被永久禁用**，改为「必须自己填端口才让发布」。
+        check("无端口容器：发布按钮不再被永久禁用",
+              by.get("moontv-kvrocks", {}).get("disabled") is False,
+              by.get("moontv-kvrocks"))
+        check("无端口容器：端口输入框有「必填」占位提示",
+              page.eval_on_selector_all(
+                  ".docker-item",
+                  """els => els.some(e => {
+                       const nm = e.querySelector('.di-name').textContent;
+                       if (nm !== 'moontv-kvrocks') return false;
+                       const inp = e.querySelector('.di-port');
+                       return inp && inp.getAttribute('placeholder') === '必填';
+                     })"""), "")
         check("「端口」标签单行显示", page.evaluate("""() => {
               const l = document.querySelector('.di-port-label');
               if (!l) return false;
@@ -160,6 +177,25 @@ def main():
               const lh = parseFloat(getComputedStyle(l).lineHeight) || 16;
               return r.height <= lh * 1.6;
             }"""))
+
+        print("\n[F5b] 端口为空时点发布 → 前端拦截（不发请求）")
+        # 🔴 v1.1.96：host 模式容器没有自动探测到的端口时，
+        #    前端必须拦住用户，而不是发一个 port=undefined 的请求。
+        page.click('.docker-item:has(.di-name:text-is("moontv-kvrocks")) [data-publish]')
+        page.wait_for_timeout(700)
+        intercept = page.evaluate("""() => {
+              const line = document.querySelector('#dockerStatusLine');
+              return line ? line.textContent : '';
+            }""")
+        check("端口为空时状态行提示先填端口",
+              ("端口" in (intercept or "")) and ("填写" in (intercept or "")
+                                              or "请先" in (intercept or "")),
+              intercept)
+        kv_btn = page.eval_on_selector_all(
+            ".docker-item [data-publish]",
+            "els => els.map(e => e.textContent)")
+        check("端口为空时按钮未被改成「发布中…」（说明没发请求）",
+              not any("发布中" in t for t in kv_btn), kv_btn)
 
         print("\n[F6] 点击发布（openlist）")
         page.click('.docker-item .di-name:text-is("openlist") ~ * button, '
