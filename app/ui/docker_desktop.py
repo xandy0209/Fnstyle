@@ -122,18 +122,19 @@ def list_containers(include_stopped=True):
     🔴 运行中 + 已停止**都列出**（老板明确要求）→ 用 `docker ps -a`。
     ⚠️ `docker ps` 默认只返回运行中 → 漏掉已停止的容器。
 
-    返回结构：
+    返回三元组：(可见容器列表, 错误信息, 被隐藏的辅助组件容器列表)
+      可见项结构：
       [{"id","name","image","state","status","ports":[{public,private,type}],
         "networks","project","icon","created"}]
     """
     cli = _docker_cli()
     if not cli:
-        return [], "找不到 docker 命令（Docker 服务可能未安装或未运行）"
+        return [], "找不到 docker 命令（Docker 服务可能未安装或未运行）", []
 
     args = [cli, "ps", "-a", "--format", "{{json .}}"]
     rc, out, err = _run(args, timeout=25)
     if rc != 0:
-        return [], "docker ps 失败：%s" % (err.strip() or out.strip() or "未知错误")
+        return [], "docker ps 失败：%s" % (err.strip() or out.strip() or "未知错误"), []
 
     items = []
     for line in out.split("\n"):
@@ -149,7 +150,21 @@ def list_containers(include_stopped=True):
     # 端口映射走 `docker inspect`（ps 的 PORTS 列是文本，不可靠）
     if items:
         _fill_ports(cli, items)
-    return items, ""
+
+    # 🔴🔴 2026-11-29 老板反馈（截图）：
+    #    「像这种容器其实不是一个真实的应用，类似这种不是真实应用的容器
+    #      （可能是辅助真实应用的其他的容器）就不要呈现了」
+    #    ⇒ 过滤掉被判定为**辅助组件**的容器（判据见 `_detect_helper_container`）。
+    #
+    #    实机样本：moontv-kvrocks（apache/kvrocks）—— 只声明 6666/tcp 但
+    #    **一个都没映射**（宿主 127.0.0.1:6666 连接被拒），且被 moontv-core
+    #    通过 compose `depends_on` 依赖 ⇒ 是 core 的组件，不是能独立打开的应用。
+    #
+    #    ★ 被过滤的项**不丢弃**，放进 `hidden` 一并返回 ⇒ 前端可提示
+    #      「已隐藏 N 个辅助组件容器」，用户不会以为容器凭空消失了。
+    hidden = [it for it in items if it.get("isHelper")]
+    visible = [it for it in items if not it.get("isHelper")]
+    return visible, "", hidden
 
 
 def _normalize_container(obj):
@@ -247,6 +262,161 @@ def _proc_listen_ports(pid):
     return sorted(ports)
 
 
+def _detect_helper_container(name, data, net_cfg, host_cfg, has_real_port,
+                             dependents):
+    """判断一个容器是否只是**辅助组件**（不是能独立打开的真实应用）。
+
+    🔴🔴 2026-11-29 老板反馈（截图）：卡片里出现了 `moontv-kvrocks`
+       （apache/kvrocks，KV 数据库），老板原话——
+       「像这种容器其实不是一个真实的应用，类似这种不是真实应用的容器
+         （可能是辅助真实应用的其他的容器）就不要呈现了」。
+
+    【判据（客观可验证，不靠猜名字）】—— 实机取证（NAS root 通道）：
+
+    | 容器 | NetworkSettings.Ports | 宿主可直连? | 结论 |
+    |---|---|---|---|
+    | trackferry (host) | `{}` | YES (18561→200) | 真实应用 |
+    | openlist | 5244 有映射 / 5245 为 `null` | YES (5244→200) | 真实应用 |
+    | pansouweb | 80→8888 有映射 / 443 为 `null` | YES (8888→200) | 真实应用 |
+    | moontv-core | 3000 有映射 | YES (3000→307) | 真实应用 |
+    | **moontv-kvrocks** | **只有 `6666/tcp: null`** | **NO (拒绝连接)** | **辅助组件** |
+
+    ★ 关键陷阱：**不能简单按「有 null 就过滤」** ——
+      openlist 的 5245、pansouweb 的 443 也是 `null`，但它们是**真实应用**
+      （同一个容器里另有一个真实映射端口）。
+      ⇒ 正确判据是「**所有**端口都没有真实映射」。
+
+    【两条证据，缺一不可】
+      ① **没有任何宿主可达端口**：
+         `NetworkSettings.Ports` 里每一项的值都是 `null`（Docker 声明了
+         端口但**没做映射**），且 `HostConfig.PortBindings` 也为空
+         ⇒ 该端口在**宿主上根本连不上**（实测 127.0.0.1:6666 → Connection refused）
+         ⇒ 发布成桌面图标，点了必然打不开。
+         （host 网络模式的容器不适用：它本来就直接共享宿主网络栈。）
+
+      ② **被别的容器依赖**（compose 标签）：
+         `com.docker.compose.depends_on` 出现在**别人**的标签里，
+         说明它是某个真实应用的组件。
+         实测 `moontv-core` 的
+         `depends_on=moontv-kvrocks:service_started:false` ⇒ kvrocks 是 core 的组件。
+
+    ★ 为什么两条要配合：只靠 ① 会误伤「没做端口映射但用户想手动填端口」的容器；
+      只靠 ② 会漏掉「用 docker run 起的、没有 compose 标签」的辅助容器。
+      两条同时成立 ⇒ 一定是「只服务于别人」的组件 ⇒ 隐藏。
+
+    【最终判定规则】
+      · 有宿主可达端口（Docker 真映射）⇒ **一定保留**（哪怕它被别人依赖，
+        那种情况说明两个容器对外都提供独立服务）。
+      · host 网络模式 ⇒ **一定保留**（它天然共享宿主网络栈，端口可达）。
+      · 无宿主可达端口 **且** 被别的容器依赖 ⇒ 隐藏（组件铁证）。
+      · 无宿主可达端口 **且** 声明了端口但一个都没映射 ⇒ 隐藏
+        （发布出去点了必然打不开 —— 实测 127.0.0.1:6666 → Connection refused）。
+      · 无宿主可达端口 **且** 连端口都没声明 **且** 没人依赖它 ⇒ 保留
+        （无任何证据表明它是组件，不武断过滤）。
+
+    参数 dependents：{服务名/容器名: [依赖它的服务名...]}（由调用方一次扫描得出）
+    返回 (是否辅助组件, 说明文字)。
+    """
+    if has_real_port:
+        # ① 有宿主可达端口 ⇒ 一定不是纯辅助组件
+        return False, ""
+
+    net_mode = host_cfg.get("NetworkMode") or ""
+    if net_mode == "host":
+        # host 模式共享宿主网络栈 ⇒ 端口天然可达，不算辅助组件
+        return False, ""
+
+    # ---- 声明了哪些端口？（三处取并集）----
+    ports_raw = net_cfg.get("Ports") or {}
+    bindings = host_cfg.get("PortBindings") or {}
+    exposed = (data.get("Config") or {}).get("ExposedPorts") or {}
+    declared = set()
+    for pkey in (ports_raw or {}):
+        declared.add(str(pkey))
+    for pkey in (bindings or {}):
+        declared.add(str(pkey))
+    for pkey in (exposed or {}):
+        declared.add(str(pkey))
+
+    # ---- 复查：确认确实一个宿主可达端口都没有 ----
+    # （has_real_port 已经从 net/bindings 两侧收过真映射，这里再兜一次，
+    #   防止调用方传入的 has_real_port 不完整）
+    for binds in (ports_raw or {}).values():
+        if binds:
+            return False, ""
+    for binds in (bindings or {}).values():
+        for b in (binds or []):
+            try:
+                if int(b.get("HostPort") or 0) > 0:
+                    return False, ""
+            except Exception:
+                continue
+
+    # ---- ② 被别的容器依赖？----
+    labels = (data.get("Config") or {}).get("Labels") or {}
+    svc = (labels.get("com.docker.compose.service") or "").strip()
+    who = []
+    for key in (svc, name):
+        if key and key in (dependents or {}):
+            for w in dependents[key]:
+                if w not in who:
+                    who.append(w)
+    if who:
+        return True, "辅助组件（被 %s 依赖）" % "、".join(who[:3])
+
+    # ---- ①成立（声明了端口但一个都没映射）+ ②不成立 ----
+    # ★ 老板的口径是「不是真实应用的容器就不要呈现」——
+    #   端口在宿主上完全连不通 ⇒ 发布了也点不开 ⇒ 隐藏。
+    if declared:
+        return True, "无宿主可达端口"
+
+    # 连端口都没声明，也看不出被谁依赖 ⇒ 无任何证据 ⇒ 保留，不武断过滤
+    return False, ""
+
+
+def _build_dependents_map(container_data):
+    """从已 inspect 的容器数据建立「谁被谁依赖」的映射。
+
+    🔴 2026-11-29：用于识别「辅助组件容器」。
+       compose 的 `depends_on` 是**单向**的：core 声明依赖 kvrocks，
+       但 kvrocks 自己没有 depends_on ⇒ 光看 kvrocks 自己的标签看不出来。
+       ⇒ 必须扫**所有**容器，收集别人标签里提到的服务名。
+
+    ⚠️ 参数是**已经 inspect 好的数据列表**（[(name, data), ...]），
+       不再自己调 docker —— 避免同一批容器被 inspect 两遍（N 次多余子进程调用）。
+
+    ★ 键的构造：`depends_on` 里写的可能是 **compose 服务名**（`kvrocks`），
+      也可能是**容器名**（`moontv-kvrocks`）—— 实机两种写法都见过。
+      ⇒ 同一个被依赖目标**同时**按这两种键登记，查询时两种都试。
+
+       返回 {被依赖名: [依赖它的服务名, ...]}
+    """
+    dependents = {}
+
+    def _reg(key, who):
+        if not key:
+            return
+        bucket = dependents.setdefault(key, [])
+        if who and who not in bucket:
+            bucket.append(who)
+
+    for name, data in container_data or []:
+        labels = (data.get("Config") or {}).get("Labels") or {}
+        svc = (labels.get("com.docker.compose.service") or "").strip()
+        dep = labels.get("com.docker.compose.depends_on") or ""
+        who = svc or name
+        for part in dep.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            # "moontv-kvrocks:service_started:false" → "moontv-kvrocks"
+            target = part.split(":")[0].strip()
+            if not target:
+                continue
+            _reg(target, who)
+    return dependents
+
+
 def _fill_ports(cli, items):
     """用 docker inspect 补齐端口映射与网络模式。
 
@@ -258,7 +428,12 @@ def _fill_ports(cli, items):
     ⚠️ 逐个按**容器名** inspect（不用 ID 批量）：
        批量 inspect 一次失败就全盘皆输，且部分 Docker 版本对
        已停止容器的短 ID 支持不一致 → 按名字最稳。
+
+    🔴 2026-11-29：额外做**辅助组件容器识别**（老板反馈 moontv-kvrocks
+       这类「只服务于别人的容器」不该呈现）⇒ 见 `_detect_helper_container`。
     """
+    # ---- 阶段一：逐个 inspect，缓存原始数据 + 建立依赖表 ----
+    cache = []
     for it in items:
         name = it.get("name")
         if not name:
@@ -278,7 +453,14 @@ def _fill_ports(cli, items):
         real_name = str(data.get("Name") or "").lstrip("/")
         if real_name and real_name != name.lstrip("/"):
             continue
+        cache.append((it, data))
 
+    # 依赖表（谁被谁依赖）—— 复用阶段一已 inspect 的数据，零额外子进程调用
+    dependents = _build_dependents_map(
+        [(it.get("name") or "", data) for it, data in cache])
+
+    # ---- 阶段二：逐个算端口 + 判辅助组件 ----
+    for it, data in cache:
         host_cfg = data.get("HostConfig") or {}
         net_cfg = data.get("NetworkSettings") or {}
         ports = []
@@ -307,6 +489,12 @@ def _fill_ports(cli, items):
         _collect(net_cfg.get("Ports"))
         # ② 已停止容器的配置映射（PortBindings）
         _collect(host_cfg.get("PortBindings"))
+
+        # ★ 是否有**宿主真正可达**的端口（Docker 真的做了映射）。
+        #   上面两项收集到的都是「无 source 字段」= 真映射。
+        #   下面的 listen / exposed 兜底**不算**真映射 ——
+        #   它们对 bridge 模式容器不代表宿主可达（只有 host 模式才天然可达）。
+        has_real_port = bool(ports)
 
         net_mode = host_cfg.get("NetworkMode") or ""
 
@@ -366,6 +554,15 @@ def _fill_ports(cli, items):
         it["ports"] = ports
         it["networks"] = net_mode or it.get("networks", "")
         it["icon"] = ""
+
+        # ---- 🔴 辅助组件容器识别（老板反馈 moontv-kvrocks 不该呈现）----
+        # 判定完成后打标记，**由调用方决定是否过滤**（列表层过滤，
+        # 发布层拒绝）⇒ 判定与呈现分离，便于排查。
+        is_helper, helper_reason = _detect_helper_container(
+            it.get("name") or "", data, net_cfg, host_cfg,
+            has_real_port, dependents)
+        it["isHelper"] = bool(is_helper)
+        it["helperReason"] = helper_reason
 
 
 # ---------------------------------------------------------------------------
@@ -1928,6 +2125,24 @@ def publish_to_desktop(container_name, title=None, port=None,
     if port <= 0:
         return {"success": False,
                 "error": "容器 %s 没有暴露端口，无法生成桌面入口" % container_name}
+
+    # 🔴🔴 2026-11-29 老板反馈（截图）：
+    #    「像这种容器其实不是一个真实的应用……就不要呈现了」
+    #    ⇒ 发布路径**也**要拦一道，不能只靠前端列表过滤
+    #      （否则直接 POST api/docker/publish 仍能发布辅助组件）。
+    #
+    #    ★ 复用 `list_containers()` 的判定结果 ⇒ 列表与发布**同一口径**
+    #      （铁律：两处路径的判断必须一致，不能各判各的）。
+    try:
+        _vis, _err, _hidden = list_containers(include_stopped=True)
+    except Exception:
+        _hidden = []
+    for h in (_hidden or []):
+        if (h.get("name") or "") == str(container_name).lstrip("/"):
+            return {"success": False,
+                    "error": "容器 %s 是辅助组件（%s），不是可独立打开的应用，"
+                              "已跳过发布" % (container_name,
+                                          h.get("helperReason") or "无宿主可达端口")}
 
     # ---- ② 定包名与标题 ----
     base = safe_appname(container_name)
