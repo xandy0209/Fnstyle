@@ -208,6 +208,106 @@ def main():
         real = [e for e in errors if "favicon" not in e.lower()]
         check("无 JS 报错", not real, real[:5])
 
+        # ------------------------------------------------------------------
+        # [H] v1.1.99：系统监控页四张卡片「默认收缩」
+        #   老板原话：「对系统监控页面下的存储、处理器 / 内存 / 显卡、
+        #             温度和散热、能耗卡片增加收缩展开的能力，默认为收缩显示。」
+        # ------------------------------------------------------------------
+        print("\n[H] 监控页四张卡片默认收缩（v1.1.99）")
+        MON_CARDS = [
+            ("mon-store", "#monStoreCard", "存储"),
+            ("mon-core", "#monCoreCard", "处理器 / 内存 / 显卡"),
+            ("mon-thermal", "#monThermalCard", "温度和散热"),
+            ("mon-energy", "#monEnergyCard", "能耗"),
+        ]
+        # 清掉这四张卡片的 localStorage 状态 ⇒ 模拟「首次进入」
+        page.evaluate("""() => {
+            try {
+              ['mon-store','mon-core','mon-thermal','mon-energy']
+                .forEach(id => localStorage.removeItem('fnstyle.cardfold.' + id));
+            } catch (e) {}
+        }""")
+        page.reload(wait_until="networkidle")
+        page.wait_for_timeout(900)
+        page.click('.tab[data-tab="monitor"]')
+        page.wait_for_timeout(900)
+
+        for cid, sel, label in MON_CARDS:
+            st = page.evaluate("""(sel) => {
+              const c = document.querySelector(sel);
+              if (!c) return {err: 'NO_CARD'};
+              const body = c.querySelector(':scope > .body');
+              const btn = c.querySelector('[data-card-fold]');
+              const cr = c.getBoundingClientRect();
+              const hr = c.querySelector(':scope > header');
+              return {
+                id: c.getAttribute('data-card-id'),
+                defaultFoldedAttr: c.getAttribute('data-card-default-folded'),
+                folded: c.classList.contains('folded'),
+                bodyDisplay: body ? getComputedStyle(body).display : null,
+                cardH: +cr.height.toFixed(2),
+                headerH: hr ? +hr.getBoundingClientRect().height.toFixed(2) : null,
+                hasBtn: !!btn,
+                ariaExpanded: btn ? btn.getAttribute('aria-expanded') : null,
+                ariaLabel: btn ? btn.getAttribute('aria-label') : null,
+                stored: (() => { try {
+                  return localStorage.getItem('fnstyle.cardfold.' + sel.replace('#',''));
+                } catch (e) { return null; } })(),
+              };
+            }""", sel)
+            check("「%s」卡片存在且带 data-card-id=%s" % (label, cid),
+                  st.get("id") == cid, st)
+            check("「%s」卡片声明了默认收缩" % label,
+                  st.get("defaultFoldedAttr") == "1", st)
+            check("「%s」卡片有折叠按钮" % label, st.get("hasBtn") is True, st)
+            check("「%s」默认即为折叠态" % label, st.get("folded") is True, st)
+            check("「%s」折叠后 body display=none" % label,
+                  st.get("bodyDisplay") == "none", st)
+            check("「%s」折叠后卡片高度只剩 header" % label,
+                  st.get("headerH") is not None
+                  and abs(st.get("cardH", 0) - st.get("headerH", 0)) < 3, st)
+            check("「%s」折叠态 aria-expanded=false" % label,
+                  st.get("ariaExpanded") == "false", st)
+
+        # 展开一张卡片 ⇒ 应能展开，且状态被记住（不被默认值覆盖）
+        page.click('#monStoreCard [data-card-fold]')
+        page.wait_for_timeout(400)
+        st = page.evaluate("""() => {
+          const c = document.querySelector('#monStoreCard');
+          const body = c.querySelector(':scope > .body');
+          return {
+            folded: c.classList.contains('folded'),
+            bodyDisplay: body ? getComputedStyle(body).display : null,
+            bodyH: body ? +body.getBoundingClientRect().height.toFixed(2) : 0,
+          };
+        }""")
+        check("点击后「存储」卡片可展开", st.get("folded") is False, st)
+        check("展开后 body 有高度", (st.get("bodyH") or 0) > 20, st)
+
+        # 刷新 ⇒ 展开状态被记住（不被「默认收缩」覆盖）
+        page.reload(wait_until="networkidle")
+        page.wait_for_timeout(900)
+        page.click('.tab[data-tab="monitor"]')
+        page.wait_for_timeout(800)
+        st = page.evaluate("""() => {
+          const c = document.querySelector('#monStoreCard');
+          return {folded: c.classList.contains('folded')};
+        }""")
+        check("刷新后「存储」卡片仍是展开态（默认值不覆盖用户选择）",
+              st.get("folded") is False, st)
+
+        # 复原：把四张卡片的状态清掉，回到默认收缩
+        page.evaluate("""() => {
+            try {
+              ['mon-store','mon-core','mon-thermal','mon-energy']
+                .forEach(id => localStorage.removeItem('fnstyle.cardfold.' + id));
+            } catch (e) {}
+        }""")
+
+        print("\n[I] 无 JS 错误（监控页折叠交互后）")
+        real2 = [e for e in errors if "favicon" not in e.lower()]
+        check("监控页折叠交互后仍无 JS 报错", not real2, real2[:5])
+
         page.screenshot(path="/tmp/card_fold_collapsed.png", full_page=True)
         browser.close()
 

@@ -102,8 +102,29 @@ expect_fail "移出 .wrap" 3 "$OUT"
 
 echo ""
 echo "=============================================="
+echo "R4 撤掉「默认收缩」支持（v1.1.99）"
+echo "=============================================="
+cp "$BACKUP/index.html" "$HTML"
+python3 - "$JS" <<'PY'
+import sys, re
+p = sys.argv[1]
+s = open(p, encoding='utf-8').read()
+# 把「没有历史记录时用卡片声明的默认值」这条逻辑去掉
+# ⇒ readState 恒返回 false ⇒ 默认展开 ⇒ 「默认收缩」的断言必须红
+before = s
+s = s.replace("    if (!has) v = defaultFolded(card);", "    if (!has) v = false;")
+if s == before:
+    print("!! 没找到要撤掉的默认折叠逻辑")
+    sys.exit(2)
+open(p, 'w', encoding='utf-8').write(s)
+PY
+OUT=$(run_probe)
+expect_fail "撤掉默认收缩" 8 "$OUT"
+
+echo ""
+echo "=============================================="
 if [ "$FAILED" -eq 0 ]; then
-  echo "🎉 三重反向验证全部生效（探针不是假绿）"
+  echo "🎉 四重反向验证全部生效（探针不是假绿）"
 else
   echo "🚨 有反向验证未生效 —— 探针存在假绿"
 fi

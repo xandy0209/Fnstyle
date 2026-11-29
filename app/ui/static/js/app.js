@@ -338,9 +338,25 @@
           html += '<button class="btn sm" data-default="' + f.key + '" title="恢复默认值">默认</button>';
 
         } else if (f.type === 'media') {
+          /* ⚠️ v1.1.99（老板反馈「图片和壁纸中的各个图片默认路径为什么没有显示，
+             默认显示的为空」）：
+             媒体字段必须像 switch 那样用 DEFAULTS 兜底 ——
+             之前这里直接用 val（null/undefined 被归一成 ''），
+             于是配置里**缺这个 key** 时输入框就是空的，
+             用户看不到软件出厂自带的默认图片路径。
+
+             ★ 语义区分（不能一刀切）：
+               · raw === undefined（配置里压根没这个 key）⇒ 用 DEFAULTS 显示
+               · raw === null      （脏数据）              ⇒ 用 DEFAULTS 显示
+               · raw === ''        （用户主动清空）        ⇒ **保持为空**
+                 （用户明确不要这张图了，不能又给他塞回来）
+             */
+          var mediaVal = (raw === undefined || raw === null)
+              ? (DEFAULTS[f.key] === undefined ? '' : DEFAULTS[f.key])
+              : raw;
           html += '<div class="preview" id="p_' + f.key + '"></div>';
           html += '<input type="text" class="flexible" id="' + id + '" data-key="' + f.key +
-                  '" value="' + esc(val) + '" placeholder="图片 / 视频 URL，或直接上传">';
+                  '" value="' + esc(mediaVal) + '" placeholder="图片 / 视频 URL，或直接上传">';
           html += '<button class="btn sm" data-upload="' + f.key + '" data-accept="' +
                   esc(f.accept || 'image/*') + '">上传</button>';
           /* 媒体字段的「默认」= 恢复为软件出厂自带的 5 张图片（pic/ 素材） */
@@ -554,7 +570,14 @@
     FIELDS.filter(function (f) { return f.type === 'media'; }).forEach(function (f) {
       var box = $('#p_' + f.key);
       if (!box) return;
-      var url = state.config[f.key] || '';
+      /* ⚠️ v1.1.99：配置里缺 key 时用 DEFAULTS 兜底，
+         否则缩略图显示「无」，但软件其实有出厂默认图。
+         （与 renderPersonalize 的 mediaVal 判定保持一致：
+           undefined/null ⇒ 默认值；'' ⇒ 用户主动清空 ⇒ 保持空） */
+      var raw = state.config[f.key];
+      var url = (raw === undefined || raw === null)
+          ? (DEFAULTS[f.key] || '')
+          : (raw || '');
       if (!url) {
         box.innerHTML = '<span class="none">无</span>';
         return;
@@ -1440,7 +1463,13 @@
   function syncMediaFields() {
     FIELDS.filter(function (f) { return f.type === 'media'; }).forEach(function (f) {
       var input = $('#f_' + f.key);
-      if (input) input.value = state.config[f.key] || '';
+      if (!input) return;
+      /* ⚠️ v1.1.99：与 renderPersonalize 保持同一套默认值语义 ——
+         配置里缺 key ⇒ 显示出厂默认路径；用户主动清空（''）⇒ 保持空。 */
+      var raw = state.config[f.key];
+      input.value = (raw === undefined || raw === null)
+          ? (DEFAULTS[f.key] || '')
+          : (raw || '');
     });
     renderPreviews();
   }
@@ -1579,7 +1608,7 @@
   var AUTOINSTALL_KEY = 'fnstyle_autoinstall_update_v1';
   /* 当前版本号：与 manifest 的 version 保持一致，发版时同步修改。
      顶栏版本胶囊与「发现新版本」提示都基于它展示。 */
-  var APP_VERSION = '1.1.98';
+  var APP_VERSION = '1.1.99';
 
   /* 顶栏右侧更新控件：版本胶囊 + 检查/下载按钮 + 状态文字。
      reason：error 态下展示在状态文字与悬停提示里的诊断摘要（可省略）。
