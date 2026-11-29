@@ -125,7 +125,8 @@ def main():
         check("返回 success", r.get("success") is True, r)
         check("available=true", r.get("available") is True, r)
         items = r.get("items") or []
-        check("列出 3 个容器", len(items) == 3, len(items))
+        # 🔴 v1.1.97：mock 5 个容器，moontv-kvrocks 是辅助组件 ⇒ 可见 4 个
+        check("列出 4 个可见容器（辅助组件被过滤）", len(items) == 4, len(items))
         names = sorted(i["name"] for i in items)
         check("含已停止容器 pansouweb", "pansouweb" in names, names)
         check("含运行中容器 openlist", "openlist" in names, names)
@@ -137,8 +138,21 @@ def main():
         ps = [i for i in items if i["name"] == "pansouweb"][0]
         check("pansouweb 状态=exited", ps["state"] == "exited", ps)
         check("pansouweb 端口=8888", ps["suggestPort"] == 8888, ps)
-        kv = [i for i in items if i["name"] == "moontv-kvrocks"][0]
-        check("无端口容器 suggestPort=0", kv["suggestPort"] == 0, kv)
+        # ★ 老板要求：辅助组件容器不呈现
+        check("★ 辅助组件 moontv-kvrocks 不在 items 里",
+              "moontv-kvrocks" not in names, names)
+        # ★ 但要如实告知被隐藏了几个（不静默消失）
+        check("返回 hiddenCount=1", r.get("hiddenCount") == 1, r.get("hiddenCount"))
+        hidden = r.get("hidden") or []
+        check("hidden 明细含 kvrocks 名称",
+              any(h.get("name") == "moontv-kvrocks" for h in hidden), hidden)
+        check("hidden 明细带原因",
+              bool(hidden and hidden[0].get("reason")), hidden)
+        # ★ 无端口但无证据的容器仍保留
+        st = [i for i in items if i["name"] == "standalone"]
+        check("standalone（无端口无依赖）仍保留", len(st) == 1, names)
+        if st:
+            check("standalone suggestPort=0", st[0]["suggestPort"] == 0, st[0])
     except Exception as e:
         check("T1 容器列表", False, repr(e))
 
@@ -184,6 +198,18 @@ def main():
         check("不存在的容器被拒", r.get("success") is False, r)
     except Exception as e:
         check("T5 不存在容器", False, repr(e))
+
+    print("\n[T5b] POST /api/docker/publish（辅助组件容器 ⇒ 必须被拒）")
+    # 🔴 v1.1.97：老板要求「不是真实应用的容器就不要呈现了」。
+    #    光在列表里过滤不够 —— 直接 POST 也要拦一道，否则可绕过。
+    try:
+        r = post(base + "/api/docker/publish",
+                 {"container": "moontv-kvrocks", "port": 6666})
+        check("辅助组件容器被拒", r.get("success") is False, r)
+        check("拒绝原因提到辅助组件",
+              "辅助组件" in (r.get("error") or r.get("message") or ""), r)
+    except Exception as e:
+        check("T5b 辅助组件被拒", False, repr(e))
 
     print("\n[T6] POST /api/docker/publish（指定标题与端口）")
     try:

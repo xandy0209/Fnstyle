@@ -646,7 +646,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "items": []})
             return True
         try:
-            items, err = _dd.list_containers(include_stopped=True)
+            items, err, hidden = _dd.list_containers(include_stopped=True)
         except Exception as e:
             self._send_json(500, {"success": False, "error": str(e)})
             return True
@@ -661,8 +661,17 @@ class Handler(BaseHTTPRequestHandler):
             it["published"] = published.get(pkg, False)
             it["pkgName"] = pkg
             it["suggestPort"] = _dd.pick_port(it)
+        # 🔴 2026-11-29：被隐藏的辅助组件容器（老板要求「不是真实应用的容器
+        #    就不要呈现」）—— 只给名称与原因，不给端口等发布信息。
+        hidden_brief = [{
+            "name": h.get("name") or "",
+            "image": h.get("image") or "",
+            "reason": h.get("helperReason") or "",
+        } for h in (hidden or [])]
         self._send_json(200, {"success": True, "available": True,
-                              "count": len(items), "items": items})
+                              "count": len(items), "items": items,
+                              "hiddenCount": len(hidden_brief),
+                              "hidden": hidden_brief})
         return True
 
     def _handle_docker_publish(self):
@@ -701,7 +710,6 @@ class Handler(BaseHTTPRequestHandler):
         code = 200 if result.get("success") else 400
         self._send_json(code, result)
         return True
-
     def _handle_docker_desktop_list(self):
         """已发布的 Docker 桌面入口列表（供前端标注「已在桌面」）。"""
         items = _dd_list_published()

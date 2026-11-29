@@ -6060,6 +6060,68 @@ html.mon-scroll-lock body {
 .empty.err .ic { color: var(--danger); opacity: .75; }
 .empty .dim { color: var(--text-muted); font-size: .78rem; }
 
+/* 🔴 v1.1.97：被隐藏的辅助组件容器（不是可独立打开的真实应用）
+   —— 折叠成一行小字，可展开看是哪些、为什么隐藏。
+   设计原则：透明度优先 —— 隐藏了但要让用户知道「为什么少了一个」。 */
+.di-hidden-box {
+  margin: 0 0 .6rem;
+  padding: .45rem .6rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  font-size: .74rem;
+  color: var(--text-muted);
+}
+.di-hidden-box summary {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.di-hidden-box summary::-webkit-details-marker { display: none; }
+.di-hidden-box summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: .4em;
+  transition: transform .18s ease;
+}
+.di-hidden-box[open] summary::before { transform: rotate(90deg); }
+.di-hidden-box ul {
+  margin: .45rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.di-hidden-box li {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  padding: .18rem 0;
+  border-top: 1px solid var(--border);
+}
+.di-h-name {
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.di-h-img {
+  opacity: .7;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.di-h-reason {
+  flex: 0 0 auto;
+  opacity: .85;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .di-hidden-box summary::before { transition: none; }
+}
+
 /* 窄屏：卡片改为纵向堆叠 */
 @media (max-width: 680px) {
   .docker-item { flex-direction: column; align-items: stretch; gap: .55rem; }
