@@ -851,22 +851,55 @@ class AlertState(object):
           ② **等级升级**：上次是 warn、这次是 crit → 立即发（不受静默期限制）；
           ③ **同级别重复**：距上次推送不足 cooldown 秒 → 不发；
           ④ 其余情况 → 不发。
+
+        🔴🔴 2026-11-29 修正（老板反馈「静默期设了 86400 秒为什么还在推送」）：
+           老实现有个致命细节 —— `self._level[key] = level` 是**无条件覆盖**，
+           连**降级**也会写进去。于是：
+
+             15:30:41 严重 96.3%  → 推送，_level = crit
+             15:31:27 留意 91.9%  → 静默，但 ** _level 被改写成 warn **
+             15:32:27 严重 95.4%  → 命中规则②「warn → crit 升级」⇒ **立即推送**
+             15:34:13 留意 89.9%  → 又把 _level 改写成 warn
+             15:34:58 留意 86.8%  → …
+
+           ⇒ CPU 在阈值附近**抖动**时，每次「降级 → 升级」都被当成真正的等级升级，
+             86400 秒静默期被**完全绕开** ⇒ 反复刷屏。
+
+           ★ 修正（两处）：
+           ① `_level` 记录的是**本次告警周期内的最高级别**，
+              **降级不覆盖**（只升不降）⇒ 抖动序列 crit→warn→crit 不会触发②；
+              真正回到正常由 `update_normal()` 清空 ⇒ 下次超限仍会正常边沿触发。
+              ★ 这样「持续恶化（warn→crit）」依然会立即推送 —— 设计意图不变。
+           ② 静默期的「上次推送时间」必须取**该指标所有级别**里的最大值，
+              不能只看**当前级别**的 —— 否则「从 crit 降到 warn」时，
+              warn 级别从未推送过 ⇒ `last = 0` ⇒ `(now - 0) >= cooldown`
+              恒成立 ⇒ **降级的那一刻反而会推送一次**（老板截图里 15:31:27
+              那条「留意」就是这么来的）。
         """
         subkey = subkey or ""
         with self._lock:
-            prev = self._level.get((metric, subkey), "")
-            last = self._sent.get((metric, subkey, level), 0)
+            key = (metric, subkey)
+            prev = self._level.get(key, "")
+            # ★ 该指标（不分级别）最近一次推送的时间
+            last = 0
+            for (m, sk, _lv), ts in self._sent.items():
+                if m == metric and sk == subkey and ts > last:
+                    last = ts
             if not prev:
+                # ① 边沿触发（本次告警周期的第一次）
                 send = True
             elif prev != level and level == "crit":
+                # ② 真正的等级升级（warn → crit）⇒ 立即发，不受静默期限制
                 send = True
-            elif level == "crit" and prev == "crit":
-                send = (now - last) >= cooldown
             else:
+                # ③④ 同级别 / 降级重复 ⇒ 看静默期
                 send = (now - last) >= cooldown
             if send:
                 self._sent[(metric, subkey, level)] = now
-            self._level[(metric, subkey)] = level
+            # ★ 只升不降：把「降级」记成「曾经到过的最高级别」
+            if not prev or (level == "crit" and prev != "crit"):
+                self._level[key] = level
+            # ⚠️ 降级时**不动** self._level ⇒ 下次再升回 crit 不算「升级」
             return send
 
     def update_normal(self, metric, subkey=""):
