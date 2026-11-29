@@ -24,7 +24,7 @@ set -uo pipefail
 # ------------------------- 版本与更新检查 -------------------------
 # ⚠️ 必须与 manifest 的 version 保持一致（自动更新靠它判断「是否比线上新」）。
 # GitHub 发布新版本时，两处都要改：manifest 的 version + 本常量。
-APP_VERSION="1.1.99"
+APP_VERSION="1.1.100"
 
 # ----------------------------- 路径配置 -----------------------------
 # APP_ROOT 是 fnOS 安装后创建的标准软链：
@@ -1853,13 +1853,21 @@ ver_compare() {
   return 1
 }
 
-# 解析远程清单（参数 $1=JSON 文件路径），输出 TSV：version<TAB>url<TAB>date<TAB>note
+# 解析远程清单（参数 $1=JSON 文件路径），输出 **5 行 base64**（每行一个字段）
 # ⚠️ 必须用「文件路径参数」而非 stdin 传 JSON：
 #    若写成 `parse_remote < "$tmp"`，外层 `< "$tmp"` 重定向会覆盖函数内
 #    `python3 - <<'PY'` 的 heredoc stdin，导致 python 把 JSON 当成脚本执行而报错。
+#
+# ★ v1.1.99 修 BUG：原来用 **TAB 分隔**单行输出。
+#   但 changelog 是多行文本（老板要求的详尽 changelog 里满是换行）⇒
+#   `'\t'.join(...)` 会把一个字段拆成多行 ⇒ shell 侧 `cut -f4` 只拿到第一行，
+#   **后面的行串到 R_SHA / 后续字段** ⇒ 实机 `/api/version` 返回
+#   `latest` = 整段 changelog、`sha256` = 换行后的乱码 ⇒
+#   **自动更新的 sha256 校验必然失败**（v1.1.99 实机实测复现）。
+#   正解：**逐字段 base64 编码后一行一个** ⇒ 任意内容（含换行/TAB）都不会串位。
 parse_remote() {
   python3 - "$1" <<'PY'
-import sys, json
+import sys, json, base64
 try:
     with open(sys.argv[1], encoding='utf-8', errors='replace') as f:
         raw = f.read()
@@ -1872,7 +1880,9 @@ except Exception:
 if not isinstance(d, dict):
     sys.exit(1)
 ver = d.get('version') or d.get('tag_name') or ''
-url = d.get('downloadUrl') or ''
+# ★ 同时认 downloadUrl 与 url（version.json 两个字段都写同一地址，
+#   但外部自托管清单可能只给其中一个）。
+url = d.get('downloadUrl') or d.get('url') or ''
 date = d.get('releaseDate') or d.get('published_at') or ''
 note = d.get('changelog') or d.get('body') or ''
 sha = d.get('sha256') or ''
@@ -1881,7 +1891,9 @@ if not url and isinstance(d.get('assets'), list):
         if str(a.get('name', '')).endswith('.fpk'):
             url = a.get('browser_download_url', '')
             break
-print('\t'.join([str(ver), str(url), str(date), str(note), str(sha)]))
+# 逐字段 base64（utf-8）⇒ 换行 / TAB / 引号都安全
+for v in (ver, url, date, note, sha):
+    sys.stdout.write(base64.b64encode(str(v).encode('utf-8')).decode('ascii') + "\n")
 PY
 }
 
@@ -1893,14 +1905,18 @@ parse_manifest() {
   # 首字节必须是 JSON（5b='[' / 7b='{' / ef=BOM），否则视为无效响应
   local first="$(head -c 1 "$tmp" 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n')"
   case "$first" in 5b|7b|ef) ;; *) return 1 ;; esac
+  # ★ v1.1.99：parse_remote 现在输出 **5 行 base64**（每行一个字段）
+  #   ⇒ 用 sed -n 'Np' 按行取，再 base64 -d 解码。
+  #   （原来用 `cut -fN` 拆 TAB 单行，changelog 含换行时会串位 —— 见 parse_remote 注释）
+  #   ⚠️ 用 5 个独立变量而非数组：避免 heredoc + 数组展开在老 bash 上的边界问题。
   local out
   out="$(parse_remote "$tmp" 2>/dev/null)"
   [ -z "$out" ] && return 1
-  R_VERSION="$(printf '%s' "$out" | cut -f1)"
-  R_URL="$(printf '%s' "$out" | cut -f2)"
-  R_DATE="$(printf '%s' "$out" | cut -f3)"
-  R_NOTE="$(printf '%s' "$out" | cut -f4)"
-  R_SHA="$(printf '%s' "$out" | cut -f5)"
+  R_VERSION="$(printf '%s\n' "$out" | sed -n '1p' | base64 -d 2>/dev/null)"
+  R_URL="$(printf '%s\n' "$out" | sed -n '2p' | base64 -d 2>/dev/null)"
+  R_DATE="$(printf '%s\n' "$out" | sed -n '3p' | base64 -d 2>/dev/null)"
+  R_NOTE="$(printf '%s\n' "$out" | sed -n '4p' | base64 -d 2>/dev/null)"
+  R_SHA="$(printf '%s\n' "$out" | sed -n '5p' | base64 -d 2>/dev/null)"
   # 统一去掉版本号前导的 v（GitHub tag 多为 v1.2.0，version.json 多为 1.2.0），
   # 前端展示时统一用 'v' + latest，避免重复前缀。
   R_VERSION="${R_VERSION#v}"
