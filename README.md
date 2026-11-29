@@ -112,6 +112,12 @@
   - 首次打开若标题栏尚未就绪，会先显示兜底工具条，并**持续低频重试**，就绪后自动切换回标题栏。
 - 点「撤下」可解除桌面对应关系：会先卸载该子应用（失败会如实报错，不谎报成功），再清理桌面条目。
 - **撤下或卸载不会删除 Docker 容器与数据**，也不影响容器运行状态。
+- **桌面图标取自容器自己的图标**，不是占位色块：
+  - 依次尝试容器静态目录的 PNG（PWA 图标，优先）→ `/favicon.ico`（ICO）→ `/favicon.png`、`/logo.png`、`/apple-touch-icon.png` 等常见路径。
+  - SPA 类应用（任何路径都回首页 HTML）改为解析首页 `<link rel="icon">` 里的真实地址。
+  - SVG 不做转换（NAS 上没有 SVG 渲染器），命中则继续找下一个候选。
+  - 实在取不到才降级为占位图，并在发布日志里**如实标注**，不会用占位图冒充成功。
+  - 图标在 **NAS 上直接生成**，不依赖本机任何图像库。
 
 ---
 
@@ -121,15 +127,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.93_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.93/fnstyle_1.1.93_all.fpk |
+| `fnstyle_1.1.94_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.94/fnstyle_1.1.94_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.93) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.94) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.93_all.fpk` | 1,590,742 | `c7631f19bb431bc0cfeb229998fd7003` | `9f9c81d9109cfef38859bd78c761f23a960a84bdd7d12138566f34f4f13b9404` |
+| `fnstyle_1.1.94_all.fpk` | 1,598,893 | `a02651ed0f139897ea0e3d51337911c0` | `e140e3d542bf5350158a650a0d171a1bceb696f914ba34b164e9cde8990c585f` |
 
 ### 安装步骤
 
@@ -138,8 +144,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.93_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.93_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.94_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.94_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -192,7 +198,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.93_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.94_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
@@ -226,7 +232,7 @@ app/ui/
   static/js/docker-desktop.js   系统工具前端：容器列表、发布 / 撤下交互
 app/seed/                       出厂数据：默认配置、5 张图片、5 个库源、31 个主题与库源离线快照
 pic/                            出厂图片原始素材
-verify/                         34 组验证脚本 + 43 个实机探针 + 2 个故障复现脚本
+verify/                         34 组验证脚本 + 44 个实机探针 + 2 个故障复现脚本
 dist/                           已构建的 fpk 安装包
 version.json                    远程版本清单（自动更新读取此文件）
 ```
@@ -235,7 +241,7 @@ version.json                    远程版本清单（自动更新读取此文件
 
 ## 验证
 
-`verify/` 下 34 组验证脚本与 43 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）；`verify/result_*.json` 是对应结果。
+`verify/` 下 34 组验证脚本与 44 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）与桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注）；`verify/result_*.json` 是对应结果。
 
 ---
 
