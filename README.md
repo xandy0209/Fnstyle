@@ -103,6 +103,18 @@
 
 单个「🧰 系统工具」标签页，目前提供「Docker 应用发布桌面」能力卡片。
 
+**卡片样式与其它标签页一致**
+
+- 「系统工具」的卡片与「个性化设置 / Fnstyle主题库 / 系统监控」**完全同宽同排版**（实测四者均为 1135.22px、左边距 147.89px，零差异）。
+- 根因是 HTML 嵌套错位而非样式：该面板曾被写在页面主容器 `.wrap` 闭合之后，脱离了 `max-width` 约束而撑满视口；现已归位。
+
+**卡片收缩 / 展开**
+
+- 每张系统工具卡片的标题栏右侧有**折叠按钮**（箭头随状态翻转），点击即可**收起 / 展开**卡片内容。
+- 收起时内容**不占高度**，标题栏同时去掉下边框。
+- 折叠状态记在浏览器本地，**刷新页面后保持**折叠态。
+- 折叠是**通用能力**：任何卡片加上 `data-card-id` 与一个 `data-card-fold` 按钮即可折叠，不限于系统工具。
+
 **Docker 应用发布桌面**
 
 - 把 NAS 上的 **Docker 容器**（运行中与已停止都列出）发布为**飞牛桌面图标**。
@@ -127,15 +139,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.94_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.94/fnstyle_1.1.94_all.fpk |
+| `fnstyle_1.1.95_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.95/fnstyle_1.1.95_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.94) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.95) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.94_all.fpk` | 1,598,893 | `a02651ed0f139897ea0e3d51337911c0` | `e140e3d542bf5350158a650a0d171a1bceb696f914ba34b164e9cde8990c585f` |
+| `fnstyle_1.1.95_all.fpk` | 1,601,151 | `731310460adf5d05094d4a8acf4d0d47` | `c3b0104081062ede34433b6e5a00a54e4aa76a508f6ddd57ca28c145ca6e0a39` |
 
 ### 安装步骤
 
@@ -144,8 +156,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.94_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.94_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.95_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.95_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -198,7 +210,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.94_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.95_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
@@ -230,9 +242,10 @@ app/ui/
   fnos_notify.py               系统通知中心通道探测与投递
   docker_desktop.py            系统工具：Docker 容器发布为桌面图标（壳应用打包 / 卸载 / 校验）
   static/js/docker-desktop.js   系统工具前端：容器列表、发布 / 撤下交互
+  static/js/card-fold.js        卡片折叠 / 展开通用模块（状态存 localStorage）
 app/seed/                       出厂数据：默认配置、5 张图片、5 个库源、31 个主题与库源离线快照
 pic/                            出厂图片原始素材
-verify/                         34 组验证脚本 + 44 个实机探针 + 2 个故障复现脚本
+verify/                         46 组验证脚本 + 46 个实机探针 + 2 个故障复现脚本 + 1 组反向验证
 dist/                           已构建的 fpk 安装包
 version.json                    远程版本清单（自动更新读取此文件）
 ```
@@ -241,7 +254,7 @@ version.json                    远程版本清单（自动更新读取此文件
 
 ## 验证
 
-`verify/` 下 34 组验证脚本与 44 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）与桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注）；`verify/result_*.json` 是对应结果。
+`verify/` 下 46 组验证脚本与 46 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）、桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注），以及卡片布局一致性（实测四个标签页卡片的真实像素）与卡片收缩/展开（结构 / 初始态 / 收起 / 展开 / 持久化 / 布局一致性）；`verify/result_*.json` 是对应结果。
 
 ---
 
