@@ -160,15 +160,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.98_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.98/fnstyle_1.1.98_all.fpk |
+| `fnstyle_1.1.99_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.99/fnstyle_1.1.99_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.98) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.99) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.98_all.fpk` | 1,610,543 | `d9607f81aa8638c69caa3331c1731a99` | `445025ebedeaf89754dc7dfdcd425ce8ee7bc9a3b57f2ba9fae5b8fecb2c30fb` |
+| `fnstyle_1.1.99_all.fpk` | 1,618,483 | `e1298f287144d40bfdfba845a988d143` | `1f2b726815c2dab61838a6689ac372c559763731d3f33bd67189d6ccfc0f463d` |
 
 ### 安装步骤
 
@@ -177,8 +177,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.98_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.98_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.99_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.99_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -231,7 +231,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.98_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.99_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。

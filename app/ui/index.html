@@ -35,7 +35,7 @@
     </div>
     <!-- 顶栏右侧：当前版本号 + 检查更新入口 + 新页面打开 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.1.98</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.1.99</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -173,10 +173,22 @@
     </div>
 
     <!-- 1. 存储 -->
-    <div class="card">
+    <!-- ⚠️ v1.1.99：老板要求「系统监控页面下的存储 / 处理器内存显卡 /
+         温度和散热 / 能耗卡片增加收缩展开的能力，**默认为收缩显示**」。
+         data-card-default-folded="1" ⇒ 首次进入默认折叠；
+         用户手动展开过之后按 localStorage 记忆，不会被默认值覆盖。 -->
+    <div class="card" id="monStoreCard" data-card-id="mon-store" data-card-default-folded="1">
       <header>
         <h2><span>💾</span> 存储<span class="theme-count" id="monStoreCount">—</span></h2>
         <div class="spacer"></div>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="mon-store" title="展开" aria-label="展开"
+                aria-expanded="false">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <button class="btn sm" id="btnMonScan" type="button"
                 title="立即对所有硬盘做一次 SMART 巡检并入库">🔍 立即巡检</button>
         <button class="btn sm" id="btnMonScanLog" type="button"
@@ -191,9 +203,18 @@
     </div>
 
     <!-- 2. 处理器 / 内存 / 显卡 -->
-    <div class="card">
+    <div class="card" id="monCoreCard" data-card-id="mon-core" data-card-default-folded="1">
       <header>
         <h2><span>🧠</span> 处理器 / 内存 / 显卡</h2>
+        <div class="spacer"></div>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="mon-core" title="展开" aria-label="展开"
+                aria-expanded="false">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
       </header>
       <div class="body">
         <div class="mon-grid mon-grid-3" id="monCore">
@@ -203,10 +224,18 @@
     </div>
 
     <!-- 3. 温度和散热 -->
-    <div class="card">
+    <div class="card" id="monThermalCard" data-card-id="mon-thermal" data-card-default-folded="1">
       <header>
         <h2><span>🌡</span> 温度和散热</h2>
         <div class="spacer"></div>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="mon-thermal" title="展开" aria-label="展开"
+                aria-expanded="false">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <button type="button" class="mon-link-btn" data-sheet="temp">详情 ›</button>
       </header>
       <div class="body">
@@ -227,7 +256,9 @@
     </div>
 
     <!-- 4. 能耗 -->
-    <div class="card">
+    <!-- ⚠️ v1.1.99：默认收缩（data-card-default-folded="1"），
+         理由同上面三张卡片。 -->
+    <div class="card" id="monEnergyCard" data-card-id="mon-energy" data-card-default-folded="1">
       <header>
         <h2><span>⚡</span> 能耗</h2>
         <div class="spacer"></div>
@@ -237,6 +268,14 @@
              数值完全相同、语义重复，且把那一格撑得很挤。
              现在统一收敛到标题栏一枚胶囊，右栏两枚一并删除。 -->
         <span class="mon-head-rate" id="monPowerRate" title="电费单价"></span>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="mon-energy" title="展开" aria-label="展开"
+                aria-expanded="false">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
         <button type="button" class="mon-link-btn" data-sheet="power">详情 ›</button>
         <!-- ⚠️ v1.1.56：按用户要求去掉标题栏的两个徽标
              （原「硬件 RAPL」来源徽标 + 原「本月预估电费」徽标），
