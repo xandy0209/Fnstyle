@@ -77,9 +77,6 @@ WORK_DIR_CANDIDATES = (
     "/tmp/fnstyle-docker-desktop",
 )
 
-# 承载页访问日志（老板约定的中间产物目录，只写一次不追加）
-CGI_LOG_DIR = "/vol1/1000/.nas-probe"
-
 # fnOS 应用中心 CLI（NAS 本机预装）
 APPCENTER_CLI_CANDIDATES = ("/usr/local/bin/appcenter-cli", "appcenter-cli")
 
@@ -449,13 +446,74 @@ SHELL_HTML = """<!doctype html>
               ├ div (46px) 最大化  x=1158
               └ div (46px) 关闭    x=1204
      → 做法：在控制按钮组**前面** insertBefore 两个按钮 → 视觉上就在「缩小」左侧。
+
+     🔴🔴 2026-11-29 老板实测纠错：**按钮会跑到别的窗口去**。
+        原实现用 `window.top.document.querySelector('.trim-ui__app-layout--header')`
+        —— 取的是**整个文档里第一个** header。fnOS 桌面是**多窗口并存**的
+        （截图里 FnStyle 窗口 + OpenList 窗口同时开着），哪个窗口的 iframe
+        先执行、DOM 里谁排前面，都是**时序/顺序决定**的 ⇒
+        按钮被注入到「另一个窗口」的标题栏上。
+        图1：OpenList 有按钮 / FnStyle 空；图2：反过来 —— 典型的不确定行为。
+
+     ✅ 正解（三级精确定位，逐级降级）：
+        ① 首选 `window.frameElement` —— 承载页自己所在的 iframe 元素，
+           它的**父链**里一定能找到「装着本 iframe 的那个窗口容器」；
+           找到该容器内的 header ⇒ 100% 精确，不可能跑到别的窗口。
+        ② 退而求其次：按**应用标题文本**在所有 header 里匹配
+           （fnOS 标题栏左侧就是应用名）。
+        ③ 都不行 ⇒ **宁可不注入**（保持窗口干净），
+           也不要乱注到别的窗口去 —— 宁可少个按钮，不可按钮错位。
      */
   var INJECT_ID = '__shell_actions__{appname}';
+  var MY_TITLE = {title_js};
+
+  function doc() {{
+    try {{ return window.top.document; }} catch(e) {{ return null; }}
+  }}
+
+  /* ① 从本 iframe 往上找：找到包含本 iframe 的窗口容器 */
+  function findOwningWindow() {{
+    var d = doc();
+    if (!d) return null;
+    var fe = null;
+    try {{ fe = window.frameElement; }} catch(e) {{ fe = null; }}
+    if (!fe) return null;
+    var node = fe;
+    var guard = 0;
+    while (node && guard < 30) {{
+      guard++;
+      // 命中窗口容器：内部含 app-layout--header
+      if (node.querySelector && node.querySelector('.trim-ui__app-layout--header')) {{
+        return node;
+      }}
+      node = node.parentNode;
+    }}
+    return null;
+  }}
 
   function findHeader() {{
-    try {{
-      return window.top.document.querySelector('.trim-ui__app-layout--header');
-    }} catch(e) {{ return null; }}
+    var d = doc();
+    if (!d) return null;
+
+    // ① 精确：自身所属窗口容器里的 header
+    var own = findOwningWindow();
+    if (own) {{
+      var h = own.querySelector('.trim-ui__app-layout--header');
+      if (h) return h;
+    }}
+
+    // ② 降级：按标题文本匹配
+    var all = d.querySelectorAll('.trim-ui__app-layout--header');
+    for (var i = 0; i < all.length; i++) {{
+      var t = all[i].querySelector('.trim-ui__app-layout--header-title');
+      var txt = t ? (t.textContent || '').replace(/\\s+/g, '') : '';
+      if (txt && MY_TITLE && txt.indexOf(MY_TITLE.replace(/\\s+/g, '')) >= 0) {{
+        return all[i];
+      }}
+    }}
+
+    // ③ 绝不兜底到「第一个 header」—— 那正是按钮跑错窗口的元凶
+    return null;
   }}
 
   function buildActions() {{
@@ -492,6 +550,8 @@ SHELL_HTML = """<!doctype html>
   }}
 
   function tryInject() {{
+    var d = doc();
+    if (!d) return false;
     var hdr = findHeader();
     if (!hdr) return false;
     // 右区 = header 里含 svg 的那个子元素（即控制按钮组）
@@ -502,7 +562,20 @@ SHELL_HTML = """<!doctype html>
       if (c !== titleEl && c.querySelector('svg')) {{ ctrlZone = c; break; }}
     }}
     if (!ctrlZone) return false;
-    var old = window.top.document.getElementById(INJECT_ID);
+
+    // 🔴🔴 清理**跑到别的窗口**去的残留按钮（老板 2026-11-29 实测）。
+    //    旧实现取「全文档第一个 header」，会把按钮注入到别的窗口；
+    //    修正后本窗口不再有，但历史残留还在别的窗口里 ⇒ 必须主动清掉，
+    //    否则老板会看到「FnStyle 窗口里冒出一组 OpenList 的按钮」。
+    var strays = d.querySelectorAll('[data-shell-actions]');
+    for (var j = 0; j < strays.length; j++) {{
+      var st = strays[j];
+      if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) {{
+        if (st.parentNode) st.parentNode.removeChild(st);
+      }}
+    }}
+
+    var old = d.getElementById(INJECT_ID);
     if (old && old.parentNode === ctrlZone) return true;
     if (old) old.parentNode.removeChild(old);
     var acts = buildActions();
@@ -512,19 +585,36 @@ SHELL_HTML = """<!doctype html>
   }}
 
   var tries = 0;
+  var settled = false;
+  function showFallback() {{
+    if (settled) return;
+    settled = true;
+    // 🔴 兜底工具条只在**确实找不到本窗口标题栏**时显示。
+    bar.classList.add('fallback');
+    fw.style.top = '36px';
+    fw.style.height = 'calc(100% - 36px)';
+  }}
+
   function tick() {{
     tries++;
     if (tryInject()) {{
       bar.classList.remove('fallback');   // 注入成功 → 隐藏兜底工具条，iframe 铺满
+      fw.style.top = '0';
+      fw.style.height = '100%';
+      settled = true;
       return;
     }}
     if (tries < 40) {{
       setTimeout(tick, 150);
     }} else {{
       // 40 × 150ms = 6s 仍未找到标题栏 → 启用兜底工具条
-      bar.classList.add('fallback');
-      fw.style.top = '36px';
-      fw.style.height = 'calc(100% - 36px)';
+      showFallback();
+      // 🔴🔴 2026-11-29 修正：超时后**继续低频重试**。
+      //    原实现超时就永久放弃 —— 「首次打开」时 fnOS 窗口还没建好，
+      //    标题栏往往 6s 后才出现 ⇒ 首次永远降级、重开却正常，
+      //    这正是老板截图里两次打开表现不一致的另一半原因。
+      //    改成：超时后降级 + 每 2s 再试一次，成功就把兜底条收回去。
+      setTimeout(function() {{ tick(); }}, 2000);
     }}
   }}
   setTimeout(tick, 30);
@@ -541,23 +631,24 @@ SHELL_HTML = """<!doctype html>
 def cgi_redirect(appname, title, target):
     """同源 CGI 承载页。
 
-    ⚠️ 首次访问打一行标记到 /vol1/1000/.nas-probe/（老板约定的中间产物目录），
-       **只写一次，不追加** —— 承载页每次访问都会被触发，追加会让日志无限膨胀。
+    🔴🔴 2026-11-29 老板纠错：**承载页不许在 NAS 上留任何文件**。
+       原实现每次访问都往 /vol1/1000/.nas-probe/ 写 cgi-hit-<app>.log
+       （「只写一次不追加」也只是限制体积，文件本身仍是残留）
+       ⇒ 直接删掉整个日志机制，承载页**纯输出 HTML**，零落盘。
+       老板铁律：我在 NAS 上产生的一切文件/缓存，收尾必须全部删除。
     """
     body = SHELL_HTML.format(title=title, target=target, appname=appname,
-                             target_js=json.dumps(target))
+                             target_js=json.dumps(target),
+                             title_js=json.dumps(title))
     return """#!/bin/bash
 # 桌面入口承载页：顶部标题栏（刷新 / 新标签页）+ iframe 内嵌 %s
-LOG="%s/cgi-hit-%s.log"
-LOG_DIR="$(dirname "$LOG")"
-mkdir -p "$LOG_DIR" 2>/dev/null
-[ -f "$LOG" ] || echo "$(date '+%%F %%T') first-hit" > "$LOG" 2>/dev/null
+# 🔴 不写任何日志/标记文件 —— 承载页访问不得在 NAS 上留下残留。
 printf 'Content-Type: text/html; charset=utf-8\\r\\n'
 printf 'Cache-Control: no-store\\r\\n\\r\\n'
 cat <<'HTMLEOF'
 %s
 HTMLEOF
-""" % (target, CGI_LOG_DIR, appname, body)
+""" % (target, body)
 
 
 def _add_file(tf, name, data, mode=0o644):
@@ -656,7 +747,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
         _add_file(tf, "ui/images/icon_64.png", icon)
         _add_file(tf, "ui/gw_proxy.py", open(gw_proxy_src, "rb").read(), mode=0o755)
         body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
-                                 target_js=json.dumps(entry_url))
+                                 target_js=json.dumps(entry_url),
+                                 title_js=json.dumps(title))
         _add_file(tf, "ui/index.cgi",
                   cgi_redirect(appname, title, entry_url).encode(), mode=0o755)
         _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
@@ -856,6 +948,32 @@ def _strip_uninstall_wizard(appname):
     return True
 
 
+def _cli_uninstall_succeeded(rc, text):
+    """判断 `appcenter-cli uninstall` 是否**真的**成功。
+
+    🔴🔴 2026-11-29 实测铁证：fnOS 的 `appcenter-cli uninstall` 在**失败时
+       退出码依然是 0**，错误信息只打在 stdout：
+           RC=0
+           [Info]Uninstall checking
+           [Error]Failed to uninstall openlist, please uninstall it from Web UI.
+       ⇒ 只看退出码会把失败判成成功（→ 谎报成功、wizard 剥离不触发）。
+       正解：**退出码 + 输出文本**双条件，命中任何错误标记都不算成功。
+
+    成功标志：出现 "uninstall success"；或报「应用不存在」��目标已不在。
+    """
+    t = (text or "")
+    if re.search(r"\buninstall\s+success\b", t, re.I):
+        return True
+    # 明确的应用不存在 → 目标已不在，等价于「已卸载」
+    if re.search(r"10236|not\s*exist|不存在|is not installed", t, re.I):
+        return True
+    # 任何 Error / Failed 标记 ⇒ 失败（哪怕退出码是 0）
+    if re.search(r"\[Error\]|\[Fail\]|Failed to|failed to", t, re.I):
+        return False
+    # 没���成功标志也没错误标记：只在退出码非 0 时才判失败
+    return rc == 0
+
+
 def uninstall_app(appname, timeout=180, clean_db=False):
     """卸载已安装的壳应用（用于同名重发）。
 
@@ -867,11 +985,22 @@ def uninstall_app(appname, timeout=180, clean_db=False):
         return False, "找不到 appcenter-cli"
     rc, out, err = _run([cli, "uninstall", appname], timeout=timeout)
     text = ((out or "") + (err or "")).strip()
-    ok = rc == 0
+    ok = _cli_uninstall_succeeded(rc, text)
     # 10236 / 不存在 也算「目标已不在」→ 视为成功
     if not ok and re.search(r"10236|not\s*exist|不存在", text, re.I):
         ok = True
-    # 🔴 被向导参数拦 → 删掉 wizard/uninstall 再重试一次
+    # 🔴🔴🔴 2026-11-29 实测铁证（老板清理旧壳应用时抓到的）：
+    #    `appcenter-cli uninstall` 被向导参数拦时，**退出码是 0**，
+    #    错误只打在 stdout：
+    #        RC=0
+    #        [Info]Uninstall checking
+    #        [Error]Failed to uninstall openlist, please uninstall it from Web UI.
+    #    ⇒ 老实现 `ok = rc == 0` 会把**失败当成功** ⇒
+    #      ① 不进入 wizard 剥离分支（真正的修复根本没触发）；
+    #      ② 直接跳到结果校验，校验函数同样只看退出码 → 恒判「已卸载」
+    #         ⇒ **谎报成功**（接口返回 success:true，但应用根本没卸掉）。
+    #    正解：判定成功必须**同时**看退出码与输出文本，
+    #         出现 Error/Failed 一律不算成功。
     if not ok and re.search(r"custom wizard|Web UI", text, re.I):
         try:
             _strip_uninstall_wizard(appname)
@@ -879,12 +1008,14 @@ def uninstall_app(appname, timeout=180, clean_db=False):
             pass
         rc2, out2, err2 = _run([cli, "uninstall", appname], timeout=timeout)
         text2 = ((out2 or "") + (err2 or "")).strip()
-        if rc2 == 0:
+        if _cli_uninstall_succeeded(rc2, text2):
             ok = True
             text = text2
         elif re.search(r"10236|not\s*exist|不存在", text2, re.I):
             ok = True
             text = text2
+        else:
+            text = (text + " || 重试后仍失败：" + text2).strip()
     # 🔴🔴 2026-11-29 实测：CLI 返回成功 **不代表** 应用真的卸掉了。
     #    `appcenter-cli uninstall` 在向导参数被拦时会返回非 0，
     #    但也存在「返回 0 却仍留在 app list」的情况。
@@ -913,7 +1044,20 @@ def uninstall_app(appname, timeout=180, clean_db=False):
 
 
 def _app_still_installed(appname, timeout=60):
-    """校验应用是否仍留在 appcenter 已装列表里。返回 True = 还在。"""
+    """校验应用是否仍留在 appcenter 已装列表里。返回 True = 还在。
+
+    🔴🔴🔴 2026-11-29 实测铁证：`appcenter-cli list` 的真实输出**是表格文本**，
+       不是 JSON！
+           ┌──────────────────────┬──────────────┬─────────┬─────────┐
+           │       APP NAME       │ DISPLAY NAME │ VERSION │ STATUS  │
+           ├──────────────────────┼──────────────┼─────────┼─────────┤
+           │ openlist             │ OpenList     │ 1.0.0   │ running │
+           └──────────────────────┴──────────────┴─────────┴─────────┘
+       老实现只按 JSON 解析（`json.loads` 必失败）→ 退回字符串匹配
+       `re.search(r'"openlist"', text)` —— 而表格里**没有双引号**
+       ⇒ 恒返回 False ⇒ **卸载后校验形同虚设**，失败被误判为成功。
+       ⇒ 正解：同时支持**表格文本**与 JSON 两种格式。
+    """
     cli = _appcenter_cli()
     if not cli:
         return False
@@ -924,22 +1068,37 @@ def _app_still_installed(appname, timeout=60):
     try:
         data = json.loads(out)
     except Exception:
-        # 解析不了就退回字符串匹配
-        return bool(re.search(r'"%s"' % re.escape(appname), text))
-    items = []
-    if isinstance(data, list):
-        items = data
-    elif isinstance(data, dict):
-        for key in ("list", "apps", "rows", "data"):
-            v = data.get(key)
-            if isinstance(v, list):
-                items = v
-                break
-    for it in items:
-        if not isinstance(it, dict):
+        data = None
+    if data is not None:
+        items = []
+        if isinstance(data, list):
+            items = data
+        elif isinstance(data, dict):
+            for key in ("list", "apps", "rows", "data"):
+                v = data.get(key)
+                if isinstance(v, list):
+                    items = v
+                    break
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            nm = str(it.get("appName") or it.get("name") or "")
+            if nm == appname:
+                return True
+        return False
+    # ---- 表格文本格式：取 APP NAME 列（第 1 列）做精确匹配 ----
+    #     行格式： "│ openlist             │ OpenList     │ 1.0.0   │ running │"
+    #     ⚠️ 必须按列切分后精确比对，不能整行包含 —— 否则
+    #        "openlist" 会命中 "fnstyle-dk-openlist" 那一行 ⇒ 误判「还在」。
+    for ln in (text or "").split("\n"):
+        if "│" not in ln:
             continue
-        nm = str(it.get("appName") or it.get("name") or "")
-        if nm == appname:
+        cols = [c.strip() for c in ln.split("│")]
+        # 首列（可能带前导空格表格边框空列）
+        names = [c for c in cols if c]
+        if not names:
+            continue
+        if names[0] == appname:
             return True
     return False
 
