@@ -6029,6 +6029,20 @@ html.mon-scroll-lock body {
   border-color: var(--accent);
 }
 .di-port:disabled { opacity: .5; cursor: not-allowed; }
+/* v1.1.96：端口没填就点发布 → 红框提示（配合 JS 的 di-port-err 抖动） */
+.di-port.di-port-err {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 2px var(--danger-soft);
+  animation: diPortShake .32s ease;
+}
+@keyframes diPortShake {
+  0%, 100% { transform: translateX(0); }
+  25%      { transform: translateX(-3px); }
+  75%      { transform: translateX(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .di-port.di-port-err { animation: none; }
+}
 
 /* 已发布态：不再用按钮（禁用按钮看着像故障），用明确的状态标记 */
 .di-done {
