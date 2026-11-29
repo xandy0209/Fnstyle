@@ -5844,8 +5844,40 @@ html.mon-scroll-lock body {
    --------------------------------------------------------------------------
    卡片式列表：每个 Docker 应用一行，左侧名称/镜像/状态/端口，
    右侧端口输入 + 「发布到桌面」按钮。
+
+   v1.1.95 新增：卡片折叠/展开。
+   --------------------------------------------------------------------------
+   设计约定：
+     · 折叠态用 `.card.folded` 标记，body 直接不渲染高度（display:none），
+       header 保留并把分隔线去掉（否则收起后底部多一条横线）。
+     · 折叠按钮是 header 右侧的 icon-btn，箭头随状态翻转 180°。
+     · 折叠状态存 localStorage（纯 UI 偏好，不进后端配置）——
+       与 app.js 里「忽略的版本 / 自动检查更新」同一套存法。
    ========================================================================== */
 .tools-ico { font-size: 1.05rem; line-height: 1; }
+
+/* ------------------------------ 折叠 / 展开 ------------------------------ */
+.btn.icon-btn.card-fold {
+  padding: .3rem .45rem;
+  line-height: 0;
+}
+.btn.icon-btn.card-fold .fold-ico {
+  width: 15px;
+  height: 15px;
+  display: block;
+  stroke: currentColor;
+  transition: transform .18s ease;
+}
+/* 展开态箭头朝上（收起内容）→ 折叠态箭头朝下（展开内容） */
+.card.folded > header .fold-ico { transform: rotate(180deg); }
+
+/* 折叠时：body 隐藏 + header 去掉下边框（否则收起后底部多一条横线） */
+.card.folded > .body { display: none; }
+.card.folded > header { border-bottom: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .btn.icon-btn.card-fold .fold-ico { transition: none; }
+}
 
 .tools-sub {
   font-size: .8rem;

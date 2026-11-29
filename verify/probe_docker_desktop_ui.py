@@ -171,7 +171,18 @@ def main():
         check("发布中出现「发布中…」或已变「已发布」",
               any("发布中" in t or "已发布" in t for t in mid), mid)
 
-        page.wait_for_timeout(2500)
+        # ⚠️ v1.1.95：不要用固定 sleep 等「已在桌面」徽标。
+        #   实测徽标出现耗时与后端安装耗时相关（mock 环境实测 2~4 秒，
+        #   真实 NAS 打包安装更慢）⇒ 固定等待必然假红。
+        #   正解：**轮询等待**，最多 20 秒。
+        appeared = False
+        for _ in range(80):
+            page.wait_for_timeout(250)
+            if page.query_selector(".docker-item .di-badge") is not None:
+                appeared = True
+                break
+        check("「已在桌面」徽标在 20 秒内出现", appeared)
+
         after = page.eval_on_selector_all(
             ".docker-item",
             """els => els.map(e => ({
@@ -203,6 +214,27 @@ def main():
         check("openlist 有「撤下」按钮", ol_un["unpublish"] is not None, ol_un)
         check("撤下按钮带包名", ol_un["unpublish"] == "fnstyle-dk-openlist", ol_un)
         check("撤下按钮文案正确", (ol_un["btnText"] or "").strip() == "撤下", ol_un)
+
+        print("\n[F9] 刷新请求不会被静默丢弃（loadPending 队列）")
+        # 🔴 v1.1.95 回归点：旧实现 load() 开头 `if (loading) return;`
+        #    ⇒ 发布成功后的重拉若正好撞上一次在飞的 load()，会被**静默丢弃**
+        #    ⇒ 用户点了发布，徽标永远不出现。
+        #    正解：有请求在飞时排队（loadPending），结束后补跑。
+        check("源码里有 loadPending 排队标志",
+              "loadPending" in open(os.path.join(UI, "static", "js",
+                                                 "docker-desktop.js"),
+                                    encoding="utf-8").read())
+        # 实测：连点两次「刷新列表」不能把列表搞没
+        n_before = page.eval_on_selector_all(".docker-item", "els => els.length")
+        page.click("#btnDockerRefresh")
+        page.click("#btnDockerRefresh")
+        page.wait_for_timeout(1200)
+        n_after = page.eval_on_selector_all(".docker-item", "els => els.length")
+        check("连续刷新后列表项数量不变", n_before == n_after,
+              "刷新前 %s → 刷新后 %s" % (n_before, n_after))
+        # 列表内容非空（没被清成骨架）
+        check("刷新后列表不是空的",
+              page.evaluate("() => !!document.querySelector('.docker-item .di-name')"))
 
         page.screenshot(path="/tmp/dd_tools_panel.png", full_page=True)
         browser.close()
