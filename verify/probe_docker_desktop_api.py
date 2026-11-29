@@ -206,8 +206,10 @@ def main():
         r = post(base + "/api/docker/publish",
                  {"container": "moontv-kvrocks", "port": 6666})
         check("辅助组件容器被拒", r.get("success") is False, r)
-        check("拒绝原因提到辅助组件",
-              "辅助组件" in (r.get("error") or r.get("message") or ""), r)
+        check("拒绝原因说明不是可独立打开的应用",
+              "不是可独立打开的应用" in (r.get("error") or r.get("message") or ""), r)
+        check("拒绝原因提到依赖关系",
+              "依赖" in (r.get("error") or r.get("message") or ""), r)
     except Exception as e:
         check("T5b 辅助组件被拒", False, repr(e))
 
