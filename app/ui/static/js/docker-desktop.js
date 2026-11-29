@@ -102,11 +102,26 @@
     }).join('，');
   }
 
-  function render(items) {
+  function render(items, hidden) {
     var box = $('#dockerAppList');
     if (!box) return;
+    /* 🔴 v1.1.97：被隐藏的辅助组件容器 —— 折叠成一行小字说明，
+       可展开看具体是哪些、为什么被隐藏（透明度优先，不藏得莫名其妙）。 */
+    var hiddenHtml = '';
+    if (hidden && hidden.length) {
+      var rows = hidden.map(function (h) {
+        return '<li><span class="di-h-name">' + esc(h.name || '(未命名)') +
+          '</span>' +
+          '<span class="di-h-img">' + esc(h.image || '') + '</span>' +
+          '<span class="di-h-reason">' + esc(h.reason || '辅助组件') + '</span></li>';
+      }).join('');
+      hiddenHtml = '<details class="di-hidden-box"><summary>已隐藏 ' +
+        hidden.length + ' 个辅助组件容器（不是可独立打开的应用）</summary>' +
+        '<ul>' + rows + '</ul></details>';
+    }
     if (!items.length) {
-      box.innerHTML = '<div class="empty"><span class="ic">🐳</span>' +
+      box.innerHTML = hiddenHtml +
+        '<div class="empty"><span class="ic">🐳</span>' +
         '未发现任何 Docker 应用<br>请先在 Docker 管理中创建容器</div>';
       return;
     }
@@ -151,7 +166,7 @@
                 '发布到桌面</button>') +
           '</div>' +
         '</div>';
-    }).join('');
+    }).join('') + hiddenHtml;
   }
 
   function setStatus(text) {
@@ -190,9 +205,16 @@
       var items = r.items || [];
       var running = 0;
       items.forEach(function (i) { if (i.state === 'running') running++; });
+      /* 🔴 v1.1.97：辅助组件容器已被后端过滤（老板要求
+         「不是真实应用的容器就不要呈现了」）⇒ 如实告知被隐藏了几个，
+         别让用户以为容器凭空消失。 */
+      var hidden = r.hidden || [];
+      var hiddenNote = hidden.length
+        ? '，已隐藏 ' + hidden.length + ' 个辅助组件容器'
+        : '';
       setStatus('共 ' + items.length + ' 个 Docker 应用（运行中 ' + running +
-        '，已停止 ' + (items.length - running) + '）');
-      render(items);
+        '，已停止 ' + (items.length - running) + '）' + hiddenNote);
+      render(items, hidden);
       /* 🔴 补跑被排队的那次刷新（发布成功后触发的重拉就在这里） */
       if (loadPending) { loadPending = false; setTimeout(load, 0); }
     }).catch(function (e) {
