@@ -1,11 +1,11 @@
 {
-  "version": "1.1.107",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.107/fnstyle_1.1.107_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.107/fnstyle_1.1.107_all.fpk",
-  "changelog": "1.1.107：按老板实机截图反馈做两处修正。① 压缩标签栏顶部空白：标题栏横带底边与内容区之间本来就零间距（实测 band.bottom 与 .wrap.top 同为 69.34px），那段空白全部来自内容区 .wrap 的 padding-top 1.6rem（25.6px）；现给内容区 .wrap 单独设 padding-top 12px（老板在三方案对比图中选定），标签栏顶部空白由 25.6px 压到 12px，内容区起始位置由 146.4px 上移到 132.8px，再多出 13.6px 可视高度；窄屏同步处理。② 标题栏右上角「刷新/新标签页」的图标改为与私人手册完全一致：由 15px 描边 SVG 改回 13px Unicode 字符（↻ U+21BB / ↗ U+2197），图标 display/align/右间距/渲染高度与文字字号行高、按钮内边距与盒模型均与私人手册逐项实测一致。其余功能与 v1.1.106 完全一致。",
-  "sha256": "b5bd519041024b6af91c91102bcb6604024d726bb42f07e5b6a31bdbe1f25efb",
-  "size": 1630257,
-  "releaseDate": "2026-11-30T17:01:23+08:00",
-  "publishedAt": "2026-11-30T17:01:23+08:00",
-  "md5": "06ff066ae81242d32b220b009cb9f9a3"
+  "version": "1.1.108",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.108/fnstyle_1.1.108_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.108/fnstyle_1.1.108_all.fpk",
+  "changelog": "1.1.108：按老板要求「软件中的滚动条调整到标签页内」，把整页滚动改为「标题栏 + 标签栏固定在顶部、只有内容区滚动」的双容器布局。① 标题栏与标签栏从整页滚动中抽出：body 改为 height:100dvh 的 flex 列容器且自身不滚动，标签栏从内容区 .wrap 里移入独立的 .tabbar-band 横带固定在顶部，内容区包进 .content-scroll 独立滚动容器（flex:1 1 auto + overflow-y:auto），实测滚动 500px 后标题栏与标签栏位移均为 0.00px。② 滚动条由整页最右侧贯穿全窗，改为出现在标签栏正下方（内容区内部）。③ 分隔线随结构下移：因 .tabs 是 overflow-x:auto 滚动容器、命中区域会盖住上方 band 的底边框，故把深色分隔线（--border-strong + 投影）改挂在 .tabbar-band 底边（头部与内容区的真正分界），标题栏 band 不再自带下边框与投影，避免双线。④ 底色分层：标签栏横带用 --bg（浅灰）、标题栏用 --bg-elevated（白），两者保留可见色差，避免融成一片白。⑤ 抽屉滚动锁同步：body 已不滚动，故新增 html.mon-scroll-lock .content-scroll { overflow:hidden }，否则抽屉打开时背景内容仍可滚动。其余功能与 v1.1.107 完全一致。",
+  "sha256": "5c6abaab886e2753955e30f23c501163e037b558a0d7735d6c0158cf55cd07e7",
+  "size": 1632540,
+  "releaseDate": "2026-11-30T18:05:04+08:00",
+  "publishedAt": "2026-11-30T18:05:04+08:00",
+  "md5": "fc783daea5fb01a9b8dcdac2d30a1b88"
 }

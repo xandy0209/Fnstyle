@@ -171,12 +171,85 @@ html, body {
 }
 
 body {
-  min-height: 100vh;
+  /* ⚠️ v1.1.108：老板要求「软件中的滚动条调整到标签页内」。
+     【原行为】body 整页滚动 ⇒ 滚动条在最右侧贯穿全窗，
+                且标签栏会跟着内容一起滚走（实测滚 400px ⇒ 标签栏上移 400px）。
+     【新行为】body 变成**固定高度的 flex 列容器**（100dvh），
+                自身不滚动；滚动交给 .content-scroll 独立容器。
+                ⇒ 滚动条出现在**标签栏正下方**，标题栏与标签栏始终可见。
+     ⚠️ 用 100dvh 而不是 100vh：移动端/部分 WebView 的地址栏会改变
+        视口高度，100vh 会导致底部被裁掉一截（dvh = dynamic viewport height）。
+        同时保留 100vh 作为不支持 dvh 时的兜底。 */
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background-image:
     radial-gradient(ellipse 900px 500px at 12% -8%, rgba(59, 130, 246, .10), transparent 62%),
     radial-gradient(ellipse 760px 460px at 92% 4%, rgba(168, 85, 247, .08), transparent 60%);
   background-attachment: fixed;
 }
+
+/* ⚠️ v1.1.108：内容区独立滚动容器 —— 滚动条在这里。
+   flex:1 + min-height:0 是 flex 子项能正确收缩并产生内部滚动的必要条件
+   （缺 min-height:0 时 flex item 的 min-height 默认 auto ⇒ 会被内容撑高 ⇒ 不滚动）。 */
+.content-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  /* 独立滚动容器也要预留滚动条槽，否则容器宽度会随滚动条出现与否抖动 */
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+/* ⚠️ v1.1.108：标签栏横带 —— 与标题栏一起固定在顶部。
+   【为什么单独一个 band】.tabs 原本在 .wrap 里（限宽 1180px），
+   现在要脱离滚动容器独立存在 ⇒ 必须有自己的横带来承载背景与边框，
+   否则标签栏会跟着内容滚走。
+
+   【底色选择】用 --bg（与内容区同色），**不用 --bg-elevated**：
+     标题栏 = --bg-elevated（白）
+     标签栏 = --bg（浅灰 #f6f8fa）  ← 与标题栏有色差，层次才分得开
+     内容区 = --bg（浅灰）
+     ⇒ 观感与 v1.1.107 原结构一致（原结构里标签栏本来就在 .wrap 里，
+       继承 --bg），只是更紧凑（去掉了标签栏上方那 12px 留白）。
+     ⚠️ 若标签栏也用 --bg-elevated，标题栏与标签栏会**完全融成一片白**
+       （实测逐像素扫描 y=68~103 全是 255,255,255），层次完全丢失。
+
+   【分隔线归属】v1.1.105 的「深色分隔线 + 投影」下移到这条横带的底边 ——
+     因为 .tabs（overflow:auto 滚动容器）的命中区域会盖住上方 band 的底边框。
+     这条线现在是「整个头部 ↔ 内容区」的真正分界，比原来位置更合理。 */
+.tabbar-band {
+  flex: 0 0 auto;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border-strong);
+  box-shadow: var(--band-shadow);
+}
+
+/* 标签栏横带内的限宽容器 —— 覆盖 .wrap 的 padding
+   ⚠️ .wrap 的简写是 `padding: 1.6rem 1.4rem 4rem`：
+      · 上下 1.6rem/4rem 在固定横带里是纯浪费（横带高度由标签栏决定）
+      · 左右 1.4rem 要保留（与内容区对齐）
+   ⇒ 这里显式写成 `0 1.4rem 0`（上0 / 左右1.4rem / 下0），
+     再由 .tabs 自己的高度撑起横带。 */
+.wrap.tabbar {
+  padding: 0 1.4rem;
+  max-width: 1180px;
+}
+
+/* ⚠️ v1.1.108：标签栏原在 .wrap 里，现在移到了 .wrap.tabbar 内。
+   .tabs 自己带 margin-bottom:.95rem（v1.1.105b 定的），在固定横带里会多出空隙
+   ⇒ 固定横带里改成 0（下边框已经起到分隔作用）。
+   ⚠️ 同时去掉 .tabs 自己的 border-bottom ——
+     横带底边已有 --border-strong + 投影，再叠一条 --border 会变成**双线**
+     （实测 y=104 #d8dee4 + y=105 #c0c8d0 两条紧挨着，很脏）。 */
+.wrap.tabbar .tabs {
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
 
 /* ------------------------------- 布局 ------------------------------- */
 .wrap {
@@ -196,8 +269,13 @@ body {
    【取值】25.6px → 12px（老板在三方案对比图中选定 C）。
      ⇒ 内容区起始位置由 146.4px 上移到 132.8px，**再多出 13.6px 可视高度**。
    【保留呼吸感】12px 而非 0/8px：标签栏贴近标题栏但不粘连，
-     D(8px) 实测观感偏挤、标签栏几乎顶住分隔线。 */
-.wrap:not(.topbar) {
+     D(8px) 实测观感偏挤、标签栏几乎顶住分隔线。
+
+   ⚠️ v1.1.108：标签栏横带里的 .wrap.tabbar **也必须排除** ——
+     否则它会继承这 12px，在标签栏上方凭空多出一段空白
+     （实测横带 49.3px = 12 + 标签栏 36.3 + 1px 边框），
+     而它自己的 padding-bottom 又是 0 ⇒ 上下不对称，很难看。 */
+.wrap:not(.topbar):not(.tabbar) {
   padding-top: 12px;
 }
 
@@ -219,13 +297,22 @@ body {
 .topbar-band {
   /* 背景与内容区拉开：内容区是 --bg，band 用 --bg-elevated 提亮一档 */
   background: var(--bg-elevated);
-  /* 分隔线用 --border-strong（比 --border 重一档）⇒ 标题栏与内容页明显区分 */
-  border-bottom: 1px solid var(--border-strong);
-  /* 线下投影：让标题栏「浮」在内容之上，进一步强化分区 */
-  box-shadow: var(--band-shadow);
+  /* ⚠️ v1.1.108：底边框 + 投影**下移给 .tabbar-band**。
+     【为什么】标签栏横带紧贴在 band 下方（band.bottom == tabbar.top == 69.34），
+       而 .tabs 是 overflow:auto 的滚动容器 ⇒ 它的命中区域会**盖住 band 的底边框**
+       （实测 elementFromPoint 在 y=68.5 已命中 .tabs，而 band 的 border-bottom
+        占据 68.34~69.34）⇒ v1.1.105 特意做的「标题栏深色分隔线 + 投影」看不见了。
+     【替代方案】把这条线画在**标签栏横带的底边**（头部与内容区的真正交界），
+       用更重的 --border-strong + 投影 ⇒ 层次更清楚，且不增加任何高度。
+     ⚠️ 两条线同时存在会显得啰嗦 ⇒ 这里只保留一条。 */
+  border-bottom: 0;
+  box-shadow: none;
   /* v1.1.105：band 自己不要上下 padding —— 内边距交给 .topbar，
      这样分隔线始终贴在 band 的最下沿，滚动时不会被内容顶开。 */
   padding: 0;
+  /* ⚠️ v1.1.108：body 变成 flex 列容器后，band 必须显式不参与伸缩，
+     否则内容一多 band 会被压缩（高度塌陷）。 */
+  flex: 0 0 auto;
 }
 
 .topbar {
@@ -984,14 +1071,18 @@ input[type="range"] {
   /* ⚠️ v1.1.107：窄屏同步压缩标签栏顶部空白 —— 上面 `.wrap` 的简写
      会把 padding-top 覆盖回 1rem（16px），这里显式压到 12px，
      与宽屏保持同一量级（宽屏 :not(.topbar) 规则特异性更高，本已生效，
-     但窄屏这里显式写一条更清晰，也不依赖特异性计算）。 */
-  .wrap:not(.topbar) { padding-top: 12px; }
+     但窄屏这里显式写一条更清晰，也不依赖特异性计算）。
+     ⚠️ v1.1.108：同样要排除 .tabbar（标签栏横带那个），
+        否则窄屏下标签栏上方又会多出 12px 空白。 */
+  .wrap:not(.topbar):not(.tabbar) { padding-top: 12px; }
   /* ⚠️ v1.1.105：标题栏内的 .wrap.topbar 要单独覆盖 ——
      否则会继承上面的 3rem 底部内边距，在标题栏下方留出一大块空洞。
      ⚠️ v1.1.105b：窄屏也要跟着压缩 —— 原值 1rem/.9rem（16/14.4px）
      比宽屏的 13/10px 还大 ⇒ 窄屏下顶栏反而更高（实测 76.73px > 宽屏 69.34px）。
      改为 11/9px，与宽屏同一量级。 */
   .wrap.topbar { padding: 11px .8rem 9px; }
+  /* ⚠️ v1.1.108：标签栏横带在窄屏也要清掉 .wrap 简写带来的上下内边距 */
+  .wrap.tabbar { padding: 0 .8rem; }
 }
 
 /* ------------------------- 标签栏右侧动作区 ------------------------- */
@@ -3117,6 +3208,13 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
    配合 html 上的 scrollbar-gutter:stable，锁/解锁时页面不会横向抖动。 */
 html.mon-scroll-lock,
 html.mon-scroll-lock body {
+  overflow: hidden;
+}
+
+/* ⚠️ v1.1.108：抽屉打开时真正需要锁住的是**内容区滚动容器**
+   （body 在 v1.1.108 之后已不滚动，锁 body 没有意义）
+   ⇒ 必须显式锁 .content-scroll，否则抽屉打开时背景内容还能滚。 */
+html.mon-scroll-lock .content-scroll {
   overflow: hidden;
 }
 

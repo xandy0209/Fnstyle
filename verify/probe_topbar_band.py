@@ -182,6 +182,17 @@ def main():
                         bandDirectChildren: band ? Array.from(band.children).map(e => e.className) : [],
                         bodyKids: bodyKids,
                         wrapCount: document.querySelectorAll('.wrap').length,
+                        /* ⚠️ v1.1.108：新增 —— 标签栏横带与内容区滚动容器的归属 */
+                        tabbarBandExists: !!document.querySelector('.tabbar-band'),
+                        tabsInTabbarBand: (() => {
+                            const tb = document.querySelector('.tabbar-band');
+                            const tabs = document.querySelector('.tabs');
+                            return !!(tb && tabs && tb.contains(tabs));
+                        })(),
+                        contentScrollParentIsBody: (() => {
+                            const c = document.querySelector('.content-scroll');
+                            return !!(c && c.parentElement === document.body);
+                        })(),
                     };
                 }"""
             )
@@ -191,7 +202,14 @@ def main():
             check("A4 band 内含 .topbar", a["tbInBand"], str(a))
             check("A5 .topbar 同时带 .wrap 类（限宽居中）", a["tbHasWrap"], str(a))
             check("A6 band 只有一个直接子元素", len(a["bandDirectChildren"]) == 1, str(a["bandDirectChildren"]))
-            check("A7 页面有两个 .wrap（band 内 + 内容区）", a["wrapCount"] == 2, str(a))
+            # ⚠️ v1.1.108：.tabs 被移进独立的 .tabbar-band（固定在顶部），
+            #   内容区变成 .content-scroll > .wrap
+            #   ⇒ 全站 .wrap 从 2 个变成 3 个：标题栏 / 标签栏 / 内容区
+            check("A7 页面有三个 .wrap（标题栏 + 标签栏 + 内容区）", a["wrapCount"] == 3, str(a))
+            check("A8 标签栏在独立的 .tabbar-band 里（不在内容区）",
+                  a["tabbarBandExists"] and a["tabsInTabbarBand"], str(a))
+            check("A9 .content-scroll 是 body 的直接子级（独立滚动容器）",
+                  a["contentScrollParentIsBody"], str(a))
 
             # ---------------- B. 几何：band 铺满 body ----------------
             print("\n=== B. 几何：band 铺满内容区 ===")
@@ -225,12 +243,19 @@ def main():
 
             # ---------------- C. 分隔线：真的贯通 ----------------
             print("\n=== C. 分隔线贯通（像素级）===")
+            # ⚠️ v1.1.108：分隔线**下移给 .tabbar-band**（头部 ↔ 内容区的真正分界）。
+            #   原因：.tabs 是 overflow-x:auto 滚动容器，其命中区域会盖住上方
+            #   .topbar-band 的 border-bottom（实测 elementFromPoint 在 band.bottom-0.5
+            #   已命中 .tabs）⇒ v1.1.105 的深色分隔线+投影被遮住看不见。
+            #   ⇒ 这里所有断言都改为对着 .tabbar-band 量。
             # 用 canvas 量不到「border」，改用 elementFromPoint + computedStyle
             c = page.evaluate(
                 """() => {
-                    const band = document.querySelector('.topbar-band');
+                    const band = document.querySelector('.tabbar-band');
                     const cs = getComputedStyle(band);
                     const r = band.getBoundingClientRect();
+                    const top = document.querySelector('.topbar-band');
+                    const tcs = top ? getComputedStyle(top) : null;
                     return {
                         borderBottomWidth: cs.borderBottomWidth,
                         borderBottomStyle: cs.borderBottomStyle,
@@ -239,34 +264,94 @@ def main():
                         bandTop: r.top,
                         bandHeight: r.height,
                         overflowX: cs.overflowX,
+                        /* 标题栏 band 现在不该再有自己的下边框（否则双线） */
+                        topBorderWidth: tcs ? tcs.borderBottomWidth : null,
+                        topBorderStyle: tcs ? tcs.borderBottomStyle : null,
+                        topHasShadow: tcs ? tcs.boxShadow !== 'none' : null,
                     };
                 }"""
             )
-            check("C1 band 有 border-bottom", c["borderBottomWidth"] not in ("0px", ""), str(c))
+            check("C1 标签栏横带有 border-bottom", c["borderBottomWidth"] not in ("0px", ""), str(c))
             check("C2 border-bottom 是实线", c["borderBottomStyle"] == "solid", str(c))
             check("C3 border-bottom 宽度 >= 1px", float(c["borderBottomWidth"].replace("px", "") or 0) >= 1, str(c))
+            # ★ v1.1.108 新增：标题栏 band 必须**没有**自己的下边框 ——
+            #   否则头部会出现两条线（浅灰 --border + 深灰 --border-strong）。
+            check("C3b 标题栏 band 已无自己的下边框（避免双线，实测 %s）" % c["topBorderWidth"],
+                  c["topBorderWidth"] in ("0px", ""), str(c))
+            check("C3c 标题栏 band 已无自己的投影（投影已下移给横带，实测 %s）" % c["topHasShadow"],
+                  c["topHasShadow"] is False, str(c))
 
             # ★ 关键断言：线在窗口**左右两端**都存在。
             #   做法：量 band 的下边缘线，在 x = 1px 处和 x = vw-1px 处
             #   各自取「border-bottom 区域的实际像素颜色」——
             #   通过 elementFromPoint 找到 band，再核对 computed border 色。
             #   更硬的验证：把 band 底边整行截图后逐列统计「线色像素」。
+                        # ★ v1.1.108：命中测试的**测法**必须换掉。
+            #   【为什么不能用 elementFromPoint 量线】
+            #     边框（border）**不参与命中测试** —— elementFromPoint 落在
+            #     border-bottom 那 1px 上时，返回的是**它下面那一层**的元素。
+            #     实测（决定性实验）：border-bottom 加粗到 6px ⇒ 命中边界从
+            #     y=103.75 下移到 y=106；彻底去掉 border-bottom ⇒ 边界上移到
+            #     y=102.75 ⇒ 证明「边界完全由横带自身的下边框决定」，
+            #     content-scroll 并没有向上溢出（截图也证实视觉正常）。
+            #     ⇒ 用命中测试量「线在哪」必然失败，且会误判成「线被盖住」。
+            #   【正确测法】直接扫**像素**：线的像素行区间 == 横带底边 − border 宽度，
+            #     且**最左几列 / 最右几列都必须是线色**（这才是「线贯通到窗口两侧」
+            #     的真实证据；C6/C7 是全幅扫描，此处是端点独立复核）。
             c2 = page.evaluate(
                 """() => {
-                    const band = document.querySelector('.topbar-band');
+                    const band = document.querySelector('.tabbar-band');
                     const r = band.getBoundingClientRect();
                     const bw = document.body.clientWidth;
-                    const out = {};
-                    for (const [name, x] of [['left1', 1], ['right1', bw - 2], ['mid', Math.round(bw/2)]]) {
-                        const el = document.elementFromPoint(x, r.bottom - 0.5);
-                        out[name] = el ? (el.className || el.tagName) : null;
-                        out[name + '_inBand'] = el ? (el === band || band.contains(el)) : false;
-                    }
-                    return out;
+                    const cs = getComputedStyle(band);
+                    const bbw = parseFloat(cs.borderBottomWidth) || 0;
+                    return {
+                        bandBottom: +r.bottom.toFixed(2),
+                        borderBottomWidth: bbw,
+                        /* 线占据的像素行区间（从底边往上数 bbw px） */
+                        lineTop: +(r.bottom - bbw).toFixed(2),
+                        lineBottom: +r.bottom.toFixed(2),
+                        bodyW: bw,
+                    };
                 }"""
             )
-            check("C4 线左端（x=1）命中 band", c2["left1_inBand"], str(c2))
-            check("C5 线右端（x=bodyW-2）命中 band", c2["right1_inBand"], str(c2))
+            check("C4 线像素行 == 横带底边 − border 宽度（线区间 %.2f~%.2f，横带底边 %.2f）"
+                  % (c2["lineTop"], c2["lineBottom"], c2["bandBottom"]),
+                  abs(c2["lineBottom"] - c2["bandBottom"]) <= 0.6
+                  and abs((c2["bandBottom"] - c2["borderBottomWidth"]) - c2["lineTop"]) <= 0.6,
+                  str(c2))
+
+            # ★ 端点像素复核：线必须**一直画到窗口最左/最右边缘**
+            #   （旧结构的原始 bug 就是左右各断 31px / 34px）
+            try:
+                from PIL import Image
+                import base64
+                import io
+                y0 = max(0, int(c2["lineTop"]) - 1)
+                shot = page.screenshot(clip={"x": 0, "y": y0, "width": c2["bodyW"],
+                                             "height": int(c2["borderBottomWidth"]) + 2})
+                raw = shot if isinstance(shot, bytes) else base64.b64decode(shot.split(",", 1)[1])
+                img = Image.open(io.BytesIO(raw)).convert("RGB")
+                px = img.load()
+                w, h = img.size
+                line_rgb = hex2rgb(c["borderBottomColor"])
+
+                def col_has_line(x):
+                    for y in range(h):
+                        if near(px[x, y], line_rgb, 10):
+                            return True
+                    return False
+
+                left_cols = [x for x in range(min(5, w))]
+                right_cols = [x for x in range(max(0, w - 5), w)]
+                left_ok = all(col_has_line(x) for x in left_cols)
+                right_ok = all(col_has_line(x) for x in right_cols)
+                check("C4b 线贯通到窗口最左 5 列（全部有线色）", left_ok,
+                      "left_cols=%s" % left_cols)
+                check("C5 线贯通到窗口最右 5 列（全部有线色）", right_ok,
+                      "right_cols=%s" % right_cols)
+            except ImportError:
+                print("  [SKIP] C4b/C5 需要 PIL，未安装")
 
             # ★ 最硬的一条：截图后逐列统计线色像素，验证「贯通率」
             #   线在 band 下边缘的 1px（实测 bandBottom≈100.3 时线落在 y=99）。
@@ -315,22 +400,31 @@ def main():
 
             # ---------------- D. 颜色区分 ----------------
             print("\n=== D. 颜色：与内容区明显区分 ===")
+            # ⚠️ v1.1.108：分隔线在 .tabbar-band 底边 ⇒ 线色从横带取；
+            #   标题栏 band 的背景仍单独量（断言「标题栏 ≠ 标签栏 ≠ 内容区」三层色差）。
             d = page.evaluate(
                 """() => {
                     const band = document.querySelector('.topbar-band');
+                    const tabbar = document.querySelector('.tabbar-band');
                     const tabs = document.querySelector('.tabs');
                     const cs = getComputedStyle(band);
+                    const tcs = getComputedStyle(tabbar);
                     const body = getComputedStyle(document.body);
                     return {
-                        lineColor: cs.borderBottomColor,
+                        lineColor: tcs.borderBottomColor,
                         bandBg: cs.backgroundColor,
+                        tabbarBg: tcs.backgroundColor,
                         bodyBg: body.backgroundColor,
                         strongVar: getComputedStyle(document.documentElement).getPropertyValue('--border-strong').trim(),
                         borderVar: getComputedStyle(document.documentElement).getPropertyValue('--border').trim(),
-                        hasShadow: cs.boxShadow !== 'none',
+                        hasShadow: tcs.boxShadow !== 'none',
                         tabsTop: tabs ? tabs.getBoundingClientRect().top : null,
                         bandBgAlpha: (() => {
                             const m = cs.backgroundColor.match(/rgba?\\([^)]*?,\\s*([\\d.]+)\\s*\\)/);
+                            return m ? parseFloat(m[1]) : 1;
+                        })(),
+                        tabbarBgAlpha: (() => {
+                            const m = tcs.backgroundColor.match(/rgba?\\([^)]*?,\\s*([\\d.]+)\\s*\\)/);
                             return m ? parseFloat(m[1]) : 1;
                         })(),
                     };
@@ -345,6 +439,7 @@ def main():
                   "line=%s border=%s" % (d["lineColor"], d["borderVar"]))
             band_bg = hex2rgb(d["bandBg"])
             body_bg = hex2rgb(d["bodyBg"])
+            tabbar_bg = hex2rgb(d["tabbarBg"])
             # ⚠️ D3 的正确判定（v1.1.105 修正）：
             #   原来的写法 `not near(band_bg, body_bg)` 是**反的** ——
             #   band 背景被删成透明时 backgroundColor = rgba(0,0,0,0)，
@@ -358,7 +453,17 @@ def main():
             check("D3b band 背景与内容区背景有可见差异（标题栏独立成块）",
                   band_bg is not None and body_bg is not None and not near(band_bg, body_bg, 6),
                   "band=%s body=%s" % (d["bandBg"], d["bodyBg"]))
-            check("D4 band 带投影（浮在内容之上）", d["hasShadow"], str(d))
+            check("D4 标签栏横带带投影（浮在内容之上）", d["hasShadow"], str(d))
+            # ⚠️ v1.1.108 新增：标题栏与标签栏**不能同色** ——
+            #   第一版修法把横带背景也设成 --bg-elevated（白）⇒ 实测逐像素扫描
+            #   y=68~103 全是 rgb(255,255,255) ⇒ 两者融成一片白，层次完全丢失。
+            tabbar_alpha = d.get("tabbarBgAlpha", 1)
+            check("D5 标签栏横带有实色背景（不是 transparent）",
+                  tabbar_bg is not None and tabbar_alpha > 0.5 and tabbar_bg != (0, 0, 0),
+                  "tabbar=%s alpha=%s" % (d["tabbarBg"], tabbar_alpha))
+            check("D6 标题栏与标签栏底色有可见差异（不能融成一片白）",
+                  band_bg is not None and tabbar_bg is not None and not near(band_bg, tabbar_bg, 6),
+                  "标题栏=%s 标签栏=%s" % (d["bandBg"], d["tabbarBg"]))
 
             # ---------------- E. 回归 ----------------
             print("\n=== E. 回归（原有元素不许丢）===")
@@ -366,7 +471,7 @@ def main():
                 """() => {
                     const tb = document.querySelector('.topbar');
                     const tabs = document.querySelector('.tabs');
-                    const wrap = document.querySelector('.wrap:not(.topbar)');
+                    const wrap = document.querySelector('.content-scroll > .wrap');
                     const banner = document.querySelector('#updateBanner');
                     const ver = document.querySelector('#verPill');
                     const upd = document.querySelector('#tbCheckUpdate');
@@ -379,9 +484,12 @@ def main():
                         verText: ver ? ver.textContent.trim() : null,
                         hasUpdateBtn: !!upd,
                         hasTopbarRight: !!tr,
-                        tabsInWrap: tabs ? !!tabs.closest('.wrap') : false,
+                        /* ⚠️ v1.1.108：标签页现在在 .wrap.tabbar 里（横带内），
+                           不在内容区 .wrap 里 ⇒ 断言要按新归属判断 */
+                        tabsInTabbarWrap: tabs ? !!tabs.closest('.wrap.tabbar') : false,
+                        tabsInContentWrap: tabs ? !!tabs.closest('.content-scroll > .wrap') : false,
                         tabsInBand: tabs ? !!tabs.closest('.topbar-band') : false,
-                        bannerInWrap: banner ? !!banner.closest('.wrap') : false,
+                        bannerInWrap: banner ? !!banner.closest('.content-scroll > .wrap') : false,
                         bannerInBand: banner ? !!banner.closest('.topbar-band') : false,
                         wrapExists: !!wrap,
                     };
@@ -408,14 +516,96 @@ def main():
                   bool(expect_ver) and e["verText"] == expect_ver, str(e))
             check("E4 「检查更新」按钮还在", e["hasUpdateBtn"], str(e))
             check("E5 顶栏右侧容器还在", e["hasTopbarRight"], str(e))
-            check("E6 标签页仍属于内容区 .wrap（没被卷进 band）",
-                  e["tabsInWrap"] and not e["tabsInBand"], str(e))
+            check("E6 标签页在标签栏横带内（不在内容区 .wrap）",
+                  e["tabsInTabbarWrap"] and not e["tabsInContentWrap"] and not e["tabsInBand"], str(e))
             check("E7 更新横幅仍在内容区 .wrap 里",
                   e["bannerInWrap"] and not e["bannerInBand"], str(e))
 
-            # 标题栏与标签页之间必须有间距（不能贴着线）
-            gap = d["tabsTop"] - c["bandBottom"]
-            check("E8 标签页与分隔线之间有留白（>= 12px，实测 %.1fpx）" % gap, gap >= 12, "gap=%.1f" % gap)
+            # ⚠️ v1.1.108：E8 的语义已变。
+            #   【旧断言】「标签页与分隔线之间有留白 >= 12px」——
+            #     那是在 v1.1.107 结构下（标签栏在内容区 .wrap 里，
+            #     标签栏上方留 12px、标签栏下方靠 .tabs 的 margin-bottom 撑出间隔）。
+            #   【新结构】标签栏独立成 .tabbar-band（固定在顶部），
+            #     标签栏紧贴标题栏、其底边就是分隔线 ⇒ gap=0 是**预期行为**，
+            #     若这里还断言 >=12px 就是拿旧语义卡新结构（假红）。
+            #   【新语义】头部三层的分界必须清晰：
+            #     ① 标签栏紧贴横带顶边（tabs.top == tabbarBand.top）
+            #     ② 标签栏横带底边 == 分隔线（线在横带底，已由 C5b 断言）
+            #     ③ 标题栏与标签栏底色有可见差异（已在 D6 断言）
+            #   ⚠️ 旧写法 `d["tabsTop"] - c["bandBottom"]` 是**量反了**：
+            #     tabsTop = 标签栏顶部(68.34)，bandBottom = 横带底边(104.64)
+            #     ⇒ 差值恒为负（-36.3），根本不是「间距」。
+            #     正确：标签栏顶部 应等于 **横带顶部**。
+            gap = d["tabsTop"] - c["bandTop"]
+            check("E8 标签栏紧贴横带顶边（gap==0 为预期，实测 %.1fpx）" % gap,
+                  abs(gap) <= 1.0, "gap=%.1f  tabsTop=%.2f bandTop=%.2f"
+                  % (gap, d["tabsTop"], c["bandTop"]))
+
+            # ⚠️ v1.1.108 新增：内容区顶部仍须保留 v1.1.107 定的 12px 留白
+            #   （老板实机截图要求「标签栏顶部空白再小一点」→ 25.6px 收到 12px）。
+            #   ⚠️ 这条留白现在落在**内容区 .wrap 的 padding-top** 上，
+            #   不再落在标签栏上方 ⇒ 用「内容区首个可见子元素 top − 横带底边」量。
+            e2 = page.evaluate(
+                """() => {
+                    const csc = document.querySelector('.content-scroll');
+                    const wrap = csc ? csc.querySelector('.wrap') : null;
+                    const tb = document.querySelector('.tabbar-band');
+                    let firstKid = null;
+                    if (wrap) {
+                        for (const k of wrap.children) {
+                            const r = k.getBoundingClientRect();
+                            if (r.height > 0) { firstKid = k; break; }
+                        }
+                    }
+                    return {
+                        padTop: wrap ? getComputedStyle(wrap).paddingTop : null,
+                        contentTop: firstKid ? +firstKid.getBoundingClientRect().top.toFixed(2) : null,
+                        tabbarBottom: tb ? +tb.getBoundingClientRect().bottom.toFixed(2) : null,
+                    };
+                }"""
+            )
+            content_gap = (e2["contentTop"] - e2["tabbarBottom"]) if (e2["contentTop"] is not None
+                                                                 and e2["tabbarBottom"] is not None) else None
+            check("E9 内容区顶部仍保留 12px 留白（实测 %.1fpx，padTop=%s）"
+                  % (content_gap if content_gap is not None else -1, e2["padTop"]),
+                  content_gap is not None and abs(content_gap - 12.0) <= 2.0, str(e2))
+
+            # ★ 最硬的「双线」检查：截下分隔线那几行，逐行扫描 ——
+            #   正确态应该**只有一条**线色行（横带底边的 --border-strong），
+            #   若同时存在 --border（浅）行 ⇒ 就是双线（实测 y=104 #d8dee4 + y=105 #c0c8d0）。
+            try:
+                from PIL import Image
+                import base64
+                import io
+                y0 = max(0, int(c["bandBottom"]) - 6)
+                shot = page.screenshot(clip={"x": 0, "y": y0, "width": b["bodyW"], "height": 12})
+                raw = shot if isinstance(shot, bytes) else base64.b64decode(shot.split(",", 1)[1])
+                img = Image.open(io.BytesIO(raw)).convert("RGB")
+                px = img.load()
+                w, h = img.size
+                strong_line = hex2rgb(d["lineColor"])
+                old_line = hex2rgb(d["borderVar"])
+                strong_rows = []
+                old_rows = []
+                for y in range(h):
+                    s_hit = 0
+                    o_hit = 0
+                    for x in range(0, w, 7):
+                        p = px[x, y]
+                        if near(p, strong_line, 10):
+                            s_hit += 1
+                        elif near(p, old_line, 6):
+                            o_hit += 1
+                    if s_hit > w / 7 * 0.9:
+                        strong_rows.append(y + y0)
+                    if o_hit > w / 7 * 0.9:
+                        old_rows.append(y + y0)
+                check("E10 分隔线只有一行（无 --border 叠加的双线，强线行=%s 旧线行=%s）"
+                      % (strong_rows, old_rows),
+                      len(strong_rows) == 1 and len(old_rows) == 0,
+                      "强线行=%s 旧线行=%s 裁剪y0=%d" % (strong_rows, old_rows, y0))
+            except ImportError:
+                print("  [SKIP] E10 需要 PIL，未安装")
 
             # ---------------- F. 窄屏 ----------------
             print("\n=== F. 窄屏（响应式）===")
