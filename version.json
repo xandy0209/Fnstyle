@@ -1,11 +1,11 @@
 {
-  "version": "1.1.106",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.106/fnstyle_1.1.106_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.106/fnstyle_1.1.106_all.fpk",
-  "changelog": "1.1.106：按老板要求压缩顶部标题栏与信息页标签栏高度，让内容页能显示更多信息。\n\n【标题栏 100.3px → 69.3px】标题栏横带（.topbar-band）实测高 100.3px（padT 24 + h1 33.8 + sub 21.5 + padB 17.6）。压缩手段全部是「压行高与内边距」，**字号一律不动** —— 字号小了会伤可读性，也违背「简单≠简陋」的观感要求：.topbar 上下内边距 24/17.6px 收到 13/10px；h1 行高 1.6 收到 1.25；副标题行高 1.6 收到 1.35、上间距由 .15rem 收到 .05rem。\n\n【标签栏 47.3px → 36.3px】.tab 上下内边距 .65rem 收到 .42rem、行高 1.6 收到 1.35；.tabs 下边距 1.3rem 收到 .95rem。\n\n【修掉一个隐藏的盒模型缺陷】.tabs 是 flex 容器，默认 align-items:stretch ⇒ 每个 .tab 被拉伸到容器高度，而容器高度又由最高的 .tab 决定 ⇒ 形成循环依赖，凭空多出 3.9px。现已显式设为 flex-start，.tab 高度严格等于盒模型理论值（实测 35.30 / 理论 35.31），高度完全可预测。\n\n【「应用到系统」按钮不再撑高标签栏】它原先用标准 .btn 规格（高 37.2px），是 .tabs 里最高的子元素 ⇒ 把整条标签栏撑到 39.19px。现改为与标签栏齐平的 .btn.sm 规格（高 30.9px），视觉上仍是实心主色按钮。\n\n【窄屏同步压缩】≤640px 断点里 .wrap.topbar 的内边距原本比宽屏还大，导致窄屏顶栏反而更高（76.73px）。现已一并压缩，窄屏为 66.34px。\n\n【净效果】内容区起始位置由 186px 上移到 146px，**多出 40px 可视高度**。\n\n【验证】新增探针 verify/probe_compact_header.py 共 35 项断言（A 顶栏高度与行高 / B 标签栏高度与盒模型吻合 / C 内容区上移量 / D 元素回归与截断检测 / E 窄屏），全部断言「实测高度 == 盒模型理论值」以锁死 flex-stretch 回归；并断言「字号不得被压缩」（h1 ≥ 20px、tab ≥ 14px）以防用缩字号冒充压高度。反向验证 verify/verify_compact_header_revert.sh 六重全部生效：R1「恢复原内边距与行高」红 10 / R2「恢复标签栏内边距」红 5 / R3「去掉 flex-start」红 1 / R4「按钮改回标准 .btn」红 2 / R5「靠缩字号压高度」红 2 / R6「窄屏改回大内边距」红 1 ⇒ 探针不是假绿。其余功能与 v1.1.105 完全一致。",
-  "sha256": "3afb6709aaf2f4b77d4c6e64197a910521c86f58dd519848d0379fb0b2cfb089",
-  "size": 1629865,
-  "releaseDate": "2026-11-30T16:15:00+08:00",
-  "publishedAt": "2026-11-30T16:15:00+08:00",
-  "md5": "7055d5ced01772fb6af5e28d4d14f87e"
+  "version": "1.1.107",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.107/fnstyle_1.1.107_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.107/fnstyle_1.1.107_all.fpk",
+  "changelog": "1.1.107：按老板实机截图反馈做两处修正。① 压缩标签栏顶部空白：标题栏横带底边与内容区之间本来就零间距（实测 band.bottom 与 .wrap.top 同为 69.34px），那段空白全部来自内容区 .wrap 的 padding-top 1.6rem（25.6px）；现给内容区 .wrap 单独设 padding-top 12px（老板在三方案对比图中选定），标签栏顶部空白由 25.6px 压到 12px，内容区起始位置由 146.4px 上移到 132.8px，再多出 13.6px 可视高度；窄屏同步处理。② 标题栏右上角「刷新/新标签页」的图标改为与私人手册完全一致：由 15px 描边 SVG 改回 13px Unicode 字符（↻ U+21BB / ↗ U+2197），图标 display/align/右间距/渲染高度与文字字号行高、按钮内边距与盒模型均与私人手册逐项实测一致。其余功能与 v1.1.106 完全一致。",
+  "sha256": "b5bd519041024b6af91c91102bcb6604024d726bb42f07e5b6a31bdbe1f25efb",
+  "size": 1630257,
+  "releaseDate": "2026-11-30T17:01:23+08:00",
+  "publishedAt": "2026-11-30T17:01:23+08:00",
+  "md5": "06ff066ae81242d32b220b009cb9f9a3"
 }

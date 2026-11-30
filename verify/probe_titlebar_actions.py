@@ -119,7 +119,6 @@ MOCK_CHROME = """<!DOCTYPE html>
     </div>
     <div class="body"></div>
   </div>
-
   <!-- 窗口二：FnStyle（本页要注入的窗口） -->
   <div class="trim-ui__app-layout" id="win-fnstyle" style="left:20px;top:520px;width:900px;">
     <div class="trim-ui__app-layout--header">
@@ -257,19 +256,27 @@ def main():
                 const wrap = zone ? zone.querySelector('#__fnstyle_titlebar_actions__') : null;
                 const btns = wrap ? [...wrap.children].map(b => {
                   // ★ v1.1.104：按钮改为「图标 + 文字」，采集文字标签与间距
-                  const labelEl = [...b.children].find(c => c.tagName === 'SPAN');
-                  const svgEl = b.querySelector('svg');
+                  // ★ v1.1.107：图标从 15px SVG 改为 13px Unicode 字符（与私人手册同款）
+                  //    ⇒ 图标是 button 的**第一个 span**，文字标签是第二个 span
+                  const spans = [...b.children].filter(c => c.tagName === 'SPAN');
+                  const iconEl = spans[0] || null;
+                  const labelEl = spans[1] || null;
                   const lr = labelEl ? labelEl.getBoundingClientRect() : null;
-                  const sr = svgEl ? svgEl.getBoundingClientRect() : null;
+                  const ir = iconEl ? iconEl.getBoundingClientRect() : null;
+                  const ics = iconEl ? getComputedStyle(iconEl) : null;
                   return {
                     title: b.getAttribute('title'),
+                    hasIcon: !!iconEl,
+                    iconCh: iconEl ? iconEl.textContent : '',
+                    iconFontSize: ics ? ics.fontSize : '',
+                    iconLineHeight: ics ? ics.lineHeight : '',
                     hasSvg: !!b.querySelector('svg'),
                     label: labelEl ? labelEl.textContent : '',
                     labelFontSize: labelEl ? getComputedStyle(labelEl).fontSize : '',
                     labelWhiteSpace: labelEl ? getComputedStyle(labelEl).whiteSpace : '',
-                    svgW: sr ? +sr.width.toFixed(2) : 0,
-                    svgH: sr ? +sr.height.toFixed(2) : 0,
-                    gap: (lr && sr) ? +(lr.left - sr.right).toFixed(2) : null,
+                    svgW: ir ? +ir.width.toFixed(2) : 0,
+                    svgH: ir ? +ir.height.toFixed(2) : 0,
+                    gap: (lr && ir) ? +(lr.left - ir.right).toFixed(2) : null,
                     w: +b.getBoundingClientRect().width.toFixed(2),
                     h: +b.getBoundingClientRect().height.toFixed(2),
                   };
@@ -289,7 +296,14 @@ def main():
             check("[B] 按钮含「重新加载」", "重新加载" in titles, titles)
             check("[B] 按钮含「在浏览器新标签页打开」",
                   "在浏览器新标签页打开" in titles, titles)
-            check("[B] 两按钮都带 svg 图标", all(b.get("hasSvg") for b in btns), btns)
+            check("[B] 两按钮都带字符图标（非 SVG）",
+                  all(b.get("hasIcon") and not b.get("hasSvg") for b in btns), btns)
+            check("[B] 图标字符为 ↻ / ↗（与私人手册同款，U+21BB / U+2197）",
+                  [b.get("iconCh") for b in btns] == ["↻", "↗"],
+                  [b.get("iconCh") for b in btns])
+            check("[B] 图标 13px（与私人手册一致）",
+                  all(b.get("iconFontSize") == "13px" for b in btns),
+                  [(b.get("iconCh"), b.get("iconFontSize")) for b in btns])
 
             # ★ v1.1.104：按钮必须是「图标 + 文字」（老板实机截图要求与私人手册同款）
             labels = [b.get("label") for b in btns]
@@ -302,13 +316,12 @@ def main():
             check("[B] 文字不换行（nowrap）",
                   all(b.get("labelWhiteSpace") == "nowrap" for b in btns),
                   [(b.get("label"), b.get("labelWhiteSpace")) for b in btns])
-            check("[B] 图标 15×15",
-                  all(abs(b.get("svgW", 0) - 15) <= 0.5 and abs(b.get("svgH", 0) - 15) <= 0.5
-                      for b in btns),
-                  [(b.get("svgW"), b.get("svgH")) for b in btns])
             check("[B] 图标与文字间距 4px",
                   all(b.get("gap") is not None and abs(b["gap"] - 4) <= 0.6 for b in btns),
                   [(b.get("label"), b.get("gap")) for b in btns])
+            check("[B] 图标渲染高度 ≤ 14px（13px 字号，不得回退成 15px SVG）",
+                  all((b.get("svgH") or 0) <= 14.5 for b in btns),
+                  [(b.get("iconCh"), b.get("svgH")) for b in btns])
 
             # ★ 像素断言前必须确认有真实几何
             real_geo = all((b.get("w") or 0) > 0 and (b.get("h") or 0) > 0 for b in btns)
@@ -334,10 +347,13 @@ def main():
               const mr = min ? min.getBoundingClientRect() : null;
               const zr = zone.getBoundingClientRect();
               // 每个按钮的图标是否在控制组内垂直居中
+              // ★ v1.1.107：图标从 SVG 改为 Unicode 字符 span
+              //    ⇒ 不能再用 querySelector('svg') 取，改取按钮内第一个 span
               const icons = [...wrap.children].map(b => {
                 const r = b.getBoundingClientRect();
-                const sv = b.querySelector('svg');
-                const sr = sv ? sv.getBoundingClientRect() : null;
+                const spans = [...b.children].filter(c => c.tagName === 'SPAN');
+                const ic = spans[0] || null;
+                const sr = ic ? ic.getBoundingClientRect() : null;
                 return {btnTop:+r.top.toFixed(2), btnH:+r.height.toFixed(2),
                         icoH: sr ? +sr.height.toFixed(2) : 0,
                         icoMid: sr ? +((sr.top+sr.bottom)/2).toFixed(2) : 0,

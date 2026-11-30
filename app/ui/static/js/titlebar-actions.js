@@ -107,43 +107,38 @@
 
   /* ------------------------------------------------------------ 按钮构造 */
 
-  /* ⚠️⚠️ 样式必须与 PrivateBook v1.2.8 的标题栏按钮**完全一致**
-   *    （老板 2026-11-30 实机截图对照后要求：「有图标有文字」）：
-   *      · 图标 = 15px 线性 SVG（stroke=currentColor, width=1.9）
+  /* ⚠️⚠️ 样式必须与 PrivateBook v1.3.0 的标题栏按钮**完全一致**
+   *    （老板 2026-11-30 两张实机截图并排对照后要求：
+   *      「标题栏红框中的图标字体大小样式调整为与私人手册标题栏的一致」）：
+   *      · 图标 = **Unicode 字符** ⟳(&#8635;) / ↗(&#8599;)，
+   *        `display:inline-flex; align-items:center; margin-right:4px;
+   *         font-size:13px; line-height:1`  ← **13px**
    *      · 文字 = 13px，`white-space:nowrap`（不换行）
    *      · 图标与文字间距 4px
    *      · 按钮左右内边距 10px，高度与控制组同高
-   *    ⚠️ 私人手册用的是 Unicode 字符图标（&#8635; ⟳ / &#8599; ↗），
-   *       这里改用 SVG（形状更规整、跨字体不跑偏），
-   *       但**布局参数（13px 文字 / 4px 间距 / nowrap）与私人手册保持一致**。 */
-  function svgIcon(d, pathD) {
-    var NS = 'http://www.w3.org/2000/svg';
-    var svg = d.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '15');
-    svg.setAttribute('height', '15');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.9');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.display = 'inline-flex';
-    svg.style.alignItems = 'center';
-    svg.style.marginRight = '4px';
-    svg.style.flexShrink = '0';
-    var p = d.createElementNS(NS, 'path');
-    p.setAttribute('d', pathD);
-    svg.appendChild(p);
-    return svg;
+   *
+   * ★ v1.1.107 变更：**图标从 15px SVG 改回 13px Unicode 字符**。
+   *   之前 v1.1.104 以为「SVG 形状更规整」而自创了一套，
+   *   实测老板并排看两窗口时发现 FnStyle 的图标明显比私人手册大
+   *   （15px 描边 SVG vs 13px 字符）⇒ 观感不一致。
+   *   ⇒ 本实现改为与 PrivateBook v1.3.0 **逐字节同款**的字符图标，
+   *     连内联样式的属性顺序与写法都照抄，避免再出现「差一点点」。 */
+  function charIcon(d, ch) {
+    var s = d.createElement('span');
+    s.setAttribute('aria-hidden', 'true');
+    s.style.display = 'inline-flex';
+    s.style.alignItems = 'center';
+    s.style.marginRight = '4px';
+    s.style.fontSize = '13px';
+    s.style.lineHeight = '1';
+    s.style.flexShrink = '0';
+    s.textContent = ch;
+    return s;
   }
 
-  /* ⟳ 刷新：clockwise 开口圆 + 箭头 */
-  var PATH_REFRESH =
-    'M20 11a8 8 0 1 1-2.34-5.66M20 4v5h-5';
-  /* ↗ 新标签页：斜箭头 + 角标 */
-  var PATH_NEW_TAB =
-    'M7 17 17 7M9 7h8v8';
+  /* ⟳ 刷新 / ↗ 新标签页（Unicode 字符，与私人手册同款） */
+  var ICON_REFRESH = '↻';   /* &#8635; */
+  var ICON_NEW_TAB = '↗';   /* &#8599; */
 
   /* 悬停样式（一次性注入到顶层文档）。
      fnOS 原生控制按钮悬停会有底色反馈，我们的两枚按钮也补上，
@@ -177,7 +172,7 @@
     wrap.style.flexShrink = '0';
     if (zoneH > 0) wrap.style.height = zoneH + 'px';
 
-    function mkBtn(title, pathD, label, onClick) {
+    function mkBtn(title, iconCh, label, onClick) {
       var b = d.createElement('div');
       b.className = 'flex h-full items-center shrink-0 cursor-pointer px-[10px]';
       b.style.display = 'flex';
@@ -191,7 +186,7 @@
       b.setAttribute('title', title);
       b.setAttribute('role', 'button');
       b.setAttribute('tabindex', '0');
-      b.appendChild(svgIcon(d, pathD));
+      b.appendChild(charIcon(d, iconCh));
       /* 文字标签（与私人手册同款：13px / 不换行） */
       if (label) {
         var t = d.createElement('span');
@@ -217,10 +212,10 @@
       return b;
     }
 
-    wrap.appendChild(mkBtn('重新加载', PATH_REFRESH, '刷新', function () {
+    wrap.appendChild(mkBtn('重新加载', ICON_REFRESH, '刷新', function () {
       location.reload();
     }));
-    wrap.appendChild(mkBtn('在浏览器新标签页打开', PATH_NEW_TAB, '新标签页', function () {
+    wrap.appendChild(mkBtn('在浏览器新标签页打开', ICON_NEW_TAB, '新标签页', function () {
       /* 用 <a target="_blank"> 而不是 window.open ——
          window.open 会被部分浏览器/网关的弹窗拦截拦下，
          而 <a> 链接点击是用户手势 ⇒ 不触发拦截。 */

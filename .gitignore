@@ -39,3 +39,5 @@ verify/fixtures/portmock/_run/
 
 # ---- 标题栏探针的同源 harness 副本（探针自建，不入库）----
 verify/.tbar_harness/
+verify/.tbar_icon_harness/
+verify/.diag_harness/

@@ -185,6 +185,22 @@ body {
   padding: 1.6rem 1.4rem 4rem;
 }
 
+/* ⚠️ v1.1.107：老板实机截图指出「标签栏顶部的空白还可以再调小」。
+   【根因】band 底边与内容区之间本来零间距（实测 band.bottom == .wrap.top，
+     两者都是 69.34px）—— 那段空白**全部来自 .wrap 的 padding-top: 1.6rem（25.6px）**。
+     而 .wrap 是全局容器（标题栏内的 .wrap.topbar 已单独覆盖 padding），
+     直接改它的 padding-top 会波及所有限宽容器。
+
+   【修法】给**内容区**的 .wrap 单独设 padding-top，不动全局简写。
+     用 :not(.topbar) 精确排除标题栏里那个 .wrap.topbar（它有自己的覆盖规则）。
+   【取值】25.6px → 12px（老板在三方案对比图中选定 C）。
+     ⇒ 内容区起始位置由 146.4px 上移到 132.8px，**再多出 13.6px 可视高度**。
+   【保留呼吸感】12px 而非 0/8px：标签栏贴近标题栏但不粘连，
+     D(8px) 实测观感偏挤、标签栏几乎顶住分隔线。 */
+.wrap:not(.topbar) {
+  padding-top: 12px;
+}
+
 /* ------------------------------- 顶栏 -------------------------------
    ⚠️ v1.1.105：标题栏由「.wrap 内的 .topbar」改为「整幅横带 .topbar-band」。
 
@@ -337,12 +353,13 @@ body {
 .tabs {
   display: flex;
   gap: .35rem;
-  margin-bottom: 1.3rem;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   /* ⚠️ v1.1.105b：老板要求「标签栏高度也调小一些」。
      实测压缩前 .tabs 高 47.3px（.tab 高 46.3 + 下边框 1px）。
-     margin-bottom 1.3rem → .95rem（20.8px → 15.2px，省 5.6px）。 */
+     margin-bottom 1.3rem → .95rem（20.8px → 15.2px，省 5.6px）。
+     ⚠️ v1.1.107：原先这里还留着一行 `margin-bottom: 1.3rem;`（被下面的 .95rem 覆盖），
+        属纯冗余死代码 ⇒ 已删除，避免后续误读为「生效值」。 */
   margin-bottom: .95rem;
   /* ⚠️ v1.1.105b：★ **必须加 align-items:flex-start**。
      .tabs 是 flex 容器，默认 align-items:stretch ⇒ 每个 .tab 被拉伸到容器高度，
@@ -964,6 +981,11 @@ input[type="range"] {
 @media (max-width: 640px) {
   .row > label { flex: 0 0 100%; }
   .wrap { padding: 1rem .8rem 3rem; }
+  /* ⚠️ v1.1.107：窄屏同步压缩标签栏顶部空白 —— 上面 `.wrap` 的简写
+     会把 padding-top 覆盖回 1rem（16px），这里显式压到 12px，
+     与宽屏保持同一量级（宽屏 :not(.topbar) 规则特异性更高，本已生效，
+     但窄屏这里显式写一条更清晰，也不依赖特异性计算）。 */
+  .wrap:not(.topbar) { padding-top: 12px; }
   /* ⚠️ v1.1.105：标题栏内的 .wrap.topbar 要单独覆盖 ——
      否则会继承上面的 3rem 底部内边距，在标题栏下方留出一大块空洞。
      ⚠️ v1.1.105b：窄屏也要跟着压缩 —— 原值 1rem/.9rem（16/14.4px）

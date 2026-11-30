@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.1.106
+version             = 1.1.107
 display_name        = FnStyle
 desc                = 集中管理飞牛个性化设置与丰富主题库：网站标题、登录框、LOGO、壁纸、毛玻璃、任务栏等独立配置，内置多源主题库，支持一键应用到 fnOS 系统，卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog           = 1.1.106：按老板要求压缩顶部标题栏与信息页标签栏高度，让内容页能显示更多信息。① 标题栏高度由 100.3px 压到 69.3px：.topbar 上下内边距 24/17.6px 收到 13/10px，h1 行高 1.6 收到 1.25，副标题行高 1.6 收到 1.35 且上间距由 .15rem 收到 .05rem；字号一律不动（可读性优先，不靠缩字号冒充压高度）。② 标签栏高度由 47.3px 压到 36.3px：.tab 上下内边距 .65rem 收到 .42rem、行高 1.6 收到 1.35，.tabs 下边距 1.3rem 收到 .95rem。③ 修复一个隐藏的盒模型缺陷：.tabs 作为 flex 容器默认 align-items:stretch，每个 .tab 被拉伸到容器高度、而容器高度又由最高的 .tab 决定，形成循环依赖凭空多出 3.9px；现显式设为 flex-start，.tab 高度严格等于盒模型理论值。④ 「应用到系统」按钮由标准 .btn 规格改为与标签栏齐平的 .btn.sm 规格，避免它成为最高子元素把整条标签栏撑高。⑤ 窄屏断点（≤640px）同步压缩，此前窄屏内边距反而比宽屏大导致窄屏顶栏更高（76.73px），现为 66.34px。整体内容区起始位置由 186px 上移到 146px，多出 40px 可视高度。其余功能与 v1.1.105 完全一致。
-checksum              = 095295922c5fe95cbe65771a169d4523
+changelog          = 1.1.107：按老板实机截图反馈做两处修正。① 压缩标签栏顶部空白：标题栏横带底边与内容区之间本来就零间距（实测 band.bottom 与 .wrap.top 同为 69.34px），那段空白全部来自内容区 .wrap 的 padding-top 1.6rem（25.6px）；现给内容区 .wrap 单独设 padding-top 12px（老板在三方案对比图中选定），标签栏顶部空白由 25.6px 压到 12px，内容区起始位置由 146.4px 上移到 132.8px，再多出 13.6px 可视高度；窄屏同步处理。② 标题栏右上角「刷新/新标签页」的图标改为与私人手册完全一致：由 15px 描边 SVG 改回 13px Unicode 字符（↻ U+21BB / ↗ U+2197），图标 display/align/右间距/渲染高度与文字字号行高、按钮内边距与盒模型均与私人手册逐项实测一致。其余功能与 v1.1.106 完全一致。
+checksum              = 188c1b5cec4aa3bc6bc2683cb08408a4
