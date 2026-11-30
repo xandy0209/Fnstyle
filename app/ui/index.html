@@ -35,7 +35,7 @@
     </div>
     <!-- 顶栏右侧：当前版本号 + 检查更新入口 + 新页面打开 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.1.100</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.1.102</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -181,6 +181,11 @@
       <header>
         <h2><span>💾</span> 存储<span class="theme-count" id="monStoreCount">—</span></h2>
         <div class="spacer"></div>
+        <button class="btn sm" id="btnMonScan" type="button"
+                title="立即对所有硬盘做一次 SMART 巡检并入库">🔍 立即巡检</button>
+        <button class="btn sm" id="btnMonScanLog" type="button"
+                title="查看历史巡检记录"><svg class="btn-ico" viewBox="0 0 16 16"
+                aria-hidden="true"><path d="M3 8h9M8.5 4.5L12 8l-3.5 3.5"/></svg>巡检历史</button>
         <button class="btn sm icon-btn card-fold" type="button"
                 data-card-fold="mon-store" title="展开" aria-label="展开"
                 aria-expanded="false">
@@ -189,11 +194,6 @@
                   stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <button class="btn sm" id="btnMonScan" type="button"
-                title="立即对所有硬盘做一次 SMART 巡检并入库">🔍 立即巡检</button>
-        <button class="btn sm" id="btnMonScanLog" type="button"
-                title="查看历史巡检记录"><svg class="btn-ico" viewBox="0 0 16 16"
-                aria-hidden="true"><path d="M3 8h9M8.5 4.5L12 8l-3.5 3.5"/></svg>巡检历史</button>
       </header>
       <div class="body">
         <div class="mon-grid" id="monStorage">
@@ -228,6 +228,7 @@
       <header>
         <h2><span>🌡</span> 温度和散热</h2>
         <div class="spacer"></div>
+        <button type="button" class="mon-link-btn" data-sheet="temp">详情 ›</button>
         <button class="btn sm icon-btn card-fold" type="button"
                 data-card-fold="mon-thermal" title="展开" aria-label="展开"
                 aria-expanded="false">
@@ -236,7 +237,6 @@
                   stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <button type="button" class="mon-link-btn" data-sheet="temp">详情 ›</button>
       </header>
       <div class="body">
         <!-- 总览形态（对齐 fnmonitor thermal 模块：1.5fr 1fr 两栏） -->
@@ -268,6 +268,7 @@
              数值完全相同、语义重复，且把那一格撑得很挤。
              现在统一收敛到标题栏一枚胶囊，右栏两枚一并删除。 -->
         <span class="mon-head-rate" id="monPowerRate" title="电费单价"></span>
+        <button type="button" class="mon-link-btn" data-sheet="power">详情 ›</button>
         <button class="btn sm icon-btn card-fold" type="button"
                 data-card-fold="mon-energy" title="展开" aria-label="展开"
                 aria-expanded="false">
@@ -276,7 +277,6 @@
                   stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <button type="button" class="mon-link-btn" data-sheet="power">详情 ›</button>
         <!-- ⚠️ v1.1.56：按用户要求去掉标题栏的两个徽标
              （原「硬件 RAPL」来源徽标 + 原「本月预估电费」徽标），
              以及标题下的摘要行（原 #monPowerDek「此刻 X W，按电价 …」）。
@@ -327,6 +327,7 @@
       <header>
         <h2><span class="tools-ico" aria-hidden="true">🐳</span> Docker 应用发布桌面</h2>
         <span class="spacer"></span>
+        <button class="btn sm" id="btnDockerRefresh" type="button">刷新列表</button>
         <button class="btn sm icon-btn card-fold" type="button"
                 data-card-fold="tools-docker" title="收起" aria-label="收起"
                 aria-expanded="true">
@@ -335,7 +336,6 @@
                   stroke-linecap="round" stroke-linejoin="round"/>
           </svg>
         </button>
-        <button class="btn sm" id="btnDockerRefresh" type="button">刷新列表</button>
       </header>
       <div class="body">
         <div class="tools-sub">

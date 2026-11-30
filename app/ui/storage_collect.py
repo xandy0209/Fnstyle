@@ -2563,6 +2563,31 @@ class HistoryStore(object):
            （fnmonitor 用 max(tgt, cutoff) 取较晚者，靠每小时滚动归档弥补，
              但那要求归档频率 ≥ 删除频率；这里每小时清理一次，
              归档到 cutoff 才真正不丢数据。）
+
+        ⚠️⚠️ **v1.1.102：归档目标必须与删除线解耦**（实机 2026-11-29 修复）
+
+           旧写法：`archive_daily(cutoff)`，cutoff = now - 7 天（保留期）。
+           ⇒ 归档区间 = [水位线, cutoff 向上取整到自然日)。
+           ⇒ **应用装不满 7 天时，这个区间是空的 ⇒ 归档永远不启动。**
+
+           实机证据（FnStyle 2026-11-27 23:39 才装上）：
+             · daily_summary **0 行**
+             · meta.daily_archived_until = 2026-11-23 00:00（老库遗留值）
+             · cutoff(now-7d) 向上取整 = 2026-11-23 00:00 ⇒ 区间为空
+             · 每天汇总全靠 daily_rows() 的**实时尾段**现算
+
+           实时尾段本身没错，但有两个真问题：
+             ① 尾段每次都要扫 metrics 全量原始点（保留 7 天 = 上万点）⇒ 越用越慢；
+             ② `_integrate_points` 消费 `kwh@HH` 小时桶，实时尾段**不产小时桶**
+                ⇒ 谷/平拆分在尾段区间拿不到分桶数据。
+
+           **修法**：归档目标取 `max(cutoff, 今天00:00)` ——
+             · 已结束的**完整自然日**全部入档（11/27、11/28）；
+             · 今天仍留在 metrics，由实时尾段负责 ⇒ **不重复计算**；
+             · 水位线推进到今天 00:00 ⇒ daily_rows 的 tail_start = 今天 00:00
+               ⇒ 归档段与尾段**无缝衔接**。
+           ★ 归档值与实时尾段值的口径一致性由 `verify/repro_archive_stall.py`
+             的 D 段守护（偏差 ≤ 1%）—— 否则切换那天柱子高度会突变。
         """
         if not self.db_path:
             return 0
@@ -2572,7 +2597,15 @@ class HistoryStore(object):
             # ⚠️ 先归档再删：archive_daily 自己开连接，必须在删除事务之外调用，
             #    否则同一个库上并发写会撞 SQLite 锁。
             try:
-                self.archive_daily(cutoff)
+                # ⚠️ v1.1.102：归档目标与**删除线**解耦 ——
+                #    归档的语义是「把已结束的完整自然日沉淀进 daily_summary」，
+                #    不该被「保留期 7 天」绑架。取 max(cutoff, 今天00:00)：
+                #      · cutoff 更早（应用装不满 7 天）⇒ 归档到今天00:00
+                #      · cutoff 更晚（老库）⇒ 仍按 cutoff 归档，保证
+                #        「凡是删掉的都已进 daily_summary」
+                today0 = self._day_start(time.time())
+                archive_target = max(float(cutoff), float(today0))
+                self.archive_daily(archive_target)
             except Exception:
                 pass
             # ⚠️ v1.1.62：删除边界必须**不晚于**归档水位线。

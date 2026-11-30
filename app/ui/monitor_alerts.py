@@ -468,46 +468,46 @@ def evaluate_with_status(snapshot):
         if lv:
             alerts.append(_mk("mem", mem, lv, thr, "%"))
 
-    # ---- 存储容量（取最大的一盘 / 一池，不取平均）----
-    cap, cap_name = _worst_capacity(snapshot)
-    if cap is not None:
-        measured.add("cap")
-        w = thv("capWarn", 85)
-        c = thv("capCrit", 95)
-        lv, thr = _level_of(cap, w, c)
+    # ---- 存储容量（★ v1.1.101：逐对象判定，各自去抖）----
+    #   旧实现只取「最高的那一个」⇒ vol1 推过就把 vol2 也压住了。
+    #   现在每个对象各判各的：vol1 90% ⇒ 一条；vol2 20% ⇒ 不报。
+    #   ⚠️ 盘与同一池是同一物理对象 ⇒ 已去重（见 _all_capacities）。
+    cw = thv("capWarn", 85)
+    cc = thv("capCrit", 95)
+    for cname, cpct, ckind in _all_capacities(snapshot):
+        measured.add("cap|%s" % cname)
+        lv, thr = _level_of(cpct, cw, cc)
         if lv:
-            a = _mk("cap", cap, lv, thr, "%")
-            if cap_name:
-                a["text"] = "存储容量 %s 占用 %.1f%%，已达%s门限 %g%%" % (
-                    cap_name, cap, LEVEL_LABEL[lv], thr)
+            a = _mk("cap", cpct, lv, thr, "%", subkey=cname,
+                    text="存储容量 %s%s 占用 %.1f%%，已达%s门限 %g%%" % (
+                        ckind, cname, cpct, LEVEL_LABEL[lv], thr))
             alerts.append(a)
 
-    # ---- 系统温度（取所有测点里最高的那个）----
-    tmax, tname = _max_temp(snapshot)
-    if tmax is not None:
-        measured.add("temp")
-        w = thv("tempWarn", 60)
-        c = thv("tempCrit", 75)
-        lv, thr = _level_of(tmax, w, c)
+    # ---- 系统温度（★ v1.1.101：逐**物理对象**判定，不再合并成一个 temp）----
+    #   旧实现把所有测点合并成一个 temp ⇒ CPU 推过就把主板一起压制，
+    #   老板的主板 70℃ 永远等不到自己的告警。
+    #   现在按对象拆：处理器 / 主板 / 其它传感器 各判各的、各自去抖。
+    tw = thv("tempWarn", 60)
+    tc = thv("tempCrit", 75)
+    for grp, tval, twho in _temp_groups(snapshot):
+        measured.add("temp|%s" % grp)
+        lv, thr = _level_of(tval, tw, tc)
         if lv:
-            a = _mk("temp", tmax, lv, thr, "℃")
-            if tname:
-                a["text"] = "系统温度 %s %.1f℃，已达%s门限 %g℃" % (
-                    tname, tmax, LEVEL_LABEL[lv], thr)
+            a = _mk("temp", tval, lv, thr, "℃", subkey=grp,
+                    text="系统温度 %s %s %.1f℃，已达%s门限 %g℃" % (
+                        grp, twho, tval, LEVEL_LABEL[lv], thr))
             alerts.append(a)
 
-    # ---- 硬盘温度（逐盘取最高）----
-    dtmax, dtname = _max_disk_temp(snapshot)
-    if dtmax is not None:
-        measured.add("diskTemp")
-        w = thv("diskTempWarn", 50)
-        c = thv("diskTempCrit", 58)
-        lv, thr = _level_of(dtmax, w, c)
+    # ---- 硬盘温度（★ v1.1.101：逐盘判定，各自去抖）----
+    dw = thv("diskTempWarn", 50)
+    dc = thv("diskTempCrit", 58)
+    for dname, dval in _disk_temps(snapshot):
+        measured.add("diskTemp|%s" % dname)
+        lv, thr = _level_of(dval, dw, dc)
         if lv:
-            a = _mk("diskTemp", dtmax, lv, thr, "℃")
-            if dtname:
-                a["text"] = "硬盘温度 %s %.1f℃，已达%s门限 %g℃" % (
-                    dtname, dtmax, LEVEL_LABEL[lv], thr)
+            a = _mk("diskTemp", dval, lv, thr, "℃", subkey=dname,
+                    text="硬盘温度 %s %.1f℃，已达%s门限 %g℃" % (
+                        dname, dval, LEVEL_LABEL[lv], thr))
             alerts.append(a)
 
     # ---- 硬盘健康（SMART 判定，**逐盘**，含 warn 级计数）----
@@ -536,7 +536,14 @@ def _level_of(value, warn, crit):
     return None, None
 
 
-def _mk(mkey, value, level, threshold, unit):
+def _mk(mkey, value, level, threshold, unit, subkey="", text=None):
+    """构造一条告警。
+
+    ★ v1.1.101：新增 `subkey` = **对象维度**（哪个处理器/哪块盘/哪个传感器）。
+       去抖键是 `(metric, subkey, level)` 三级 ⇒
+       「处理器温度推过了」不再压制「主板温度」——
+       这正是老板要的「不同对象 + 不同类型 分别计静默期」。
+    """
     m = METRIC_BY_KEY.get(mkey, {})
     return {
         "metric": mkey,
@@ -545,10 +552,213 @@ def _mk(mkey, value, level, threshold, unit):
         "value": round(float(value), 2),
         "unit": unit,
         "threshold": threshold,
-        "text": "%s %.1f%s，已达%s门限 %g%s" % (
+        "subkey": subkey or "",
+        "text": text or ("%s %.1f%s，已达%s门限 %g%s" % (
             m.get("label", mkey), float(value), unit,
-            LEVEL_LABEL[level], threshold, unit),
+            LEVEL_LABEL[level], threshold, unit)),
     }
+
+
+# --------------------------------------------------------------------------
+# ★ v1.1.101：温度按**物理对象**归并
+# --------------------------------------------------------------------------
+# 实机温度测点（NAS 实测 2026-11-29）：
+#   acpitz(acpi) / acpitz 1(acpi) / x86_pkg_temp(cpu) / Package id 0(cpu)
+#   / Core 0~3(coretemp)  —— 全部是 66~70℃ 的**同一批物理传感器**，
+#   多个名字指向同一颗 CPU / 同一块主板。
+#   ⇒ 若逐测点各出一条告警，同一个物理量会刷出 6~10 条 ⇒ 必须归并。
+#
+# 归并规则（按 type 字段，缺失时按 name 猜）：
+#   type=cpu  / name 含 Core/Package/pkg  → 「处理器」
+#   type=acpi / name 含 acpitz / mbTemp    → 「主板」
+#   其它                                     → 「其它传感器」
+#   type=disk                                → 归 diskTemp 指标（不进 temp）
+TEMP_GROUP_CPU = "处理器"
+TEMP_GROUP_MB = "主板"
+TEMP_GROUP_OTHER = "其它传感器"
+
+
+def _temp_group(t):
+    """判断一个温度测点属于哪个物理对象。返回组名，或 None（表示归 diskTemp）。
+
+    ⚠️ v1.1.101：名字匹配必须**精确**，不能用子串包含。
+       旧写法 `"mb" in name` 会把 `ambient`（环境温度）、`SMBus`
+       这类测点误判成「主板」⇒ 主板组被灌进无关温度 ⇒ 告警数值失真。
+    """
+    name = (t.get("name") or "").lower()
+    typ = (t.get("type") or "").lower()
+    chip = (t.get("chip") or "").lower()
+    if typ == "disk" or chip == "drivetemp":
+        return None                      # 硬盘温度走 diskTemp 指标
+    if typ == "cpu" or chip == "coretemp" \
+            or name in ("core 0", "core 1", "core 2", "core 3") \
+            or name.startswith("core ") or name.startswith("package") \
+            or "pkg" in name or "x86_pkg" in name:
+        return TEMP_GROUP_CPU
+    if typ in ("acpi", "board", "pch") or name == "acpitz" \
+            or name.startswith("acpitz") or name in ("mb", "mobo", "board",
+                                                     "mainboard"):
+        return TEMP_GROUP_MB
+    return TEMP_GROUP_OTHER
+
+
+def _temp_groups(snapshot):
+    """把温度测点按物理对象归并，返回 [(对象名, 最高温, 测点名), ...]。
+
+    ⚠️ 每个对象**只取该组内的最高温** —— 同一对象多个测点值不同属正常
+       （Core 0~3 各有温差），取最高才不会被平均值稀释。
+    ⚠️ 主板以 `mbTemp` 为准（fnOS 直接给的板温）；没有 mbTemp 时
+       才用 acpi 组测点兜底。
+    """
+    temp = snapshot.get("temp") or {}
+    best = {}        # 对象名 -> (值, 测点名)
+
+    def put(grp, val, who):
+        if grp is None or val is None:
+            return
+        cur = best.get(grp)
+        if cur is None or val > cur[0]:
+            best[grp] = (val, who)
+
+    for t in (temp.get("temps") or []):
+        v = _num(t.get("value"))
+        if v is None:
+            continue
+        put(_temp_group(t), v, t.get("name") or t.get("type") or "")
+
+    mb = _num(temp.get("mbTemp"))
+    if mb is not None:
+        put(TEMP_GROUP_MB, mb, "主板")
+        # mbTemp 缺失时 acpi 组已通过 temps 进来了；mbTemp 存在时以它为准
+        if best.get(TEMP_GROUP_MB) and best[TEMP_GROUP_MB][0] < mb:
+            best[TEMP_GROUP_MB] = (mb, "主板")
+
+    return [(k, v[0], v[1]) for k, v in best.items()]
+
+
+def _disk_temps(snapshot):
+    """逐盘返回硬盘温度。返回 [(盘名, 温度), ...]。
+
+    ★ v1.1.101：逐盘独立判定 ⇒ 每块盘各自去抖，
+       sda 超温不会压制 sdb 的告警。
+
+    ⚠️ 硬盘温度在快照里有**两个来源**，必须合并（实机证据 2026-11-29）：
+       ① `snapshot["temp"]["disks"][i]["temp"]` —— 来自 SMART / sysfs
+          （storage_collect.collect_disks_detail 写的）。
+       ② `snapshot["temp"]["temps"][j]` —— type=disk / chip=drivetemp 的
+          hwmon 测点（monitor_collect._hwmon_sensors 写的）。
+       实机两者都在：sda 29 / sdb 30（SMART）vs sda 29.0 / sdb 29.0（hwmon），
+       同一颗盘的同一个传感器，只是取值路径与取整不同。
+
+       ⇒ 同一块盘取**两个来源的较大值**：
+         超温告警宁可保守（取高），漏报比误报危险；
+         且 v1.1.99 的「只升不降」去抖保证 1℃ 的取整差不会造成重复推送。
+    """
+    temp = snapshot.get("temp") or {}
+    best = {}        # 盘名 -> 温度
+
+    def put(name, val):
+        if not name or val is None:
+            return
+        cur = best.get(name)
+        if cur is None or val > cur:
+            best[name] = val
+
+    # ① SMART / sysfs（权威值，来自 storage 板块）
+    for d in (temp.get("disks") or []):
+        v = _num(d.get("temp"))
+        if v is None:
+            v = _num(d.get("value"))
+        if v is None:
+            continue
+        put(d.get("name") or d.get("dev") or "", v)
+
+    # ② hwmon drivetemp 测点
+    for t in (temp.get("temps") or []):
+        if _temp_group(t) is not None:
+            continue          # 不是磁盘测点
+        v = _num(t.get("value"))
+        if v is None:
+            continue
+        put(t.get("name") or t.get("type") or "", v)
+
+    return [(k, best[k]) for k in sorted(best)]
+
+
+def _all_capacities(snapshot):
+    """逐对象返回容量占用。返回 [(对象名, 百分比, 对象类型), ...]。
+
+    ★ v1.1.101：不再只取最大值 —— 每个对象独立判定、独立去抖。
+
+    ⚠️⚠️ **盘与卷要去重**（实机证据 2026-11-29）：
+       实机 sdc 的 mounts=['/vol3']、vol=3、percent=84.9，
+       而存储池 vol3 的 percent=85 —— **两者是同一份数据的两个视角**
+       （盘上挂的那个卷 / 池）。
+       若都当成独立对象 ⇒ 同一次容量告警会推**两条**内容几乎相同的消息
+       （"存储容量 sdc 占用 84.9%" 与 "存储容量 vol3 占用 85%"）。
+
+       去重判据：**挂载点**。
+         盘 d 若挂着某个池的挂载点（d.mounts 里含 "/volN"，
+         或 d.vol == N），且该池 percent 与盘 percent 差值 ≤ 0.5%
+         ⇒ 判定为同一对象，**只保留池**（池是用户看得懂的语义）。
+       差值 > 0.5% ⇒ 是不同东西（如 sdb 同时挂 "/" 与 "/vol1"，
+         它的 percent 是所有挂载点合计，与 vol1 单池不同）⇒ 各自独立。
+    """
+    storage = snapshot.get("storage") or {}
+    disks = []
+    for d in (storage.get("disks") or []):
+        p = _num(d.get("percent"))
+        if p is None:
+            continue
+        disks.append({
+            "name": d.get("name") or d.get("dev") or "",
+            "percent": p,
+            "mounts": [str(m) for m in (d.get("mounts") or [])],
+            "vol": d.get("vol"),
+        })
+    vols = []
+    for v in (storage.get("volumes") or []):
+        p = _num(v.get("percent"))
+        if p is None:
+            continue
+        vols.append({
+            "name": v.get("name") or "",
+            "percent": p,
+            "path": v.get("path") or ("/vol%s" % (v.get("name") or "")),
+        })
+
+    # 盘 → 池 的归属映射（按挂载点）
+    vol_by_path = {}
+    for v in vols:
+        if v["path"]:
+            vol_by_path[v["path"]] = v
+
+    out = []
+    for d in disks:
+        owner = None
+        for mp in d["mounts"]:
+            v = vol_by_path.get(mp)
+            if v and abs(d["percent"] - v["percent"]) <= 0.5:
+                owner = v
+                break
+        if owner is None:
+            # 退路：用 d.vol 字段（盘所属存储空间编号）兜底匹配
+            for v in vols:
+                if v["name"] == "vol%s" % (d.get("vol") or "") and \
+                        abs(d["percent"] - v["percent"]) <= 0.5:
+                    owner = v
+                    break
+        if owner is not None:
+            # 这块盘承载着某个池 ⇒ 由**池**代表这个对象（语义更贴近用户认知）
+            # ⚠️ 这里**必须跳过盘**，否则同一次容量告警会推两条
+            #    （"存储容量 sdc 占用 84.9%" + "存储容量 vol3 占用 85%"）。
+            continue
+        out.append((d["name"], d["percent"], "盘"))
+
+    for v in vols:
+        out.append((v["name"], v["percent"], "存储池"))
+
+    return out
 
 
 def _worst_capacity(snapshot):

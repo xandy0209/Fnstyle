@@ -1,11 +1,11 @@
 {
-  "version": "1.1.100",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.100/fnstyle_1.1.100_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.100/fnstyle_1.1.100_all.fpk",
-  "changelog": "1.1.100：修复「自动更新清单解析串位」—— changelog 多行导致版本号/哈希字段被污染。\n\n【现象】v1.1.99 装到 NAS 后，/api/version 返回的 latest 是**整段 changelog 文本**、sha256 是换行后的乱码、downloadUrl 里也混进了 changelog。\n【影响】自动更新的 **sha256 校验必然失败** ⇒ 用户点「检查更新」能看到版本号，但真正下载+校验那一步会挂 ⇒ 更新功能实际不可用。\n【根因】index.cgi 的 parse_remote() 用 **TAB 分隔**把 5 个字段拼成**单行**输出：\n  · ① version\n  · ② downloadUrl\n  · ③ releaseDate\n  · ④ changelog ← **老板要求的详尽 changelog 满是换行**\n  · ⑤ sha256\n  changelog 里只要有一个换行，这行就被拆成多行 ⇒ shell 侧 cut -f4 只取到第一行，**后面的行串到后面的字段** ⇒ 字段整体错位。\n【修复】parse_remote() 改为**逐字段 base64 编码、一行一个**（5 行）⇒ 任意内容（换行 / TAB / 引号）都不会串位；parse_manifest() 相应改为按行取 + base64 -d 解码。\n【顺带】① parse_remote 增加对 url 字段的兜底（原先只认 downloadUrl）；② version.json 补上 releaseDate 字段（原先只有 publishedAt，导致发布日期取不到）。\n【验证】新增 verify/probe_version_parse.py（21 项，含从 index.cgi 里抠出真实函数体执行的行为断言 + 「TAB 法确实会串位」的反向验证）；verify/verify_update_check.py 增加场景 ⑤（多行 changelog 端到端），22/22 通过。\n\n【未改动】告警静默期、监控页卡片折叠、图片与壁纸默认路径三项功能与 v1.1.99 完全一致。",
-  "sha256": "79d645c00630ec688743fb307f20dcbb51467cc660cf6efbf45b12a743d67056",
-  "size": 1618930,
-  "releaseDate": "2026-11-29T19:30:00+08:00",
-  "publishedAt": "2026-11-29T19:30:00+08:00",
-  "md5": "55a1eab687a14aba781b213165a87cb1"
+  "version": "1.1.102",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.102/fnstyle_1.1.102_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.102/fnstyle_1.1.102_all.fpk",
+  "changelog": "1.1.102：修复「每日归档停摆」—— 归档目标与保留期解耦，已结束的完整自然日全部入 daily_summary。\n\n【现象】实机「近 3 天用电」柱状图：11/28 显示「数据 0.39 小时」（几乎没数据），11/22~11/26 全空。查 storage.db 发现 **daily_summary 归档表 0 行**、meta.daily_archived_until = 2026-11-23 00:00。\n【根因】cleanup() 每小时调 archive_daily(cutoff)，而 cutoff = now - 7 天（保留期删除线）⇒ 归档区间 = [水位线, cutoff 向上取整到自然日) = [11-23 00:00, 11-23 00:00) = **空区间** ⇒ 一行都归档不进去。也就是说归档的启动条件被「保留期 7 天」绑架了：归档表是「删除原始点前的保险」，可 7 天内不删任何东西 ⇒ 保险永远不启动。\n【连带问题】每天汇总只能靠 daily_rows() 的**实时尾段**现算：① 尾段每次都要扫 metrics 全量原始点（保留 7 天 = 上万点）⇒ 越用越慢；② _integrate_points 消费 kwh@HH 小时桶，而实时尾段**不产小时桶** ⇒ 谷/平拆分在尾段区间拿不到分桶数据。\n【本次修复】归档目标与**删除线解耦**：archive_target = max(cutoff, 今天00:00)。· 已结束的**完整自然日**全部入档（实机 11/27、11/28）；· 今天仍留在 metrics，由实时尾段负责 ⇒ **不重复计算**；· 水位线推进到今天 00:00 ⇒ daily_rows 的 tail_start = 今天 00:00 ⇒ 归档段与尾段**无缝衔接**。★ 归档值与实时尾段值的口径一致性由新脚本 D 段守护（偏差 ≤1%），否则切换那天柱子高度会突变。\n【顺带修掉】verify/verify_power_daily.py 两处**时间敏感**断言：① 老库 cutoff 原来只在 hour<1 时才挪到正午 ⇒ 晚上跑测试 cutoff 落在 23 点、恰好凑满 24 个桶 ⇒ 测不出「残缺半天」，改为恒定落正午；② 「本月预计电费 ≠ 已用电费」原来用固定阈值 0.5 元 ⇒ **月末必假红**（23:39 时预计 1.52 / 已用 1.14，差 0.38），改为与「本月剩余时间 × 平均功率 × 单价」挂钩。\n【验证】新增 verify/repro_archive_stall.py（20 项，含 A 段走真实 cleanup() 路径复现根因、D 段口径一致性、E 段水位线纪律、F 段幂等、G 段老库水位线兼容）；**两条反向验证**：撤掉归档解耦实现 ⇒ A 段立即 FAIL（before=0 after=0）；注入原单位 bug（3.6e6→3.6e9）⇒ 3 项立即 FAIL。\n【本地全量回归】每日用电 62/0、告警维度 39/0、告警通知 162/0、存储采集 120/0、监控概览 292/0、监控历史 44/0、阈值 44/0、版本解析 25/0、更新检查 22/0、电价模型 62/0、巡检闭环 32/0、折叠按钮 17/0、卡片折叠 68/0、归档复现 20/0 —— 全部通过。\n【未改动】归档表的存储格式、daily_rows 的读取口径、告警体系、卡片折叠逻辑（老板明确「那就不动」）、其余功能与 v1.1.101 完全一致。",
+  "sha256": "396e602afb1f27f61aa2c8b5c2971d46eaae4f1e0eed5b1ef4a8492ec392ff3a",
+  "size": 1622073,
+  "releaseDate": "2026-11-29T23:52:00+08:00",
+  "publishedAt": "2026-11-29T23:52:00+08:00",
+  "md5": "ebab859392126070ce20f9432c19431c"
 }

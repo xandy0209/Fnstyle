@@ -89,9 +89,12 @@ def build_legacy_store(points_per_day=48, days=12, watts=30.0):
     # cutoff = now - 7 天（v1.1.61 的保留期删除线），落在一天中间。
     # 万一 now 恰好在日界附近，就把 cutoff 挪到当天 13:00，保证是「半天」。
     cutoff = now - 7 * 86400
-    lt_cut = time.localtime(cutoff)
-    if lt_cut.tm_hour < 1:
-        cutoff = store._day_start(cutoff) + 13 * 3600
+    # ⚠️ v1.1.102：cutoff 必须**恒定落在正午**。
+    #   旧写法只在 `tm_hour < 1` 时才挪到 13:00 ⇒ 晚上跑测试（比如 23:39）
+    #   cutoff 就落在 23 点 ⇒ 归档出 00:00–23:xx 共 **24 个**小时桶
+    #   ⇒ 恰好凑满 24 桶，测不出「残缺半天」，测试变成假绿/假红不定。
+    #   恒定挪到 13:00 ⇒ 只有 13 个桶 ⇒ 残缺特征稳定可测（与跑测时刻无关）。
+    cutoff = store._day_start(cutoff) + 13 * 3600
 
     # 模拟 v1.1.61 的 archive_daily(cutoff)：归档 [day_start(now-400d), cutoff)
     conn = store._connect(write=True)
@@ -251,9 +254,18 @@ def main():
                       s['month_proj_kwh'] * pr) < 0.02,
                   '%.2f vs %.4f' % (s['month_proj_yuan'],
                                     s['month_proj_kwh'] * pr))
+            # ⚠️ v1.1.102：判据必须与「本月剩余时间」挂钩，不能用固定阈值。
+            #   旧写法 `差值 > 0.5 元` 是**月末敏感**的：月底剩余时间只剩几小时
+            #   ⇒ 预计值天然接近已用值（实测 23:39 时 预计 1.52 / 已用 1.14，
+            #   差 0.38 < 0.5）⇒ 测试在月末必假红、与产品无关。
+            #   正解：差值应 ≈ 平均功率 × 剩余时间 × 单价，
+            #   再给一个宽松下限（至少要「不相等」）。
+            expect_diff = s['avg_w'] * remain_secs / 3.6e6 * pr
             check('本月预计电费 ≠ 本月已用电费（修复前两者几乎相等）',
-                  abs(s['month_proj_yuan'] - s['month_yuan']) > 0.5,
-                  '预计 %.2f vs 已用 %.2f' % (s['month_proj_yuan'], s['month_yuan']))
+                  abs(s['month_proj_yuan'] - s['month_yuan']) > max(0.02, expect_diff * 0.3),
+                  '预计 %.2f vs 已用 %.2f（剩余 %.1f 小时，期望差 ≈ %.2f）'
+                  % (s['month_proj_yuan'], s['month_yuan'],
+                     remain_secs / 3600.0, expect_diff))
     else:
         check('本月预计有值', False, 'month_proj_kwh 为空（本月已用为 0 时不推算）')
 

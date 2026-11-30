@@ -5857,9 +5857,18 @@ html.mon-scroll-lock body {
 .tools-ico { font-size: 1.05rem; line-height: 1; }
 
 /* ------------------------------ 折叠 / 展开 ------------------------------ */
+/* ★ v1.1.101：折叠钮改到标题行**最后**（老板要求「放到标题行最后显示」）。
+   它与同行其它按钮（文字按钮 .btn.sm，高度由 padding+行高决定）
+   原本不等高（实测 26.59px vs 30.91px，差 4.32px）⇒ 视觉上不在一条基线上。
+   修法：align-self: stretch 让它跟同一 header 里最高的兄弟等高，
+        再用 flex 居中把图标垂直摆正。 */
 .btn.icon-btn.card-fold {
   padding: .3rem .45rem;
   line-height: 0;
+  align-self: stretch;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .btn.icon-btn.card-fold .fold-ico {
   width: 15px;

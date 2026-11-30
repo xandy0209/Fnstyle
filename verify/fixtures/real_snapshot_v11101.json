@@ -1,0 +1,58 @@
+{
+  "_comment": "★ v1.1.101：实机真实快照（NAS 实测 2026-11-29 19:2x，9910 端口 /api/monitor）。用途：告警「对象+类型」维度去重的**回归基准**。禁止手改 —— 改了就不是实机数据了。",
+  "_source": "http://127.0.0.1:9910/api/monitor (NAS 实机)",
+  "_captured": {
+    "cpu": {"percent": 12.4},
+    "mem": {"percent": 41.8},
+    "temp": {
+      "available": true,
+      "cpuTemp": 68.0,
+      "mbTemp": 69.0,
+      "temps": [
+        {"name": "acpitz", "chip": "thermal", "value": 69.0, "type": "acpi"},
+        {"name": "x86_pkg_temp", "chip": "thermal", "value": 68.0, "type": "cpu"},
+        {"name": "acpitz", "chip": "thermal", "value": 69.0, "type": "acpi"},
+        {"name": "x86_pkg_temp", "chip": "thermal", "value": 68.0, "type": "cpu"},
+        {"name": "acpitz 1", "chip": "acpitz", "value": 69.0, "type": "acpi"},
+        {"name": "Package id 0", "chip": "coretemp", "value": 69.0, "type": "cpu"},
+        {"name": "Core 0", "chip": "coretemp", "value": 69.0, "type": "cpu"},
+        {"name": "Core 1", "chip": "coretemp", "value": 69.0, "type": "cpu"},
+        {"name": "Core 2", "chip": "coretemp", "value": 69.0, "type": "cpu"},
+        {"name": "Core 3", "chip": "coretemp", "value": 69.0, "type": "cpu"},
+        {"name": "sda", "chip": "drivetemp", "value": 29.0, "type": "disk"},
+        {"name": "sdc", "chip": "drivetemp", "value": 29.0, "type": "disk"},
+        {"name": "sdb", "chip": "drivetemp", "value": 29.0, "type": "disk"}
+      ],
+      "disks": [
+        {"name": "sda", "percent": 6.9, "temp": 29, "vol": 2,
+         "mounts": ["/vol2"], "grade": "ok", "health": "PASSED"},
+        {"name": "sdb", "percent": 31.7, "temp": 30, "vol": 1,
+         "mounts": ["/boot/efi", "/", "/vol1"], "grade": "ok", "health": "PASSED"},
+        {"name": "sdc", "percent": 84.9, "temp": 29, "vol": 3,
+         "mounts": ["/vol3"], "grade": "ok", "health": "PASSED"}
+      ]
+    },
+    "storage": {
+      "volumes": [
+        {"name": "vol3", "path": "/vol3", "total": 2000259383296, "percent": 85},
+        {"name": "vol2", "path": "/vol2", "total": 499969425408, "percent": 7},
+        {"name": "vol1", "path": "/vol1", "total": 58773143552, "percent": 48}
+      ],
+      "filesystems": [
+        {"mount": "/fs", "device": "trimafs", "percent": 69},
+        {"mount": "/vol3", "device": "/dev/mapper/trim_f3c4...-0", "percent": 85},
+        {"mount": "/vol2", "device": "/dev/mapper/trim_7294...-0", "percent": 7},
+        {"mount": "/", "device": "/dev/sdb2", "percent": 18},
+        {"mount": "/vol1", "device": "/dev/mapper/trim_f33d...-0", "percent": 48}
+      ],
+      "disks": [
+        {"name": "sda", "percent": 6.9, "temp": 29, "vol": 2,
+         "mounts": ["/vol2"], "grade": "ok", "health": "PASSED"},
+        {"name": "sdb", "percent": 31.7, "temp": 30, "vol": 1,
+         "mounts": ["/boot/efi", "/", "/vol1"], "grade": "ok", "health": "PASSED"},
+        {"name": "sdc", "percent": 84.9, "temp": 29, "vol": 3,
+         "mounts": ["/vol3"], "grade": "ok", "health": "PASSED"}
+      ]
+    }
+  }
+}
