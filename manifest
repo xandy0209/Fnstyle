@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.1.104
+version             = 1.1.105
 display_name        = FnStyle
 desc                = 集中管理飞牛个性化设置与丰富主题库：网站标题、登录框、LOGO、壁纸、毛玻璃、任务栏等独立配置，内置多源主题库，支持一键应用到 fnOS 系统，卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog           = 1.1.104：按老板实机截图反馈调整窗口标题栏按钮样式。① 标题栏「刷新」「新标签页」两枚按钮由纯图标改为「图标 + 文字」，与 PrivateBook v1.2.8 完全同款（15px 线性 SVG 图标 + 13px 文字，图标与文字间距 4px，文字 nowrap 不换行）。② 删除内容页顶栏右侧的「↗ 在新页面打开」箭头按钮（#tbOpenExternal），因其与标题栏「新标签页」功能重复；同时清理其 JS 绑定与 .ext-ico 死样式。③ 补齐两处漏改的版本号（app/ui/static/js/app.js 的 APP_VERSION、app/ui/monitor_collect.py 的 COLLECT_VERSION 仍停留在 1.1.102，导致页面版本胶囊显示旧版本号）。其余功能与 v1.1.103 完全一致。
-checksum              = 9db12be1402af66e7866d7bbe7840622
+changelog           = 1.1.105：按老板实机截图反馈修复标题栏底部分隔线不贯通、区分度不足的问题。① 根因定位：分隔线原挂在 .topbar 上，而 .topbar 被包在 .wrap（max-width:1180px + padding:1.4rem）内，导致线只覆盖内容盒宽度，实测左右各断 31px / 34px。② 改为整幅横带结构 header.topbar-band（body 直接子级、铺满视口），分隔线挂到 band 上，天然拉通全窗，与窗口宽度无关；做法参照 PrivateBook v1.3.0 的 .topbar-band 同款方案。③ 分隔线颜色由 --border 改为 --border-strong（浅色 #c0c8d0 / 深色 #3d444d），并为 band 加独立背景色与 1px 投影，使标题栏与下方内容页形成明显分区。④ 标题栏内 .wrap.topbar 单独覆盖内边距，避免继承 .wrap 的 4rem 底部留白造成标题栏下方空洞；窄屏断点同步处理。其余功能与 v1.1.104 完全一致。
+checksum              = b87d9395d27a9d0763184658fd7e243f

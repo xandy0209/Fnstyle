@@ -12,6 +12,10 @@
 
   --border:        #30363d;
   --border-strong: #3d444d;
+  /* ---- 标题栏横带（v1.1.105）----
+     标题栏底部分隔线的投影：深色下压出「浮在内容之上」的层次，
+     浅色下用极淡的灰避免发脏。 */
+  --band-shadow:   0 1px 3px rgba(0, 0, 0, .22);
 
   --text-primary:   #e6edf3;
   /* 次要文字色（键值表左侧标签、SMART 表头、提示文字等）——
@@ -98,6 +102,8 @@
 
     --border:        #d8dee4;
     --border-strong: #c0c8d0;
+    /* 浅色模式：投影要极淡，否则标题栏下方会出现一道灰脏的边 */
+    --band-shadow:   0 1px 2px rgba(31, 35, 40, .07);
 
     --text-primary:   #1f2328;
     /* 浅色主题：浅底上要「更深」才够对比，不是提亮。
@@ -179,15 +185,43 @@ body {
   padding: 1.6rem 1.4rem 4rem;
 }
 
-/* ------------------------------- 顶栏 ------------------------------- */
+/* ------------------------------- 顶栏 -------------------------------
+   ⚠️ v1.1.105：标题栏由「.wrap 内的 .topbar」改为「整幅横带 .topbar-band」。
+
+   【为什么要改】老板实机截图指出标题栏底部那条线**左右各断一截**（像素实测：
+   线只覆盖 x 133→1710，左右各留 31px / 34px 缺口）。
+   根因 = 分隔线挂在 .topbar 上，而 .topbar 被包在 .wrap（max-width:1180px +
+   padding:1.4rem）里 ⇒ 只画到内容盒宽度，永远通不到窗口两侧。
+   正解 = 把分隔线挂到**铺满整个视口宽度**的 band 上（私人手册 v1.3.0 的
+   .topbar-band 同款做法）⇒ 天然拉通全窗，与窗口宽度无关。
+
+   【新结构】
+     <header class="topbar-band">   ← 铺满视口，背景独立，底边是分隔线
+       <div class="wrap topbar">     ← 居中限宽，承载标题文字与右侧胶囊
+     </header>
+   .wrap 只负责「内容居中限宽」，不再负责分隔线。 */
+.topbar-band {
+  /* 背景与内容区拉开：内容区是 --bg，band 用 --bg-elevated 提亮一档 */
+  background: var(--bg-elevated);
+  /* 分隔线用 --border-strong（比 --border 重一档）⇒ 标题栏与内容页明显区分 */
+  border-bottom: 1px solid var(--border-strong);
+  /* 线下投影：让标题栏「浮」在内容之上，进一步强化分区 */
+  box-shadow: var(--band-shadow);
+  /* v1.1.105：band 自己不要上下 padding —— 内边距交给 .topbar，
+     这样分隔线始终贴在 band 的最下沿，滚动时不会被内容顶开。 */
+  padding: 0;
+}
+
 .topbar {
   display: flex;
   align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
-  margin-bottom: 1.4rem;
-  padding-bottom: 1.1rem;
-  border-bottom: 1px solid var(--border);
+  margin-bottom: 0;
+  /* ⚠️ v1.1.105：.topbar 现在同时带 .wrap 类（限宽居中），
+     所以必须覆盖 .wrap 的 padding —— 否则会继承 .wrap 的
+     padding: 1.6rem 1.4rem 4rem，在标题栏下方留出 4rem 的空洞。 */
+  padding: 1.5rem 1.4rem 1.1rem;
 }
 
 .topbar h1 {
@@ -891,6 +925,9 @@ input[type="range"] {
 @media (max-width: 640px) {
   .row > label { flex: 0 0 100%; }
   .wrap { padding: 1rem .8rem 3rem; }
+  /* ⚠️ v1.1.105：标题栏内的 .wrap.topbar 要单独覆盖 ——
+     否则会继承上面的 3rem 底部内边距，在标题栏下方留出一大块空洞。 */
+  .wrap.topbar { padding: 1rem .8rem .9rem; }
 }
 
 /* ------------------------- 标签栏右侧动作区 ------------------------- */

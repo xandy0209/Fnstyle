@@ -1,11 +1,11 @@
 {
-  "version": "1.1.104",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.104/fnstyle_1.1.104_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.104/fnstyle_1.1.104_all.fpk",
-  "changelog": "1.1.104：按老板实机截图反馈调整窗口标题栏按钮样式。\n\n【标题栏按钮改为「图标 + 文字」】窗口标题栏的「刷新」「新标签页」两枚按钮由纯图标改为图标加文字，与 PrivateBook v1.2.8 完全同款：15px 线性 SVG 图标 + 13px 文字，图标与文字间距 4px，文字 nowrap 不换行，按钮与原生「最小化/最大化/关闭」同高。\n\n【删除内容页顶栏的 ↗ 箭头】移除页面顶栏右侧的「↗ 在新页面打开」按钮（#tbOpenExternal）——它与窗口标题栏的「新标签页」功能重复。同时清理其 JS 事件绑定与 .ext-ico 死样式。「检查更新」按钮与版本胶囊保持不动。\n\n【补齐两处漏改的版本号】app/ui/static/js/app.js 的 APP_VERSION 与 app/ui/monitor_collect.py 的 COLLECT_VERSION 仍停留在 1.1.102，导致页面版本胶囊显示旧版本号（老板实机截图可见 v1.1.102），现统一为 1.1.104。\n\n【验证】标题栏探针由 39 项扩到 53 项，新增「图标+文字」六项断言（13px 字号 / nowrap / 15×15 图标 / 4px 间距）与 [I] 段八项断言（顶栏无 ↗ 按钮 / 无 .ext-ico / title 里无「在新页面打开」/ 版本胶囊 v1.1.104 / app.js 无 DOM 绑定）。反向验证由五重扩到七重：新增 R6「撤掉文字标签 ⇒ 退回纯图标」红 5 项、R7「恢复内容页 ↗ 按钮」红 4 项，全部生效 ⇒ 探针不是假绿。其余功能与 v1.1.103 完全一致。",
-  "sha256": "36fb90ded27c77e3e66f540b5441eb349971e73fc6c052e091850daaa0cd4b50",
-  "size": 1627019,
-  "releaseDate": "2026-11-30T14:20:00+08:00",
-  "publishedAt": "2026-11-30T14:20:00+08:00",
-  "md5": "59f6b19099eb46fb6cba75903cd3fda1"
+  "version": "1.1.105",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.105/fnstyle_1.1.105_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.105/fnstyle_1.1.105_all.fpk",
+  "changelog": "1.1.105：按老板实机截图反馈修复标题栏底部分隔线不贯通、区分度不足的问题。\n\n【根因定位（像素实测，非猜测）】截图上那条线左右各断一截。逐像素扫描实测：线位于 y=275~276（1px），实际只覆盖 x=133→1710，左侧断口 31px、右侧断口 34px，线色 #d8dee4（即浅色模式的 --border）。根因是分隔线挂在 .topbar 上，而 .topbar 被包在 .wrap（max-width:1180px + padding:1.4rem）内 ⇒ 只能画到内容盒宽度，永远通不到窗口两侧。\n\n【改为整幅横带，分隔线拉通全窗】标题栏提升为 header.topbar-band —— body 的直接子级、铺满视口宽度，底部分隔线挂在 band 上 ⇒ 天然贯通，与窗口宽度无关。做法参照 PrivateBook v1.3.0 的 .topbar-band 同款方案。band 内用 .wrap.topbar 承载标题文字与右侧版本胶囊（限宽居中不变）。\n\n【颜色调整，与内容页明显区分】分隔线由 --border 改为 --border-strong（浅色 #c0c8d0 / 深色 #3d444d，比原色重一档）；band 加独立背景色（--bg-elevated）并配 1px 投影，让标题栏「浮」在内容之上，与下方内容页形成明显分区。\n\n【附带修掉一个隐患】标题栏内的 .wrap.topbar 单独覆盖内边距，避免继承 .wrap 的 4rem 底部留白在标题栏下方留出空洞；窄屏（≤640px）断点同步处理。\n\n【验证】新增探针 verify/probe_topbar_band.py 共 36 项断言（A 结构 / B 几何铺满 / C 分隔线像素级贯通 / D 颜色区分 / E 元素回归 / F 窄屏），其中 C6 逐列统计线色像素，实测覆盖率 100.0%、无 ≥3px 断口。反向验证 verify/verify_topbar_band_revert.sh 五重全部生效：R1「线移回 .topbar」红 7 项、R2「线色改回 --border」红 2 项、R3「band 退回 .wrap 内」红 5 项、R4「band 限宽 1180px」红 8 项、R5「去掉 band 背景」红 1 项 ⇒ 探针不是假绿。R5 首跑曾假绿，根因是 D3 判定逻辑写反（透明背景 rgba(0,0,0,0) 与 body 差异大反而通过了断言），已改为「必须有实色背景 + 与内容区有可见差异」双判定。其余功能与 v1.1.104 完全一致。",
+  "sha256": "c3e8fd9e3c29747531059cba02051cfae6e21aed649f494b3c28863d8477162c",
+  "size": 1628371,
+  "releaseDate": "2026-11-30T15:20:00+08:00",
+  "publishedAt": "2026-11-30T15:20:00+08:00",
+  "md5": "c150ef872acf6d1fae64458db0dc0bbf"
 }
