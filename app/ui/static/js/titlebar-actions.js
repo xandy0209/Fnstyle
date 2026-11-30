@@ -1,13 +1,17 @@
 /* =============================================================================
- * 🧭 fnOS 原生窗口标题栏注入：「刷新」+「新标签页」（v1.1.103）
+ * 🧭 fnOS 原生窗口标题栏注入：「刷新」+「新标签页」（v1.1.104）
  *
  * 需求：老板要求（2026-11-30 原话）
- *   「在该软件的窗口标题栏上增加与私人手册一样的刷新和新标签页打开的能力。」
+ *   ①「在该软件的窗口标题栏上增加与私人手册一样的刷新和新标签页打开的能力。」
+ *   ② 实机截图对照后追加：「样式与私人手册上的一样啊，有图标有文字。」
+ *   ③ 同批：「去掉内容页顶部右侧的向右上角的箭头图标（与标题栏的新标签页重复了）」。
  *
- * 与 PrivateBook（v1.2.7）同款做法，但**吸收了 fnm_bridge 的插入点三级兜底**：
+ * 与 PrivateBook（v1.2.8）同款做法，但**吸收了 fnm_bridge 的插入点三级兜底**：
  *   · 私人手册版：插在「含 svg 的控制按钮组」之前（= 整组的最左）
  *   · fnm_bridge 版：插在「最小化按钮」之前（三级兜底定位）
  *   ⇒ 本实现合并两者：优先找最小化按钮，找不到再退回整组最左。
+ *
+ * ★ v1.1.104 变更：按钮从「纯图标」改为「图标 + 文字」（与私人手册一致）。
  *
  * 🔴🔴 三级定位，绝不兜底到「全文档第一个 header」
  *    —— fnOS 桌面多窗口并存时，那正是按钮跑到别的窗口的元凶（fnstyle 踩过）：
@@ -103,6 +107,15 @@
 
   /* ------------------------------------------------------------ 按钮构造 */
 
+  /* ⚠️⚠️ 样式必须与 PrivateBook v1.2.8 的标题栏按钮**完全一致**
+   *    （老板 2026-11-30 实机截图对照后要求：「有图标有文字」）：
+   *      · 图标 = 15px 线性 SVG（stroke=currentColor, width=1.9）
+   *      · 文字 = 13px，`white-space:nowrap`（不换行）
+   *      · 图标与文字间距 4px
+   *      · 按钮左右内边距 10px，高度与控制组同高
+   *    ⚠️ 私人手册用的是 Unicode 字符图标（&#8635; ⟳ / &#8599; ↗），
+   *       这里改用 SVG（形状更规整、跨字体不跑偏），
+   *       但**布局参数（13px 文字 / 4px 间距 / nowrap）与私人手册保持一致**。 */
   function svgIcon(d, pathD) {
     var NS = 'http://www.w3.org/2000/svg';
     var svg = d.createElementNS(NS, 'svg');
@@ -115,6 +128,10 @@
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
     svg.setAttribute('aria-hidden', 'true');
+    svg.style.display = 'inline-flex';
+    svg.style.alignItems = 'center';
+    svg.style.marginRight = '4px';
+    svg.style.flexShrink = '0';
     var p = d.createElementNS(NS, 'path');
     p.setAttribute('d', pathD);
     svg.appendChild(p);
@@ -124,7 +141,7 @@
   /* ⟳ 刷新：clockwise 开口圆 + 箭头 */
   var PATH_REFRESH =
     'M20 11a8 8 0 1 1-2.34-5.66M20 4v5h-5';
-  /* ↗ 新标签页：与 FnStyle 页面内 #tbOpenExternal 同款（斜箭头 + 角标） */
+  /* ↗ 新标签页：斜箭头 + 角标 */
   var PATH_NEW_TAB =
     'M7 17 17 7M9 7h8v8';
 
@@ -160,7 +177,7 @@
     wrap.style.flexShrink = '0';
     if (zoneH > 0) wrap.style.height = zoneH + 'px';
 
-    function mkBtn(title, pathD, onClick) {
+    function mkBtn(title, pathD, label, onClick) {
       var b = d.createElement('div');
       b.className = 'flex h-full items-center shrink-0 cursor-pointer px-[10px]';
       b.style.display = 'flex';
@@ -170,10 +187,21 @@
       b.style.padding = '0 10px';
       b.style.cursor = 'pointer';
       b.style.flexShrink = '0';
+      b.style.gap = '0';
       b.setAttribute('title', title);
       b.setAttribute('role', 'button');
       b.setAttribute('tabindex', '0');
       b.appendChild(svgIcon(d, pathD));
+      /* 文字标签（与私人手册同款：13px / 不换行） */
+      if (label) {
+        var t = d.createElement('span');
+        t.textContent = label;
+        t.style.fontSize = '13px';
+        t.style.lineHeight = '1';
+        t.style.whiteSpace = 'nowrap';
+        t.style.flexShrink = '0';
+        b.appendChild(t);
+      }
       b.addEventListener('click', function (e) {
         e.preventDefault();
         e.stopPropagation();
@@ -189,10 +217,10 @@
       return b;
     }
 
-    wrap.appendChild(mkBtn('重新加载', PATH_REFRESH, function () {
+    wrap.appendChild(mkBtn('重新加载', PATH_REFRESH, '刷新', function () {
       location.reload();
     }));
-    wrap.appendChild(mkBtn('在浏览器新标签页打开', PATH_NEW_TAB, function () {
+    wrap.appendChild(mkBtn('在浏览器新标签页打开', PATH_NEW_TAB, '新标签页', function () {
       /* 用 <a target="_blank"> 而不是 window.open ——
          window.open 会被部分浏览器/网关的弹窗拦截拦下，
          而 <a> 链接点击是用户手势 ⇒ 不触发拦截。 */

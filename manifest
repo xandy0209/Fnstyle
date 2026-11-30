@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.1.103
+version             = 1.1.104
 display_name        = FnStyle
 desc                = 集中管理飞牛个性化设置与丰富主题库：网站标题、登录框、LOGO、壁纸、毛玻璃、任务栏等独立配置，内置多源主题库，支持一键应用到 fnOS 系统，卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog           = 1.1.103：fnOS 原生窗口标题栏新增「刷新」与「新标签页」两枚按钮（与私人手册 PrivateBook v1.2.7 同款）。新增 app/ui/static/js/titlebar-actions.js，在 fnOS 窗口标题栏的控制按钮组内、位于「最小化」左侧注入两枚按钮：⟳ 重新加载本页、↗ 在浏览器新标签页打开 /app/fnstyle/。定位采用三级策略：① window.frameElement 父链找自身所属窗口容器；② 按标题文本「FnStyle」匹配；③ 都不匹配则宁可不注入也绝不串到别的窗口。★ 探针实测修掉一个真 bug：iframe reload 后旧 realm 被销毁但顶层文档里的旧按钮节点仍存活，闭包指向已销毁 realm 导致「刷新后新标签页按钮静默失效」，现用 realm 令牌（data-fnstyle-realm）判定并整组重建。
-checksum              = fb250efd0f3c422ad5fdccf8afbdfe60
+changelog           = 1.1.104：按老板实机截图反馈调整窗口标题栏按钮样式。① 标题栏「刷新」「新标签页」两枚按钮由纯图标改为「图标 + 文字」，与 PrivateBook v1.2.8 完全同款（15px 线性 SVG 图标 + 13px 文字，图标与文字间距 4px，文字 nowrap 不换行）。② 删除内容页顶栏右侧的「↗ 在新页面打开」箭头按钮（#tbOpenExternal），因其与标题栏「新标签页」功能重复；同时清理其 JS 绑定与 .ext-ico 死样式。③ 补齐两处漏改的版本号（app/ui/static/js/app.js 的 APP_VERSION、app/ui/monitor_collect.py 的 COLLECT_VERSION 仍停留在 1.1.102，导致页面版本胶囊显示旧版本号）。其余功能与 v1.1.103 完全一致。
+checksum              = 9db12be1402af66e7866d7bbe7840622

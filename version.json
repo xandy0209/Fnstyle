@@ -1,11 +1,11 @@
 {
-  "version": "1.1.103",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk",
-  "changelog": "1.1.103：fnOS 原生窗口标题栏新增「刷新」与「新标签页」两枚按钮（与私人手册 PrivateBook v1.2.7 同款）。\n\n【做了什么】新增 app/ui/static/js/titlebar-actions.js，在 fnOS 窗口标题栏的控制按钮组内、位于「最小化」按钮**左侧**注入两枚按钮：⟳ 重新加载本页、↗ 在浏览器新标签页打开 /app/fnstyle/。页面内原有的顶栏「新页面打开」保持不动，本次只加窗口标题栏。\n\n【定位策略（三级，宁可不注入也不串窗口）】\n① window.frameElement 父链找「包含本 iframe 的窗口容器」⇒ 精确命中自己所属窗口；\n② 降级：按标题文本「FnStyle」在所有 header 里匹配；\n③ 都不匹配 ⇒ **宁可不注入**，绝不兜底到「全文档第一个 header」—— 那正是按钮跑到别的窗口的元凶（fnstyle 2026-11-29 踩过，私人手册同款）。\n\n【★ 探针实测修掉一个真 bug】iframe reload 后，**旧 realm 被销毁**，但顶层文档里旧按钮节点仍存活，其闭包指向已销毁的 realm ⇒ 「刷新」按钮再点「新标签页」会**静默失效**。根因是旧式实现只判「同 id 已存在就跳过」⇒ 不重建。现引入 realm 令牌（data-fnstyle-realm）：令牌不匹配 ⇒ 整组重建。另：MutationObserver 只在「按钮真的没了/位置不对/realm 变了」时才重建，避免 DOM 微动就重启计时器。\n\n【实现细节】① 新标签页用 <a target=\"_blank\"> 而非 window.open —— 后者会被部分浏览器/网关的弹窗拦截拦下，而 <a> 点击是用户手势 ⇒ 不触发拦截；② 地址用短地址 /app/fnstyle/，不能用 location.pathname（窗口内 iframe 的 pathname 是 /cgi/ThirdParty/fnstyle/index.cgi/，直接开新标签会落到 CGI 路由）；③ 几何一律用内联样式（不依赖 fnOS 桌面的 Tailwind 类），按钮高度取控制组实测高度 ⇒ 与原生三键同高。\n\n【验证】新增 verify/probe_titlebar_actions.py（39 项，A~H 八段：基础环境/注入结构/插入位置含像素/幂等与重建/多窗口隔离/行为/跨 realm 回归/跨源静默放弃），**五重反向验证**见 verify/verify_titlebar_revert.sh：撤掉整个实现 → 红 18 项；撤掉刷新按钮 → 红 5 项；撤掉跨 realm 重建 → 红 7 项；撤掉 ①+② 定位（复现多窗口串位）→ 红 14 项；撤掉 script 引入 → 红 19 项。全部生效 ⇒ 探针不是假绿。\n\n【未改动】其余功能与 v1.1.102 完全一致；页面顶栏、卡片折叠、告警体系、归档逻辑均未动。",
-  "sha256": "5971d3bb39859af0e42c4bf3577989e39c0c527af7d1de1298f26cb3e7d652e8",
-  "size": 1626363,
-  "releaseDate": "2026-11-30T12:43:00+08:00",
-  "publishedAt": "2026-11-30T12:43:00+08:00",
-  "md5": "37bd5e50d3bec94b4ee9b287936ffb03"
+  "version": "1.1.104",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.104/fnstyle_1.1.104_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.104/fnstyle_1.1.104_all.fpk",
+  "changelog": "1.1.104：按老板实机截图反馈调整窗口标题栏按钮样式。\n\n【标题栏按钮改为「图标 + 文字」】窗口标题栏的「刷新」「新标签页」两枚按钮由纯图标改为图标加文字，与 PrivateBook v1.2.8 完全同款：15px 线性 SVG 图标 + 13px 文字，图标与文字间距 4px，文字 nowrap 不换行，按钮与原生「最小化/最大化/关闭」同高。\n\n【删除内容页顶栏的 ↗ 箭头】移除页面顶栏右侧的「↗ 在新页面打开」按钮（#tbOpenExternal）——它与窗口标题栏的「新标签页」功能重复。同时清理其 JS 事件绑定与 .ext-ico 死样式。「检查更新」按钮与版本胶囊保持不动。\n\n【补齐两处漏改的版本号】app/ui/static/js/app.js 的 APP_VERSION 与 app/ui/monitor_collect.py 的 COLLECT_VERSION 仍停留在 1.1.102，导致页面版本胶囊显示旧版本号（老板实机截图可见 v1.1.102），现统一为 1.1.104。\n\n【验证】标题栏探针由 39 项扩到 53 项，新增「图标+文字」六项断言（13px 字号 / nowrap / 15×15 图标 / 4px 间距）与 [I] 段八项断言（顶栏无 ↗ 按钮 / 无 .ext-ico / title 里无「在新页面打开」/ 版本胶囊 v1.1.104 / app.js 无 DOM 绑定）。反向验证由五重扩到七重：新增 R6「撤掉文字标签 ⇒ 退回纯图标」红 5 项、R7「恢复内容页 ↗ 按钮」红 4 项，全部生效 ⇒ 探针不是假绿。其余功能与 v1.1.103 完全一致。",
+  "sha256": "36fb90ded27c77e3e66f540b5441eb349971e73fc6c052e091850daaa0cd4b50",
+  "size": 1627019,
+  "releaseDate": "2026-11-30T14:20:00+08:00",
+  "publishedAt": "2026-11-30T14:20:00+08:00",
+  "md5": "59f6b19099eb46fb6cba75903cd3fda1"
 }

@@ -35,6 +35,7 @@
 """
 import http.server
 import os
+import re
 import socketserver
 import subprocess
 import sys
@@ -254,12 +255,25 @@ def main():
                 const zone = h.querySelector('.mock-ctrl-group');
                 const acts = zone ? zone.querySelectorAll('[data-fnstyle-actions]') : [];
                 const wrap = zone ? zone.querySelector('#__fnstyle_titlebar_actions__') : null;
-                const btns = wrap ? [...wrap.children].map(b => ({
-                  title: b.getAttribute('title'),
-                  hasSvg: !!b.querySelector('svg'),
-                  w: +b.getBoundingClientRect().width.toFixed(2),
-                  h: +b.getBoundingClientRect().height.toFixed(2),
-                })) : [];
+                const btns = wrap ? [...wrap.children].map(b => {
+                  // ★ v1.1.104：按钮改为「图标 + 文字」，采集文字标签与间距
+                  const labelEl = [...b.children].find(c => c.tagName === 'SPAN');
+                  const svgEl = b.querySelector('svg');
+                  const lr = labelEl ? labelEl.getBoundingClientRect() : null;
+                  const sr = svgEl ? svgEl.getBoundingClientRect() : null;
+                  return {
+                    title: b.getAttribute('title'),
+                    hasSvg: !!b.querySelector('svg'),
+                    label: labelEl ? labelEl.textContent : '',
+                    labelFontSize: labelEl ? getComputedStyle(labelEl).fontSize : '',
+                    labelWhiteSpace: labelEl ? getComputedStyle(labelEl).whiteSpace : '',
+                    svgW: sr ? +sr.width.toFixed(2) : 0,
+                    svgH: sr ? +sr.height.toFixed(2) : 0,
+                    gap: (lr && sr) ? +(lr.left - sr.right).toFixed(2) : null,
+                    w: +b.getBoundingClientRect().width.toFixed(2),
+                    h: +b.getBoundingClientRect().height.toFixed(2),
+                  };
+                }) : [];
                 out[t] = {count: acts.length, hasWrap: !!wrap, btns: btns,
                           zoneChildren: zone ? zone.children.length : 0};
               }
@@ -276,6 +290,25 @@ def main():
             check("[B] 按钮含「在浏览器新标签页打开」",
                   "在浏览器新标签页打开" in titles, titles)
             check("[B] 两按钮都带 svg 图标", all(b.get("hasSvg") for b in btns), btns)
+
+            # ★ v1.1.104：按钮必须是「图标 + 文字」（老板实机截图要求与私人手册同款）
+            labels = [b.get("label") for b in btns]
+            check("[B] 两按钮都有文字标签", all(l for l in labels), labels)
+            check("[B] 文字标签为「刷新」「新标签页」",
+                  labels == ["刷新", "新标签页"], labels)
+            check("[B] 文字 13px（与私人手册一致）",
+                  all(b.get("labelFontSize") == "13px" for b in btns),
+                  [(b.get("label"), b.get("labelFontSize")) for b in btns])
+            check("[B] 文字不换行（nowrap）",
+                  all(b.get("labelWhiteSpace") == "nowrap" for b in btns),
+                  [(b.get("label"), b.get("labelWhiteSpace")) for b in btns])
+            check("[B] 图标 15×15",
+                  all(abs(b.get("svgW", 0) - 15) <= 0.5 and abs(b.get("svgH", 0) - 15) <= 0.5
+                      for b in btns),
+                  [(b.get("svgW"), b.get("svgH")) for b in btns])
+            check("[B] 图标与文字间距 4px",
+                  all(b.get("gap") is not None and abs(b["gap"] - 4) <= 0.6 for b in btns),
+                  [(b.get("label"), b.get("gap")) for b in btns])
 
             # ★ 像素断言前必须确认有真实几何
             real_geo = all((b.get("w") or 0) > 0 and (b.get("h") or 0) > 0 for b in btns)
@@ -633,6 +666,67 @@ def main():
             check("[H] 跨源不抛未捕获异常", len(real2) == 0, real2[:3])
             browser.close()
             os.unlink(fpath)
+
+        # ---------------- [I] 内容页顶栏无「↗ 在新页面打开」（v1.1.104） ----------------
+        # 老板要求：标题栏已有「新标签页」，内容页右上角的 ↗ 箭头重复了 ⇒ 去掉
+        print("=== [I] 内容页顶栏已移除 ↗ 箭头 ===")
+        # ⚠️ 必须自己开一个 sync_playwright 上下文 ——
+        #    [H] 段的 pw 出了 with 块就失效（Event loop is closed）。
+        with sync_playwright() as pw2:
+            browser2 = pw2.chromium.launch(
+                executable_path="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                headless=True)
+            pg2 = browser2.new_page(viewport={"width": 1440, "height": 1000})
+            pg2.goto(f"http://127.0.0.1:{hport}/index.html")
+            pg2.wait_for_timeout(600)
+            i_st = pg2.evaluate("""() => {
+              const btn = document.querySelector('#tbOpenExternal');
+              const topbar = document.querySelector('#topbarUpdate');
+              return {
+                hasBtn: !!btn,
+                btnIds: [...document.querySelectorAll('.topbar-right button')]
+                          .map(x => x.id),
+                extIco: document.querySelectorAll('.ext-ico').length,
+                // 「在新页面打开」这行文案不该再出现在顶栏
+                // ⚠️ 图标按钮没有文字节点 ⇒ textContent 抓不到 title ⇒ 一起查
+                topbarText: topbar ? topbar.textContent.replace(/\\s+/g,' ').trim() : '',
+                topbarTitles: topbar
+                  ? [...topbar.querySelectorAll('button')].map(b => b.getAttribute('title') || '')
+                  : [],
+                checkBtn: !!document.querySelector('#tbCheckUpdate'),
+                verPill: (document.querySelector('#verPill')||{}).textContent || '',
+              };
+            }""")
+            check("[I] 顶栏不再有 #tbOpenExternal 按钮",
+                  i_st.get("hasBtn") is False, i_st)
+            check("[I] 顶栏只剩「检查更新」一个按钮",
+                  i_st.get("btnIds") == ["tbCheckUpdate"], i_st.get("btnIds"))
+            check("[I] 页面内不再有 .ext-ico 图标",
+                  i_st.get("extIco") == 0, i_st.get("extIco"))
+            check("[I] 「检查更新」按钮仍在（没误删）",
+                  i_st.get("checkBtn") is True, i_st)
+            check("[I] 顶栏文案里无「在新页面打开」",
+                  "在新页面打开" not in i_st.get("topbarText", ""),
+                  i_st.get("topbarText"))
+            check("[I] 顶栏按钮的 title 里无「在新页面打开」",
+                  not any("在新页面打开" in t for t in i_st.get("topbarTitles", [])),
+                  i_st.get("topbarTitles"))
+            check("[I] 版本胶囊显示 v1.1.104",
+                  i_st.get("verPill") == "v1.1.104", i_st.get("verPill"))
+            # ★ JS 里不能再有 tbOpenExternal 的**实际绑定**。
+            #   ⚠️ 不能用「全文不含该字符串」断言 —— 源码注释里复述变更记录是正常的
+            #      （这正是「源码全文匹配必假红」的坑）⇒ 只查真正的 DOM 绑定语句。
+            src2 = pg2.evaluate("""async () => {
+              const r = await fetch('/static/js/app.js');
+              return await r.text();
+            }""")
+            # 真正的绑定形态：$('#tbOpenExternal') / getElementById('tbOpenExternal')
+            #   ⇒ 用「紧跟选择器调用」的形态匹配，避免误伤注释里的裸字符串
+            binding = re.search(r"""(?:\$|querySelector|getElementById)\s*\(?\s*['"][^'"]*tbOpenExternal""",
+                                 src2)
+            check("[I] app.js 里已无 tbOpenExternal 的 DOM 绑定",
+                  binding is None, binding.group(0) if binding else None)
+            browser2.close()
     finally:
         srv.terminate()
         try:

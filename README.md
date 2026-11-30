@@ -152,12 +152,18 @@
   - 实在取不到才降级为占位图，并在发布日志里**如实标注**，不会用占位图冒充成功。
   - 图标在 **NAS 上直接生成**，不依赖本机任何图像库。
 
-### 五、窗口标题栏快捷按钮（v1.1.103）
+### 五、窗口标题栏快捷按钮（v1.1.103 引入 / v1.1.104 改样式）
 
 FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮（与「私人手册」同款）：
 
-- ⟳ **重新加载** —— 重载当前应用页面。
-- ↗ **在浏览器新标签页打开** —— 以独立标签页打开短地址 `/app/fnstyle/`（脱离 fnOS 桌面窗口）。
+- ⟳ **刷新** —— 重载当前应用页面。
+- ↗ **新标签页** —— 以独立标签页打开短地址 `/app/fnstyle/`（脱离 fnOS 桌面窗口）。
+
+★ v1.1.104：两枚按钮均为**「图标 + 文字」**形态（与私人手册 PrivateBook v1.2.8 完全同款）——
+15px 线性 SVG 图标 + 13px 文字，图标与文字间距 4px，文字 `nowrap` 不换行。
+
+★ v1.1.104：内容页顶栏右侧的 **「↗ 在新页面打开」按钮已移除** —— 它与标题栏的「新标签页」功能重复。
+顶栏保留版本胶囊与「检查更新」按钮不变。
 
 **注入位置**：fnOS 窗口标题栏右侧的控制按钮组**内部**，落在「最小化」按钮**左侧**，与原生三键同高。
 
@@ -174,7 +180,17 @@ FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮（与「�
 - 几何用**内联样式**（不依赖 fnOS 桌面的 Tailwind 类），按钮高度取控制组实测高度。
 - ★ 页面 reload 后 iframe realm 被销毁、但顶层文档里的旧按钮节点仍存活，其闭包指向已销毁的 realm ⇒ 按钮会**静默失效**。现用 realm 令牌（`data-fnstyle-realm`）判定：令牌不匹配即整组重建。
 
-**验证**：`verify/probe_titlebar_actions.py`（39 项断言）＋ `verify/verify_titlebar_revert.sh`（五重反向验证：撤掉实现 / 撤掉按钮 / 撤掉跨 realm 重建 / 撤掉定位降级 / 撤掉 script 引入，全部确认断言会红）。
+**验证**：`verify/probe_titlebar_actions.py`（**53 项**断言，A~I 九段）＋ `verify/verify_titlebar_revert.sh`（**七重**反向验证，全部确认断言会红）：
+
+| 反向验证 | 撤什么 | 实测红项数 |
+|---|---|---|
+| R1 | 整个注入实现（js 变空） | 19 |
+| R2 | 「刷新」按钮 | 6 |
+| R3 | 跨 realm 重建（realm 令牌判定） | 7 |
+| R4 | ①+② 定位降级（复现多窗口串位） | 15 |
+| R5 | index.html 的 `<script>` 引入 | 20 |
+| R6 | 按钮的**文字标签**（退回纯图标） | 5 |
+| R7 | 内容页的 **↗ 箭头按钮**（功能重复） | 4 |
 
 ---
 
@@ -186,15 +202,15 @@ FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮（与「�
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.103_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk |
+| `fnstyle_1.1.104_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.104/fnstyle_1.1.104_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.103) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.104) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.103_all.fpk` | 1,626,363 | `37bd5e50d3bec94b4ee9b287936ffb03` | `5971d3bb39859af0e42c4bf3577989e39c0c527af7d1de1298f26cb3e7d652e8` |
+| `fnstyle_1.1.104_all.fpk` | 1,627,019 | `59f6b19099eb46fb6cba75903cd3fda1` | `36fb90ded27c77e3e66f540b5441eb349971e73fc6c052e091850daaa0cd4b50` |
 
 ### 安装步骤
 
@@ -203,8 +219,8 @@ FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮（与「�
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.103_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.103_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.104_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.104_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -257,7 +273,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.103_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.104_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。

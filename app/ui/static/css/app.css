@@ -241,13 +241,10 @@ body {
   display: block;
   fill: currentColor;
 }
-.btn.icon-btn .ext-ico {
-  width: 15px;
-  height: 15px;
-  display: block;
-  stroke: currentColor;
-}
-/* v1.1.79：阈值配置「配置管理」按钮的齿轮图标（描边，与 ext-ico 同规格） */
+/* ⚠️ v1.1.104：.btn.icon-btn .ext-ico 规则已删 ——
+   顶栏「↗ 在新页面打开」按钮（#tbOpenExternal）已移除，
+   该类名在全站已无使用者（.cfg-ico 是独立规则，不依赖它）。 */
+/* v1.1.79：阈值配置「配置管理」按钮的齿轮图标（描边，15×15 描边规格） */
 .btn.icon-btn .cfg-ico {
   width: 15px;
   height: 15px;
