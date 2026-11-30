@@ -35,7 +35,7 @@
     </div>
     <!-- 顶栏右侧：当前版本号 + 检查更新入口 + 新页面打开 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.1.102</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.1.103</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -550,6 +550,13 @@
   </aside>
 </div>
 
+<!-- 🧭 fnOS 原生窗口标题栏注入：「刷新」+「新标签页」（v1.1.103）
+     与私人手册（PrivateBook v1.2.7）同款做法 ——
+     往 fnOS 窗口标题栏的右上角控制按钮组里插两枚按钮。
+     ⚠️ 不依赖 app.js，独立运行；放在脚本区**最前面**，
+        保证「重试找标题栏」的计时器第一时间启动
+        （fnOS 窗口 chrome 可能晚于本页渲染）。 -->
+<script src="static/js/titlebar-actions.js"></script>
 <script src="static/js/app.js"></script>
 <!-- 🧰 卡片折叠 / 展开（v1.1.95）——
      必须放在 app.js **之后**：它用事件委托挂在 document 上，
@@ -576,6 +583,12 @@
      ⚠️ 必须在 app.js **之后**加载 —— 它要用 app.js 挂在 window 上的
      FnStyleToast（提示样式统一），并在切到「系统工具」标签时被调用。 -->
 <script src="static/js/docker-desktop.js"></script>
+<!-- 🧭 fnOS 原生窗口标题栏注入：「刷新」+「新标签页」（v1.1.103）
+     与私人手册（PrivateBook v1.2.7）同款做法 ——
+     往 fnOS 窗口标题栏的右上角控制按钮组里插两枚按钮。
+     ⚠️ 不依赖 app.js，独立运行；放在脚本区**最前面**，
+        保证「重试找标题栏」的计时器第一时间启动
+        （fnOS 窗口 chrome 可能晚于本页渲染）。 -->
 
 </body>
 </html>

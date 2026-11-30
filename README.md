@@ -152,6 +152,32 @@
   - 实在取不到才降级为占位图，并在发布日志里**如实标注**，不会用占位图冒充成功。
   - 图标在 **NAS 上直接生成**，不依赖本机任何图像库。
 
+### 五、窗口标题栏快捷按钮（v1.1.103）
+
+FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮（与「私人手册」同款）：
+
+- ⟳ **重新加载** —— 重载当前应用页面。
+- ↗ **在浏览器新标签页打开** —— 以独立标签页打开短地址 `/app/fnstyle/`（脱离 fnOS 桌面窗口）。
+
+**注入位置**：fnOS 窗口标题栏右侧的控制按钮组**内部**，落在「最小化」按钮**左侧**，与原生三键同高。
+
+**定位策略（三级，宁可不注入也不串窗口）**
+
+1. 首选 `window.frameElement` 父链 —— 精确找到**自己所属**的窗口容器。
+2. 降级：按标题文本「FnStyle」在所有窗口标题栏里匹配。
+3. 都不匹配 ⇒ **放弃注入**。绝不兜底到「全文档第一个标题栏」—— 那正是按钮跑到别的窗口去的元凶（Docker 发布的那套能力 2026-11-29 踩过同样的坑）。
+
+**实现要点**
+
+- 新标签页用 `<a target="_blank">` 而非 `window.open`：后者会被部分浏览器 / 网关的弹窗拦截拦下，而 `<a>` 点击是用户手势，不触发拦截。
+- 地址用**短地址** `/app/fnstyle/`，不能用 `location.pathname` —— 窗口内 iframe 的 pathname 是 `/cgi/ThirdParty/fnstyle/index.cgi/`，直接在新标签页打开会落到 CGI 路由。
+- 几何用**内联样式**（不依赖 fnOS 桌面的 Tailwind 类），按钮高度取控制组实测高度。
+- ★ 页面 reload 后 iframe realm 被销毁、但顶层文档里的旧按钮节点仍存活，其闭包指向已销毁的 realm ⇒ 按钮会**静默失效**。现用 realm 令牌（`data-fnstyle-realm`）判定：令牌不匹配即整组重建。
+
+**验证**：`verify/probe_titlebar_actions.py`（39 项断言）＋ `verify/verify_titlebar_revert.sh`（五重反向验证：撤掉实现 / 撤掉按钮 / 撤掉跨 realm 重建 / 撤掉定位降级 / 撤掉 script 引入，全部确认断言会红）。
+
+---
+
 ---
 
 ## 安装
@@ -160,15 +186,15 @@
 
 | 安装包 | 直链 |
 |---|---|
-| `fnstyle_1.1.102_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.102/fnstyle_1.1.102_all.fpk |
+| `fnstyle_1.1.103_all.fpk` | https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk |
 
-或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.102) 下载。
+或从 [Releases 页面](https://github.com/xandy0209/Fnstyle/releases/tag/v1.1.103) 下载。
 
 校验值：
 
 | 文件 | 大小（字节） | MD5 | SHA256 |
 |---|---:|---|---|
-| `fnstyle_1.1.102_all.fpk` | 1,622,073 | `ebab859392126070ce20f9432c19431c` | `396e602afb1f27f61aa2c8b5c2971d46eaae4f1e0eed5b1ef4a8492ec392ff3a` |
+| `fnstyle_1.1.103_all.fpk` | 1,626,363 | `37bd5e50d3bec94b4ee9b287936ffb03` | `5971d3bb39859af0e42c4bf3577989e39c0c527af7d1de1298f26cb3e7d652e8` |
 
 ### 安装步骤
 
@@ -177,8 +203,8 @@
 **方式 B · 命令行**（宿主上以 root 执行）：
 
 ```bash
-trim-cli app install-fpk fnstyle_1.1.102_all.fpk --dry-run --yes
-trim-cli app install-fpk fnstyle_1.1.102_all.fpk --yes
+trim-cli app install-fpk fnstyle_1.1.103_all.fpk --dry-run --yes
+trim-cli app install-fpk fnstyle_1.1.103_all.fpk --yes
 ```
 
 > ⚠️ **不支持覆盖安装**，升级需先卸载再装。卸载不会删除数据目录里的配置、主题与上传图片。
@@ -231,7 +257,7 @@ FnStyle 内置**「有更新自动提醒」**能力，无需接入任何第三�
 ```bash
 git clone https://github.com/xandy0209/Fnstyle.git
 cd Fnstyle
-bash build.sh              # 产出 ./fnstyle_1.1.102_all.fpk（仓库根目录）
+bash build.sh              # 产出 ./fnstyle_1.1.103_all.fpk（仓库根目录）
 ```
 
 `build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
@@ -264,9 +290,10 @@ app/ui/
   docker_desktop.py            系统工具：Docker 容器发布为桌面图标（壳应用打包 / 卸载 / 校验）
   static/js/docker-desktop.js   系统工具前端：容器列表、发布 / 撤下交互
   static/js/card-fold.js        卡片折叠 / 展开通用模块（状态存 localStorage）
+  static/js/titlebar-actions.js  fnOS 原生窗口标题栏注入：刷新 + 新标签页（三级定位 + realm 令牌）
 app/seed/                       出厂数据：默认配置、5 张图片、5 个库源、31 个主题与库源离线快照
 pic/                            出厂图片原始素材
-verify/                         46 组验证脚本 + 46 个实机探针 + 2 个故障复现脚本 + 1 组反向验证
+verify/                         47 组验证脚本 + 48 个实机探针 + 2 个故障复现脚本 + 2 组反向验证
 dist/                           已构建的 fpk 安装包
 version.json                    远程版本清单（自动更新读取此文件）
 ```
@@ -275,7 +302,7 @@ version.json                    远程版本清单（自动更新读取此文件
 
 ## 验证
 
-`verify/` 下 47 组验证脚本与 47 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）、桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注），以及卡片布局一致性（实测四个标签页卡片的真实像素）、卡片收缩/展开（结构 / 初始态 / 收起 / 展开 / 持久化 / 布局一致性），以及 Docker 端口提取规则（host 网络模式的进程级实测反查、来源标注、前端手填端口与拦截逻辑）与辅助组件容器识别（无宿主可达端口 + 被别的容器依赖的双证据判定、「有 null 端口但另有真实映射」不误伤的反向用例、隐藏项的透明度呈现、列表与发布同口径拦截），以及告警去抖（阈值抖动不刷屏的 7 个场景 + 完整采集循环端到端模拟的 5 个场景：降级不覆盖告警状态、静默期按指标跨级别取最近推送时间）；`verify/result_*.json` 是对应结果。
+`verify/` 下 48 组验证脚本与 48 个实机探针，覆盖个性化写入链路、首次应用、浏览器渲染、默认按钮、空配置自禁用、浮层帧级时序、卸载还原、自动还原开关、异步卸载、主题库默认加载、自动更新检查，以及监控侧的概览渲染、图表窗口、阈值配置界面、电价配置、告警推送、归档水位线钳位、用电统计，以及系统工具侧的 Docker 应用发布桌面（含标题栏按钮注入的多窗口定位）、桌面图标抓取链路（PNG/ICO/SPA-HTML 解析、64 与 256 双尺寸、失败降级如实标注），以及卡片布局一致性（实测四个标签页卡片的真实像素）、卡片收缩/展开（结构 / 初始态 / 收起 / 展开 / 持久化 / 布局一致性），以及 Docker 端口提取规则（host 网络模式的进程级实测反查、来源标注、前端手填端口与拦截逻辑）与辅助组件容器识别（无宿主可达端口 + 被别的容器依赖的双证据判定、「有 null 端口但另有真实映射」不误伤的反向用例、隐藏项的透明度呈现、列表与发布同口径拦截），以及告警去抖（阈值抖动不刷屏的 7 个场景 + 完整采集循环端到端模拟的 5 个场景：降级不覆盖告警状态、静默期按指标跨级别取最近推送时间）；以及 **fnOS 原生窗口标题栏注入**（39 项断言：注入结构 / 插入位置含像素与垂直居中 / 幂等与 header 重建 / 多窗口隔离 / 刷新与新标签页行为 / 跨 realm 回归 / 跨源静默放弃，五重反向验证确认断言会红）；`verify/result_*.json` 是对应结果。
 
 ---
 

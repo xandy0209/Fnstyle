@@ -1,11 +1,11 @@
 {
-  "version": "1.1.102",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.102/fnstyle_1.1.102_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.102/fnstyle_1.1.102_all.fpk",
-  "changelog": "1.1.102：修复「每日归档停摆」—— 归档目标与保留期解耦，已结束的完整自然日全部入 daily_summary。\n\n【现象】实机「近 3 天用电」柱状图：11/28 显示「数据 0.39 小时」（几乎没数据），11/22~11/26 全空。查 storage.db 发现 **daily_summary 归档表 0 行**、meta.daily_archived_until = 2026-11-23 00:00。\n【根因】cleanup() 每小时调 archive_daily(cutoff)，而 cutoff = now - 7 天（保留期删除线）⇒ 归档区间 = [水位线, cutoff 向上取整到自然日) = [11-23 00:00, 11-23 00:00) = **空区间** ⇒ 一行都归档不进去。也就是说归档的启动条件被「保留期 7 天」绑架了：归档表是「删除原始点前的保险」，可 7 天内不删任何东西 ⇒ 保险永远不启动。\n【连带问题】每天汇总只能靠 daily_rows() 的**实时尾段**现算：① 尾段每次都要扫 metrics 全量原始点（保留 7 天 = 上万点）⇒ 越用越慢；② _integrate_points 消费 kwh@HH 小时桶，而实时尾段**不产小时桶** ⇒ 谷/平拆分在尾段区间拿不到分桶数据。\n【本次修复】归档目标与**删除线解耦**：archive_target = max(cutoff, 今天00:00)。· 已结束的**完整自然日**全部入档（实机 11/27、11/28）；· 今天仍留在 metrics，由实时尾段负责 ⇒ **不重复计算**；· 水位线推进到今天 00:00 ⇒ daily_rows 的 tail_start = 今天 00:00 ⇒ 归档段与尾段**无缝衔接**。★ 归档值与实时尾段值的口径一致性由新脚本 D 段守护（偏差 ≤1%），否则切换那天柱子高度会突变。\n【顺带修掉】verify/verify_power_daily.py 两处**时间敏感**断言：① 老库 cutoff 原来只在 hour<1 时才挪到正午 ⇒ 晚上跑测试 cutoff 落在 23 点、恰好凑满 24 个桶 ⇒ 测不出「残缺半天」，改为恒定落正午；② 「本月预计电费 ≠ 已用电费」原来用固定阈值 0.5 元 ⇒ **月末必假红**（23:39 时预计 1.52 / 已用 1.14，差 0.38），改为与「本月剩余时间 × 平均功率 × 单价」挂钩。\n【验证】新增 verify/repro_archive_stall.py（20 项，含 A 段走真实 cleanup() 路径复现根因、D 段口径一致性、E 段水位线纪律、F 段幂等、G 段老库水位线兼容）；**两条反向验证**：撤掉归档解耦实现 ⇒ A 段立即 FAIL（before=0 after=0）；注入原单位 bug（3.6e6→3.6e9）⇒ 3 项立即 FAIL。\n【本地全量回归】每日用电 62/0、告警维度 39/0、告警通知 162/0、存储采集 120/0、监控概览 292/0、监控历史 44/0、阈值 44/0、版本解析 25/0、更新检查 22/0、电价模型 62/0、巡检闭环 32/0、折叠按钮 17/0、卡片折叠 68/0、归档复现 20/0 —— 全部通过。\n【未改动】归档表的存储格式、daily_rows 的读取口径、告警体系、卡片折叠逻辑（老板明确「那就不动」）、其余功能与 v1.1.101 完全一致。",
-  "sha256": "396e602afb1f27f61aa2c8b5c2971d46eaae4f1e0eed5b1ef4a8492ec392ff3a",
-  "size": 1622073,
-  "releaseDate": "2026-11-29T23:52:00+08:00",
-  "publishedAt": "2026-11-29T23:52:00+08:00",
-  "md5": "ebab859392126070ce20f9432c19431c"
+  "version": "1.1.103",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.103/fnstyle_1.1.103_all.fpk",
+  "changelog": "1.1.103：fnOS 原生窗口标题栏新增「刷新」与「新标签页」两枚按钮（与私人手册 PrivateBook v1.2.7 同款）。\n\n【做了什么】新增 app/ui/static/js/titlebar-actions.js，在 fnOS 窗口标题栏的控制按钮组内、位于「最小化」按钮**左侧**注入两枚按钮：⟳ 重新加载本页、↗ 在浏览器新标签页打开 /app/fnstyle/。页面内原有的顶栏「新页面打开」保持不动，本次只加窗口标题栏。\n\n【定位策略（三级，宁可不注入也不串窗口）】\n① window.frameElement 父链找「包含本 iframe 的窗口容器」⇒ 精确命中自己所属窗口；\n② 降级：按标题文本「FnStyle」在所有 header 里匹配；\n③ 都不匹配 ⇒ **宁可不注入**，绝不兜底到「全文档第一个 header」—— 那正是按钮跑到别的窗口的元凶（fnstyle 2026-11-29 踩过，私人手册同款）。\n\n【★ 探针实测修掉一个真 bug】iframe reload 后，**旧 realm 被销毁**，但顶层文档里旧按钮节点仍存活，其闭包指向已销毁的 realm ⇒ 「刷新」按钮再点「新标签页」会**静默失效**。根因是旧式实现只判「同 id 已存在就跳过」⇒ 不重建。现引入 realm 令牌（data-fnstyle-realm）：令牌不匹配 ⇒ 整组重建。另：MutationObserver 只在「按钮真的没了/位置不对/realm 变了」时才重建，避免 DOM 微动就重启计时器。\n\n【实现细节】① 新标签页用 <a target=\"_blank\"> 而非 window.open —— 后者会被部分浏览器/网关的弹窗拦截拦下，而 <a> 点击是用户手势 ⇒ 不触发拦截；② 地址用短地址 /app/fnstyle/，不能用 location.pathname（窗口内 iframe 的 pathname 是 /cgi/ThirdParty/fnstyle/index.cgi/，直接开新标签会落到 CGI 路由）；③ 几何一律用内联样式（不依赖 fnOS 桌面的 Tailwind 类），按钮高度取控制组实测高度 ⇒ 与原生三键同高。\n\n【验证】新增 verify/probe_titlebar_actions.py（39 项，A~H 八段：基础环境/注入结构/插入位置含像素/幂等与重建/多窗口隔离/行为/跨 realm 回归/跨源静默放弃），**五重反向验证**见 verify/verify_titlebar_revert.sh：撤掉整个实现 → 红 18 项；撤掉刷新按钮 → 红 5 项；撤掉跨 realm 重建 → 红 7 项；撤掉 ①+② 定位（复现多窗口串位）→ 红 14 项；撤掉 script 引入 → 红 19 项。全部生效 ⇒ 探针不是假绿。\n\n【未改动】其余功能与 v1.1.102 完全一致；页面顶栏、卡片折叠、告警体系、归档逻辑均未动。",
+  "sha256": "5971d3bb39859af0e42c4bf3577989e39c0c527af7d1de1298f26cb3e7d652e8",
+  "size": 1626363,
+  "releaseDate": "2026-11-30T12:43:00+08:00",
+  "publishedAt": "2026-11-30T12:43:00+08:00",
+  "md5": "37bd5e50d3bec94b4ee9b287936ffb03"
 }

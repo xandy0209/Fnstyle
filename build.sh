@@ -68,7 +68,21 @@ rm -f app.tgz
 TMP_APP="$(mktemp -d)"
 TMP_OUT=""
 trap 'rm -rf "$TMP_APP" ${TMP_OUT:+"$TMP_OUT"}' EXIT
-cp -R app/. "$TMP_APP/"
+# ⚠️⚠️ 必须用 `ditto --norsrc` 而不是 `cp -R`（2026-11-30 实测）：
+#    macOS 的 `cp -R` 会**自动生成 AppleDouble 资源叉文件**（`._*.png`），
+#    实测包内混进了 5 个 `seed/fnstyle/._*.png` —— 它们在源目录里并不存在，
+#    是拷贝瞬间产生的。`--norsrc` = 不保留资源分叉 ⇒ 干净。
+#    （`find ... ! -name '._*'` 排除**没用**：文件是 cp 之后才生成的，
+#      而 portable_find_sorted 跑在 cp 之后 —— 排除其实该生效，
+#      但 `!` 在 zsh 里会被历史扩展吃掉，必须写成 `\!` 或用单引号包住整个表达式；
+#      这里直接用 ditto 从源头断掉，更可靠。）
+if command -v ditto >/dev/null 2>&1; then
+    ditto --norsrc --noqtn app/. "$TMP_APP/"
+else
+    # 回退：cp 之后手工清掉资源叉文件
+    cp -R app/. "$TMP_APP/"
+    find "$TMP_APP" -name '._*' -type f -delete 2>/dev/null || true
+fi
 if [ -d config ]; then
     rm -rf "$TMP_APP/config"
     cp -R config "$TMP_APP/config"
@@ -120,9 +134,15 @@ portable_find_sorted() {
     #   之前写成 `-name A -prune -o -name B -prune -o -print` 时，
     #   __pycache__ 目录本身虽被 prune，但**它内部的 .pyc 文件
     #   仍会被列出**（prune 只阻止目录向下递归）—— 实测 app.tgz 混进了 __pycache__。
+    #
+    # ⚠️⚠️ `._*` 是 macOS 的 **AppleDouble 资源叉文件**（拷贝时产生），
+    #    它是**文件**不是目录 ⇒ `-name '._*' -prune` 对它**无效**
+    #    （prune 只对目录生效）⇒ 必须用 `-type f ! -name '._*'` 排除。
+    #    2026-11-30 实测：包内混进了 5 个 `seed/fnstyle/._*.png`。
     ( cd "$1" && find . -mindepth 1 \
         \( -name '__pycache__' -o -name '.DS_Store' \) -prune -o \
-        -type f ! -name '*.pyc' -print | sed 's|^\./||' | LC_ALL=C sort )
+        -type f ! -name '*.pyc' ! -name '._*' -print \
+        | sed 's|^\./||' | LC_ALL=C sort )
 }
 
 normalize_mtimes "$TMP_APP"
