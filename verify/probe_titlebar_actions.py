@@ -64,13 +64,16 @@ def start_server():
 
 
 # ---------------------------------------------------------------------------
-# mock 的 fnOS 窗口 chrome（结构照抄 fnOS 实际 class 名与几何）
+# mock 的 fnOS 窗口 chrome（类名与几何照抄 fnOS 官方 bundle 的真实结构）
 #   .trim-ui__app-layout--header        标题栏容器（h=44）
 #     .trim-ui__app-layout--header-title 标题文本
-#     .ctrl-group                       控制按钮组（flex）
-#       .btn-min  (46×44) .btn-max (46×44) .btn-close (46×44)
+#     <div class="flex items-center">     控制按钮组（**真实 fnOS 没有专属类名**）
+#       .app-layout-header-minimize  (46×44) .app-layout-header-maximize (46×44) .app-layout-header-close (46×44)
 #   ⚠️ 刻意**不给** Tailwind 类（.flex / .items-center / h-full 等）——
 #      真实 fnOS 桌面有，探针 harness 没有 ⇒ 实现必须用内联样式保证几何。
+#   ⚠️ 组容器在 mock 里叫 `.mock-ctrl-group`（mock-only），**不是** `.ctrl-group`：
+#      真实 fnOS 用的是裸 `<div class="flex items-center">`，没有类名钩子。
+#      若这里沿用 `.ctrl-group` 会误导后人以为 fnOS 存在该类。
 # ---------------------------------------------------------------------------
 MOCK_CHROME = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>fnOS 桌面</title>
@@ -78,13 +81,27 @@ MOCK_CHROME = """<!DOCTYPE html>
   html,body{margin:0;padding:0;font-family:system-ui;background:#2b2b3a;}
   .trim-ui__app-layout{position:absolute;border-radius:10px;background:#fff;
                        box-shadow:0 8px 30px rgba(0,0,0,.4);overflow:hidden;}
+  /* ↓↓↓ 2026-11-30 实测：类名与几何照抄 fnOS 官方 bundle（index-*.js）里的
+     trim-ui__app-layout--header 渲染代码，**不是**自造的 mock：
+       header  : box-border flex h-[44px] w-full shrink-0 cursor-move justify-between
+       title   : trim-ui__app-layout--header-title ... flex-1 items-center
+       控制组  : <div class="flex items-center">   ← **没有** .ctrl-group！
+       按钮    : flex h-full w-base shrink-0 cursor-pointer items-center px-[15px]
+                 app-layout-header-minimize / -maximize / -close
+     （w-base 由 Tailwind 变量给出，这里用等效的固定宽度 46px 模拟） */
   .trim-ui__app-layout--header{
     height:44px; display:flex; justify-content:space-between; align-items:center;
     padding:0 8px 0 12px; background:#f5f5f7; border-bottom:1px solid #e3e5e8;
+    box-sizing:border-box; cursor:move;
   }
-  .trim-ui__app-layout--header-title{display:flex;align-items:center;gap:8px;font-size:14px;color:#1f2329;}
-  .ctrl-group{display:flex;align-items:center;height:44px;}
-  .ctrl-group > div{width:46px;height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer;}
+  .trim-ui__app-layout--header-title{
+    display:flex;align-items:center;overflow:hidden;flex:1;
+    padding-left:16px;padding-right:36px;font-size:14px;font-weight:400;color:#1f2329;
+  }
+  .mock-ctrl-group{display:flex;align-items:center;height:44px;}
+  .mock-ctrl-group > div{
+    width:46px;height:44px;display:flex;align-items:center;justify-content:center;cursor:pointer;
+  }
   .body{height:560px;}
   iframe{width:100%;height:100%;border:0;display:block;}
 </style></head>
@@ -93,10 +110,10 @@ MOCK_CHROME = """<!DOCTYPE html>
   <div class="trim-ui__app-layout" id="win-pb" style="left:20px;top:20px;width:700px;">
     <div class="trim-ui__app-layout--header">
       <div class="trim-ui__app-layout--header-title">私人手册</div>
-      <div class="ctrl-group">
-        <div class="btn-min" title="最小化"><svg width="12" height="12"><rect x="1" y="6" width="10" height="1"/></svg></div>
-        <div class="btn-max" title="最大化"><svg width="12" height="12"><rect x="1" y="1" width="10" height="10"/></svg></div>
-        <div class="btn-close" title="关闭"><svg width="12" height="12"><path d="M1 1 L11 11 M11 1 L1 11"/></svg></div>
+      <div class="mock-ctrl-group">
+        <div class="app-layout-header-minimize" title="最小化"><svg width="12" height="12"><rect x="1" y="6" width="10" height="1"/></svg></div>
+        <div class="app-layout-header-maximize" title="最大化"><svg width="12" height="12"><rect x="1" y="1" width="10" height="10"/></svg></div>
+        <div class="app-layout-header-close" title="关闭"><svg width="12" height="12"><path d="M1 1 L11 11 M11 1 L1 11"/></svg></div>
       </div>
     </div>
     <div class="body"></div>
@@ -106,10 +123,10 @@ MOCK_CHROME = """<!DOCTYPE html>
   <div class="trim-ui__app-layout" id="win-fnstyle" style="left:20px;top:520px;width:900px;">
     <div class="trim-ui__app-layout--header">
       <div class="trim-ui__app-layout--header-title">FnStyle</div>
-      <div class="ctrl-group">
-        <div class="btn-min" title="最小化"><svg width="12" height="12"><rect x="1" y="6" width="10" height="1"/></svg></div>
-        <div class="btn-max" title="最大化"><svg width="12" height="12"><rect x="1" y="1" width="10" height="10"/></svg></div>
-        <div class="btn-close" title="关闭"><svg width="12" height="12"><path d="M1 1 L11 11 M11 1 L1 11"/></svg></div>
+      <div class="mock-ctrl-group">
+        <div class="app-layout-header-minimize" title="最小化"><svg width="12" height="12"><rect x="1" y="6" width="10" height="1"/></svg></div>
+        <div class="app-layout-header-maximize" title="最大化"><svg width="12" height="12"><rect x="1" y="1" width="10" height="10"/></svg></div>
+        <div class="app-layout-header-close" title="关闭"><svg width="12" height="12"><path d="M1 1 L11 11 M11 1 L1 11"/></svg></div>
       </div>
     </div>
     <div class="body">
@@ -234,7 +251,7 @@ def main():
               for (const h of wins) {
                 const title = h.querySelector('.trim-ui__app-layout--header-title');
                 const t = title ? title.textContent.trim() : '';
-                const zone = h.querySelector('.ctrl-group');
+                const zone = h.querySelector('.mock-ctrl-group');
                 const acts = zone ? zone.querySelectorAll('[data-fnstyle-actions]') : [];
                 const wrap = zone ? zone.querySelector('#__fnstyle_titlebar_actions__') : null;
                 const btns = wrap ? [...wrap.children].map(b => ({
@@ -271,14 +288,14 @@ def main():
                 .find(x => (x.querySelector('.trim-ui__app-layout--header-title')||{}).textContent
                           && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='FnStyle');
               if (!h) return {err:'NO_HEADER'};
-              const zone = h.querySelector('.ctrl-group');
+              const zone = h.querySelector('.mock-ctrl-group');
               const wrap = zone.querySelector('#__fnstyle_titlebar_actions__');
               if (!wrap) return {err:'NO_WRAP'};
               const kids = [...zone.children];
               const wi = kids.indexOf(wrap);
-              const min = zone.querySelector('.btn-min');
+              const min = zone.querySelector('.app-layout-header-minimize');
               const mi = min ? kids.indexOf(min) : -1;
-              const close = zone.querySelector('.btn-close');
+              const close = zone.querySelector('.app-layout-header-close');
               const ci = close ? kids.indexOf(close) : -1;
               const wr = wrap.getBoundingClientRect();
               const mr = min ? min.getBoundingClientRect() : null;
@@ -338,7 +355,7 @@ def main():
               const h = [...document.querySelectorAll('.trim-ui__app-layout--header')]
                 .find(x => x.querySelector('.trim-ui__app-layout--header-title')
                           && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='FnStyle');
-              const zone = h.querySelector('.ctrl-group');
+              const zone = h.querySelector('.mock-ctrl-group');
               return {
                 inZone: zone.querySelectorAll('#__fnstyle_titlebar_actions__').length,
                 anywhere: document.querySelectorAll('#__fnstyle_titlebar_actions__').length,
@@ -353,7 +370,7 @@ def main():
               const h = [...document.querySelectorAll('.trim-ui__app-layout--header')]
                 .find(x => x.querySelector('.trim-ui__app-layout--header-title')
                           && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='FnStyle');
-              const zone = h.querySelector('.ctrl-group');
+              const zone = h.querySelector('.mock-ctrl-group');
               // 模拟「窗口被拖动 → header 重建」：删掉控制组里的按钮
               const w = zone.querySelector('#__fnstyle_titlebar_actions__');
               if (w) w.remove();
@@ -363,7 +380,7 @@ def main():
               const h = [...document.querySelectorAll('.trim-ui__app-layout--header')]
                 .find(x => x.querySelector('.trim-ui__app-layout--header-title')
                           && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='FnStyle');
-              const zone = h.querySelector('.ctrl-group');
+              const zone = h.querySelector('.mock-ctrl-group');
               return {
                 inZone: zone.querySelectorAll('#__fnstyle_titlebar_actions__').length,
                 anywhere: document.querySelectorAll('#__fnstyle_titlebar_actions__').length,
@@ -379,7 +396,7 @@ def main():
               const pb = wins.find(x => x.querySelector('.trim-ui__app-layout--header-title')
                                     && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='私人手册');
               if (!pb) return {err:'NO_PB'};
-              const zone = pb.querySelector('.ctrl-group');
+              const zone = pb.querySelector('.mock-ctrl-group');
               return {
                 pbZoneCount: zone.querySelectorAll('[data-fnstyle-actions]').length,
                 pbAnywhere: pb.querySelectorAll('[data-fnstyle-actions]').length,
@@ -418,7 +435,7 @@ def main():
               const h = [...document.querySelectorAll('.trim-ui__app-layout--header')]
                 .find(x => x.querySelector('.trim-ui__app-layout--header-title')
                           && x.querySelector('.trim-ui__app-layout--header-title').textContent.trim()==='FnStyle');
-              const zone = h.querySelector('.ctrl-group');
+              const zone = h.querySelector('.mock-ctrl-group');
               return zone.querySelectorAll('#__fnstyle_titlebar_actions__').length;
             }""")
             check("[F] 刷新后按钮仍在（1 份）", d3 == 1, d3)
