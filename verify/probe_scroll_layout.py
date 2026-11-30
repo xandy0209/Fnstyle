@@ -51,8 +51,13 @@ TOL = 0.5
 
 # 标签栏自身高度上限（v1.1.105b 定：标签栏 ≤ 38px）
 MAX_TABS_H = 38.0
-# 标签栏横带高度上限（标签栏 + 1px 边框，不得有额外 padding 撑高）
-MAX_TABBAR_H = 40.0
+# 标签栏横带高度上限（标签栏 + 1px 边框 + 老板要求的 16px 上间距 + 少量余量）
+# ⚠️ v1.1.108 补充：老板实机截图要求「标签栏上间距 16px」⇒ 横带从 37.3px
+#   变成 52.3px（16 + 35.3 + 1）⇒ 上限从 40 放宽到 56。
+#   ⚠️ 但**标签栏本体**（.tabs）的高度上限仍是 38px —— 上间距不算在它头上。
+MAX_TABBAR_H = 56.0
+# 老板明确要求的标签栏上间距（v1.1.108）
+TARGET_TAB_GAP = 16.0
 
 
 def check(name, cond, detail=""):
@@ -141,6 +146,9 @@ MEASURE_JS = """() => {
         bandH: bw ? +bw.height.toFixed(1) : null,
         tabbarH: tbw ? +tbw.height.toFixed(1) : null,
         tabsH: tabs ? +rt(tabs).height.toFixed(1) : null,
+        tabsTop: tabs ? +rt(tabs).top.toFixed(2) : null,
+        tabbarBandTop: tbw ? +tbw.top.toFixed(2) : null,
+        bandTop: bw ? +bw.top.toFixed(2) : null,
         wrapTop: ww ? +ww.top.toFixed(2) : null,
         bandBottom: bw ? +bw.bottom.toFixed(2) : null,
         tabbarBottom: tbw ? +tbw.bottom.toFixed(2) : null,
@@ -285,9 +293,22 @@ def run(page, label, width):
     check("[D] %s 标签栏横带高度 <= %.0fpx（实测 %.2f，不得有额外 padding 撑高）"
           % (label, MAX_TABBAR_H, m["tabbarH"]),
           m["tabbarH"] is not None and m["tabbarH"] <= MAX_TABBAR_H, str(m))
-    check("[D] %s 标签栏横带上下 padding == 0（实测 %s / %s）"
-          % (label, m["tabbarWrapPadT"], m["tabbarWrapPadB"]),
-          m["tabbarWrapPadT"] in ("0px", "0") and m["tabbarWrapPadB"] in ("0px", "0"), str(m))
+    # ⚠️ v1.1.108 补充：老板实机截图要求「标签栏上间距 16px」
+    #   （v1.1.108 把标签栏抽成横带时写成 padding-top:0 ⇒ 上间距消失）。
+    #   ⇒ 断言：横带内 .wrap.tabbar 的 padding-top == 16px，
+    #     且标签栏顶部与横带顶部的实际距离 == 16px。
+    check("[D] %s 标签栏上间距 == %.0fpx（横带内 padding-top，实测 %s）"
+          % (label, TARGET_TAB_GAP, m["tabbarWrapPadT"]),
+          m["tabbarWrapPadT"] is not None
+          and abs(float(m["tabbarWrapPadT"].replace("px", "") or 0) - TARGET_TAB_GAP) <= 0.5,
+          str(m))
+    check("[D] %s 标签栏顶部距横带顶边 == %.0fpx（实测 %.2f）"
+          % (label, TARGET_TAB_GAP, m["tabsTop"] - m["tabbarBandTop"]),
+          m["tabsTop"] is not None and m["tabbarBandTop"] is not None
+          and abs((m["tabsTop"] - m["tabbarBandTop"]) - TARGET_TAB_GAP) <= 0.6, str(m))
+    check("[D] %s 标签栏横带下 padding == 0（实测 %s）"
+          % (label, m["tabbarWrapPadB"]),
+          m["tabbarWrapPadB"] in ("0px", "0"), str(m))
     check("[D] %s 标签栏横带左边距 == 内容区左边距（实测 %s vs %s）"
           % (label, m["tabbarWrapPadL"], m["padLeft"] if "padLeft" in m else "-"),
           m["tabbarWrapPadL"] is not None and m["tabbarWrapPadL"] != "0px", str(m))

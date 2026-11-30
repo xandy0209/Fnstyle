@@ -1,11 +1,11 @@
 {
-  "version": "1.1.108",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.108/fnstyle_1.1.108_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.108/fnstyle_1.1.108_all.fpk",
-  "changelog": "1.1.108：按老板要求「软件中的滚动条调整到标签页内」，把整页滚动改为「标题栏 + 标签栏固定在顶部、只有内容区滚动」的双容器布局。① 标题栏与标签栏从整页滚动中抽出：body 改为 height:100dvh 的 flex 列容器且自身不滚动，标签栏从内容区 .wrap 里移入独立的 .tabbar-band 横带固定在顶部，内容区包进 .content-scroll 独立滚动容器（flex:1 1 auto + overflow-y:auto），实测滚动 500px 后标题栏与标签栏位移均为 0.00px。② 滚动条由整页最右侧贯穿全窗，改为出现在标签栏正下方（内容区内部）。③ 分隔线随结构下移：因 .tabs 是 overflow-x:auto 滚动容器、命中区域会盖住上方 band 的底边框，故把深色分隔线（--border-strong + 投影）改挂在 .tabbar-band 底边（头部与内容区的真正分界），标题栏 band 不再自带下边框与投影，避免双线。④ 底色分层：标签栏横带用 --bg（浅灰）、标题栏用 --bg-elevated（白），两者保留可见色差，避免融成一片白。⑤ 抽屉滚动锁同步：body 已不滚动，故新增 html.mon-scroll-lock .content-scroll { overflow:hidden }，否则抽屉打开时背景内容仍可滚动。其余功能与 v1.1.107 完全一致。",
-  "sha256": "5c6abaab886e2753955e30f23c501163e037b558a0d7735d6c0158cf55cd07e7",
-  "size": 1632540,
-  "releaseDate": "2026-11-30T18:05:04+08:00",
-  "publishedAt": "2026-11-30T18:05:04+08:00",
-  "md5": "fc783daea5fb01a9b8dcdac2d30a1b88"
+  "version": "1.1.109",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.109/fnstyle_1.1.109_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.109/fnstyle_1.1.109_all.fpk",
+  "changelog": "1.1.109：修 v1.1.108 的标签栏上间距丢失问题（老板实机截图反馈）。① 现象：v1.1.108 把标签栏从内容区 .wrap 里抽出来独立成 .tabbar-band 横带时，横带内 .wrap.tabbar 的 padding-top 被写成 0，标签栏因此紧贴标题栏底边，上间距彻底消失（实测标题栏与标签栏间距 = 0.00px）。② 修法：给 .wrap.tabbar 补回 padding-top:16px（窄屏同步），空白留在横带内部、与标签栏同底色，分隔线仍在横带底边（头部与内容区的真正分界）。③ 实测：标题栏与标签栏间距精确 16.00px（宽屏 1600 与窄屏 560 一致）；标签栏本体高度仍为 35.3px（未变）；标签栏横带高由 37.3px 增至 52.3px，头部总高 105.6px → 121.6px；分隔线仍是单条（逐像素扫描确认无双线）。④ 同步更新探针断言：新增「标签栏上间距 == 16px」与「标签栏顶部距横带顶边 == 16px」两项，并把横带高度上限由 40px 放宽到 56px（标签栏本体的 38px 上限不变）。其余功能与 v1.1.108 完全一致。",
+  "sha256": "3565259690f08ce12a27309a15ca7e37c77515c72d1ab300dfbc84c2b6085dd0",
+  "size": 1632744,
+  "releaseDate": "2026-11-30T18:21:09+08:00",
+  "publishedAt": "2026-11-30T18:21:09+08:00",
+  "md5": "555582937b86e6ad5dacf6f65620d055"
 }
