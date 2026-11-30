@@ -711,8 +711,26 @@ def main():
             check("[I] 顶栏按钮的 title 里无「在新页面打开」",
                   not any("在新页面打开" in t for t in i_st.get("topbarTitles", [])),
                   i_st.get("topbarTitles"))
-            check("[I] 版本胶囊显示 v1.1.104",
-                  i_st.get("verPill") == "v1.1.104", i_st.get("verPill"))
+            # ⚠️ 版本胶囊期望值**从 manifest 动态读**，不写死版本号。
+            #   写死 ⇒ 每升一版都要改探针，漏改就假红（v1.1.104 时已踩过一次：
+            #   本行写死 v1.1.104，v1.1.105 发布后立刻报假红）。
+            import re as _re
+            _mf = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "manifest")
+            _expect_ver = ""
+            try:
+                with open(_mf, encoding="utf-8") as _fh:
+                    for _ln in _fh:
+                        if _ln.startswith("version"):
+                            _m = _re.search(r"=\s*([0-9.]+)", _ln)
+                            if _m:
+                                _expect_ver = "v" + _m.group(1)
+                            break
+            except Exception:
+                pass
+            check("[I] 版本胶囊显示 %s（与 manifest 一致）" % (_expect_ver or "?"),
+                  bool(_expect_ver) and i_st.get("verPill") == _expect_ver,
+                  i_st.get("verPill"))
             # ★ JS 里不能再有 tbOpenExternal 的**实际绑定**。
             #   ⚠️ 不能用「全文不含该字符串」断言 —— 源码注释里复述变更记录是正常的
             #      （这正是「源码全文匹配必假红」的坑）⇒ 只查真正的 DOM 绑定语句。

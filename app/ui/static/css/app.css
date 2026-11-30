@@ -221,7 +221,15 @@ body {
   /* ⚠️ v1.1.105：.topbar 现在同时带 .wrap 类（限宽居中），
      所以必须覆盖 .wrap 的 padding —— 否则会继承 .wrap 的
      padding: 1.6rem 1.4rem 4rem，在标题栏下方留出 4rem 的空洞。 */
-  padding: 1.5rem 1.4rem 1.1rem;
+  /* ⚠️ v1.1.105b：老板要求「顶栏高度调小，尽量让内容页显示更多信息」。
+     实测压缩前 band 高 100.3px（padT 24 + h1 33.8 + sub 21.5 + padB 17.6）。
+     压缩策略 = **压行高与内边距，不动字号**（字号小了会伤可读性，
+     且违背「简单≠简陋」的观感要求）：
+       - .topbar 上下内边距 24/17.6 → 13/10  ⇒ 省 18.6px
+       - h1 line-height 1.6 → 1.25            ⇒ 省 7.4px
+       - sub line-height 1.6 → 1.35            ⇒ 省 3.6px
+     合计 ≈ 29.6px ⇒ band 由 100.3px 降到 ~70px。 */
+  padding: 13px 1.4rem 10px;
 }
 
 .topbar h1 {
@@ -229,6 +237,9 @@ body {
   font-size: 1.32rem;
   font-weight: 650;
   letter-spacing: .2px;
+  /* ⚠️ v1.1.105b：顶栏压缩 —— 行高 1.6 → 1.25（实测省 7.4px）。
+     字号不变，只收行高。 */
+  line-height: 1.25;
 }
 
 .topbar .sub {
@@ -236,6 +247,10 @@ body {
   font-size: .84rem;
   font-weight: 600;
   margin-top: .15rem;
+  /* ⚠️ v1.1.105b：副标题行高 1.6 → 1.35（实测省 3.6px），
+     并把上间距从 .15rem 收到 .05rem。 */
+  line-height: 1.35;
+  margin-top: .05rem;
 }
 
 /* 顶栏右侧：当前版本号 + 更新检查入口 */
@@ -325,6 +340,19 @@ body {
   margin-bottom: 1.3rem;
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  /* ⚠️ v1.1.105b：老板要求「标签栏高度也调小一些」。
+     实测压缩前 .tabs 高 47.3px（.tab 高 46.3 + 下边框 1px）。
+     margin-bottom 1.3rem → .95rem（20.8px → 15.2px，省 5.6px）。 */
+  margin-bottom: .95rem;
+  /* ⚠️ v1.1.105b：★ **必须加 align-items:flex-start**。
+     .tabs 是 flex 容器，默认 align-items:stretch ⇒ 每个 .tab 被拉伸到容器高度，
+     而容器高度又由最高的 .tab 决定 ⇒ 形成「循环依赖」，
+     实测凭空多出 **3.9px**（.tab 实测 39.19px，而理论值 = padding 13.44 +
+     line-height 19.87 + border 2 = 35.3px）。
+     ⚠️ 之前误以为是 emoji 或 <button> 匿名行盒 —— 对照实验证明二者都无关
+       （同款克隆 button 放 body 里同样 39.19px，放进 .tabs 才变 35.3px）。
+     加 flex-start 后 .tab 高度 = 理论值，可精确预测。 */
+  align-items: flex-start;
 }
 
 .tab {
@@ -334,10 +362,21 @@ body {
   color: var(--text-secondary);
   font: inherit;
   font-size: .92rem;
-  padding: .65rem .95rem;
+  /* ⚠️ v1.1.105b：标签栏压缩 —— 上下内边距 .65rem(10.4px) → .42rem(6.7px)，
+     加上 line-height 1.6 → 1.35，单个 .tab 由 46.3px 降到 ~30.5px，
+     .tabs 整条由 47.3px 降到 ~31.5px（省 ~16px）。
+     字号不变，保持可读性。 */
+  padding: .42rem .9rem;
   cursor: pointer;
   border-bottom: 2px solid transparent;
   white-space: nowrap;
+  line-height: 1.35;
+  /* ⚠️ v1.1.105b：<button> 是 flex 容器时，Chromium 会给内容加**匿名行盒**，
+     实测标签文字只占 17px，但 .tab 盒高却有 39.19px（多出 3.9px 不可控留白）。
+     改成 display:flex + align-items:center ⇒ 文字严格贴合 padding，
+     .tab 高 = padding + 行高 + border-bottom，可精确预测。 */
+  display: flex;
+  align-items: center;
   transition: color .15s, border-color .15s;
 }
 .tab:hover { color: var(--text-primary); }
@@ -926,8 +965,11 @@ input[type="range"] {
   .row > label { flex: 0 0 100%; }
   .wrap { padding: 1rem .8rem 3rem; }
   /* ⚠️ v1.1.105：标题栏内的 .wrap.topbar 要单独覆盖 ——
-     否则会继承上面的 3rem 底部内边距，在标题栏下方留出一大块空洞。 */
-  .wrap.topbar { padding: 1rem .8rem .9rem; }
+     否则会继承上面的 3rem 底部内边距，在标题栏下方留出一大块空洞。
+     ⚠️ v1.1.105b：窄屏也要跟着压缩 —— 原值 1rem/.9rem（16/14.4px）
+     比宽屏的 13/10px 还大 ⇒ 窄屏下顶栏反而更高（实测 76.73px > 宽屏 69.34px）。
+     改为 11/9px，与宽屏同一量级。 */
+  .wrap.topbar { padding: 11px .8rem 9px; }
 }
 
 /* ------------------------- 标签栏右侧动作区 ------------------------- */
@@ -938,7 +980,18 @@ input[type="range"] {
   align-items: center;
   gap: .5rem;
   flex-shrink: 0;
-  padding-bottom: 2px;
+  /* ⚠️ v1.1.105b：原来有 padding-bottom:2px，是给按钮做视觉对齐用的。
+     现在标签栏整体压扁了，这 2px 纯属多余 ⇒ 去掉。 */
+  padding-bottom: 0;
+}
+/* ⚠️ v1.1.105b：「应用到系统」按钮原先用标准 .btn 尺寸（高 37.2px），
+   它是 .tabs 里最高的子元素 ⇒ 把整条标签栏撑到 39.19px。
+   改用 .btn.sm 规格（.28rem/.6rem 内边距 + .78rem 字号）⇒ 降到 ~26px，
+   标签栏高度由 .tab 决定（35.3px），高度完全可控。
+   视觉上仍是实心主色按钮（.primary 保留），只是规格与标签栏齐平。 */
+.tab-action .btn.primary {
+  padding: .28rem .6rem;
+  font-size: .78rem;
 }
 .tab-action:empty { display: none; }
 

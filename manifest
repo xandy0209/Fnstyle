@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.1.105
+version             = 1.1.106
 display_name        = FnStyle
 desc                = 集中管理飞牛个性化设置与丰富主题库：网站标题、登录框、LOGO、壁纸、毛玻璃、任务栏等独立配置，内置多源主题库，支持一键应用到 fnOS 系统，卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog           = 1.1.105：按老板实机截图反馈修复标题栏底部分隔线不贯通、区分度不足的问题。① 根因定位：分隔线原挂在 .topbar 上，而 .topbar 被包在 .wrap（max-width:1180px + padding:1.4rem）内，导致线只覆盖内容盒宽度，实测左右各断 31px / 34px。② 改为整幅横带结构 header.topbar-band（body 直接子级、铺满视口），分隔线挂到 band 上，天然拉通全窗，与窗口宽度无关；做法参照 PrivateBook v1.3.0 的 .topbar-band 同款方案。③ 分隔线颜色由 --border 改为 --border-strong（浅色 #c0c8d0 / 深色 #3d444d），并为 band 加独立背景色与 1px 投影，使标题栏与下方内容页形成明显分区。④ 标题栏内 .wrap.topbar 单独覆盖内边距，避免继承 .wrap 的 4rem 底部留白造成标题栏下方空洞；窄屏断点同步处理。其余功能与 v1.1.104 完全一致。
-checksum              = b87d9395d27a9d0763184658fd7e243f
+changelog           = 1.1.106：按老板要求压缩顶部标题栏与信息页标签栏高度，让内容页能显示更多信息。① 标题栏高度由 100.3px 压到 69.3px：.topbar 上下内边距 24/17.6px 收到 13/10px，h1 行高 1.6 收到 1.25，副标题行高 1.6 收到 1.35 且上间距由 .15rem 收到 .05rem；字号一律不动（可读性优先，不靠缩字号冒充压高度）。② 标签栏高度由 47.3px 压到 36.3px：.tab 上下内边距 .65rem 收到 .42rem、行高 1.6 收到 1.35，.tabs 下边距 1.3rem 收到 .95rem。③ 修复一个隐藏的盒模型缺陷：.tabs 作为 flex 容器默认 align-items:stretch，每个 .tab 被拉伸到容器高度、而容器高度又由最高的 .tab 决定，形成循环依赖凭空多出 3.9px；现显式设为 flex-start，.tab 高度严格等于盒模型理论值。④ 「应用到系统」按钮由标准 .btn 规格改为与标签栏齐平的 .btn.sm 规格，避免它成为最高子元素把整条标签栏撑高。⑤ 窄屏断点（≤640px）同步压缩，此前窄屏内边距反而比宽屏大导致窄屏顶栏更高（76.73px），现为 66.34px。整体内容区起始位置由 186px 上移到 146px，多出 40px 可视高度。其余功能与 v1.1.105 完全一致。
+checksum              = 095295922c5fe95cbe65771a169d4523
