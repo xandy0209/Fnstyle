@@ -1,11 +1,11 @@
 {
-  "version": "1.1.110",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.110/fnstyle_1.1.110_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.110/fnstyle_1.1.110_all.fpk",
-  "changelog": "1.1.110：修「Docker 应用发布到桌面」在全新 NAS 上必然失败的问题（老板反馈「发布失败：应用已安装，但 fnOS 未注册应用服务」，并追问「拿到另外一台新装的 NAS 上发布会不会也出问题」）。① 根因（NAS 实机 8 包对照实验 + appcenter 日志时序）：appcenter.app_service 的 <pkg>.main 服务行**不是安装完成就写**的，实测滞后约 36 秒；而发布流程「装完立刻查、零等待零重试」⇒ 必然查不到 ⇒ 必然误报「fnOS 未注册应用服务」。② 追查该 36 秒的真实来源（⚠️ 修正中途一次误判）：最初判为「appcenter 固有延迟」，但复盘发现 8 个测试包的 TARGET_PORT 全部指向**不存在的端口 19001~19008**，而 cmd/main 的 wait_upstream() 会**同步阻塞 30 次 sleep = 31 秒**（实测阻塞 30 秒）；fnOS 是同步调用 cmd/main start 的 ⇒ 拖住 appcenter 的 start 阶段 31 秒 ⇒ 36 = 31(阻塞) + 5~6(其余开销)，可被完全解释。⇒ 两个假设（appcenter 固有延迟 / cmd/main 阻塞）**都修**，不押注单一归因。③ 修复 A：cmd/main 的上游探测改为后台 wait_upstream_async （120 次 sleep，代理停了就退出不留僵尸）⇒ start 立即返回，不再拖住 appcenter。④ 修复 B：发布流程的服务行校验改为**轮询等待**（3→5→7→9→10 秒退避，最多 90 秒；超时再显式 appcenter-cli start 并补等 45 秒）⇒ 服务行迟到也能等到，不再误报。⑤ 修复 C：appcenter-cli 退出码**完全不可信**（失败也返回 0，实测含 is installed 空操作 / code 10500 / code 18000 / unknown command），install_fpk 改为**三条件判定**：退出码==0 且 输出无失败标记 且 独立校验应用中心确有该应用（有 20 秒重试，避免引入新的假失败）。⑥ 修复 D：detect_volume_id 之前调的是不存在的子命令 common volume （恒返回空 ⇒ 安装永远不带 --volume），改为 default-volume（实测返回 1）并保留两级兜底。⑦ 修复 E：安装前清理 appcenter-downloads 下**同名**的 -tpk 解包残留（残留会让安装报 code 10233 且退出码仍为 0），只删同名同后缀，不动他人包。⑧ 修复 F：显式 start 时把 code 10500（应用已在运行）视为成功，不再当失败。其余功能与 v1.1.109 完全一致。",
-  "sha256": "6d82223d14d892ba1308697ed7018c7abb41c6d1c80d7de8c327b205ac2b6a66",
-  "size": 1637274,
-  "releaseDate": "2026-12-01T12:28:49+08:00",
-  "publishedAt": "2026-12-01T12:28:49+08:00",
-  "md5": "7f58bc10fb5b994a9a02f30429995955"
+  "version": "1.1.111",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.111/fnstyle_1.1.111_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.111/fnstyle_1.1.111_all.fpk",
+  "changelog": "1.1.111：修「发布到桌面的 SPA 应用，懒加载路由（子页面）完全没样式」——老板反馈 TrackFerry 的「设置」页样式全丢（导航栏和标题有样式，设置项内容全是无样式纯文本堆叠）。① 决定性对照（老板直连 IP+端口 18561 访问 /#/account ⇒ 样式完全正常；同一份前端代码经 fnOS 网关访问 ⇒ 样式全丢）⇒ 证明问题 100% 在网关路径前缀，不在应用前端。② 根因（NAS 实机取证 + 真实主 bundle 反编译）：Rolldown 打包的 SPA 主 bundle 里，preload helper 有一个「根路径拼接函数」 mb=function(a){return\"/\"+a}，而 __vite__mapDeps 里存的是**相对路径**（如 assets/Account-I9ies4W-.css）⇒ mb 拼出的是**站点根绝对路径** /assets/xxx.css ⇒ 浏览器请求 https://host:5443/assets/xxx.css ⇒ 该请求**到不了本应用的网关 socket**（fnOS 站点根没有该路由，实测返回 404）⇒ 懒加载路由的 CSS 拿不到 ⇒ 页面只剩浏览器默认样式。③ 为什么「功能在、样式没了」：JS chunk 走 import(\"./x.js\")，浏览器按**当前模块 URL** 解析相对路径 ⇒ 天然带前缀 ⇒ 路由跳转正常；而 CSS chunk 走 mb() 的字符串拼接 ⇒ 丢前缀 ⇒ 只有样式没了。④ 修复：网关改写 JS 响应时，额外把这类「返回站点根路径」的拼接函数里的 \"/\" 换成 \"/app/<应用名>/\" ⇒ mb(\"assets/x.css\") 得到 /app/<应用名>/assets/x.css ⇒ 浏览器请求正确路由 ⇒ CSS 正常加载。⑤ 影响面（NAS 实机逐个应用核查）：TrackFerry 受影响并已修复；openlist / pansouweb / lunatv 三款**均不受影响**（其打包产物不含该拼接函数，修复对它们零副作用）；另核查 fnOS 自身 bundle 同样不含该形态。⑥ 误伤防护：只匹配「return\"/\"+」这一种形态，let p=\"/\"+c / foo(\"/\"+bar) / x=a+\"/\"+b 等非「返回根路径」语义的写法一律不动；标准 Vite 产物（import.meta.url / new URL 解析）完全不改；重复改写幂等（不叠加前缀）。⑦ 回归：新增 verify/verify_gw_slash_join.py（23 项行为断言，含真实 bundle 片段、误伤样本、幂等性与结构完整性检查），并在真实 TrackFerry 资产 + 真实网关 + 无头 Chrome 上端到端验证：修复前设置页 CSS 请求 404、cssRules=0；修复后 200、cssRules=116。其余功能与 v1.1.110 完全一致。",
+  "sha256": "66866223f1a2153cabe06229866dae2f66e2702ded6bfa3b74dff05f39167734",
+  "size": 1638708,
+  "releaseDate": "2026-12-01T14:44:00.207888+08:00",
+  "publishedAt": "2026-12-01T14:44:00.207888+08:00",
+  "md5": "3b9824d552815b09718b589064d60439"
 }

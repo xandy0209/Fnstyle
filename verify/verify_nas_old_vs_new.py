@@ -20,7 +20,9 @@
 🔴 2026-12-01 修正：上一版用「把新版模板字符串替换回旧版」来降级，
    既脆弱（漏一处就静默失配）又危险（重打包会丢 tar 权限位/owner/mtime）。
 
-   **正确做法：git HEAD 就是 v1.1.109**（commit e92f63a 归档 v1.1.109），
+   **正确做法：从 git 的 v1.1.109 归档 commit 取原文**
+   （commit e92f63a「chore(dist): 归档 v1.1.109 发布包」—— **绝对 sha，不写 HEAD**，
+   理由见下方 OLD_REF 处的注释），
    git 里存着**真正的旧版 GW_MAIN_SCRIPT 原文** ⇒ 直接取出来用。
 
    ★ 只改这一处（GW_MAIN_SCRIPT），其余（manifest / ui / gw_proxy.py /
@@ -65,7 +67,12 @@ GROUPS = [
 ]
 
 # 旧版模板的来源 commit —— v1.1.109（chore(dist): 归档 v1.1.109 发布包）
-OLD_REF = "HEAD"
+#
+# 🔴🔴🔴 必须是**绝对 commit sha**，不能写 "HEAD"：
+#    HEAD 会随每次提交前进 ⇒ 一旦发布了新版本，HEAD 里已经是新模板
+#    ⇒ `assert "wait_upstream() {" in old` 必然失败（2026-12-01 发布 v1.1.110 后踩到）
+# ⇒ 钉死在 v1.1.109 的归档 commit 上，这个脚本才可长期复跑。
+OLD_REF = "e92f63a"
 
 
 # ---------------------------------------------------------------------------

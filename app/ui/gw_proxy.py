@@ -522,6 +522,72 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             txt = txt.replace("\x00GWPSLOT%d\x00" % i, orig)
         return txt
 
+    def _patch_slash_join(self, txt):
+        """🔴🔴🔴 改写「根路径拼接函数」—— 懒加载 chunk 样式丢失的**真凶**。
+
+        场景（2026-12-01 实机定位，TrackFerry 设置页无样式）：
+          Rolldown 打包的 SPA 主 bundle 里，preload helper 长这样：
+
+              const hb = "modulepreload",
+                    mb = function(a){ return "/" + a },        ← ★ 就是它
+                    dy = {},
+                    nl = function(s, r, o){
+                      ...
+                      r.map(b => {
+                        if (b = mb(b), ...)                  ← b = "/" + "assets/x.css"
+                        const x = b.endsWith(".css");
+                        const T = document.createElement("link");
+                        T.rel = x ? "stylesheet" : "modulepreload";
+                        T.href = b;                         ← ★ href = "/assets/x.css"
+                        document.head.appendChild(T);
+                      })
+                    };
+
+          而 __vite__mapDeps 里存的是**相对路径**：
+              ["assets/Account-Dab6gXTV.js", "assets/Account-I9ies4W-.css"]
+
+          ⇒ mb 把它们拼成 **站点根绝对路径** "/assets/xxx.css"
+          ⇒ 浏览器请求 https://host:5443/assets/Account-I9ies4W-.css
+          ⇒ 该请求**到不了本应用的网关 socket**（fnOS 站点根没有这个路由）
+          ⇒ 实机实测：站点根 /assets/xxx.css 返回 **404**（fnOS 自己的 SPA 页）
+          ⇒ CSS 拿不到 ⇒ **设置页（懒加载路由）完全没样式**
+
+        为什么 JS chunk 没事、CSS chunk 挂？
+          · JS chunk 走 `import("./Account-Dab6gXTV.js")`
+            —— 浏览器按**当前模块 URL** 解析相对路径
+            ⇒ /app/<name>/assets/Account-Dab6gXTV.js ✅ 天然带前缀
+          · CSS chunk 走 mb() 的字符串拼接 ⇒ 站点根 ❌ 丢前缀
+          ⇒ 症状 = **功能在、样式没了**（与老板截图完全一致）
+
+        🔴 修法：把「根路径拼接函数」里的 "/" 换成 "<prefix>/"
+             return "/" + a   →   return "/app/<name>/" + a
+           ⇒ mb("assets/x.css") = "/app/<name>/assets/x.css" ✅ 单斜杠正确
+
+        ⚠️ 为什么只匹配 `return"/"+` 这一种形态（误伤面最小）：
+          · `let p = "/" + c` / `foo("/" + bar)` **不改**
+            （它们不是「返回根路径」的语义，改了反而可能双前缀）
+          · `return "/" + a` 才是「返回站点根路径拼接结果」的语义
+          · 只在 **JS 响应**上调用（HTML 里不会有这种函数定义）
+
+        ⚠️ 双斜杠防护：若入参本身以 "/" 开头（"/assets/x.css"），
+           拼出 "/app/<name>//assets/x.css" —— 双斜杠在 HTTP 路径里
+           **等价于单斜杠**（nginx/网关按 path 归一化），但为稳妥，
+           这里只保证前缀本身正确，入参形态交由调用方决定。
+        """
+        import re
+        pfx = self.prefix
+
+        # return"/"+x  /  return '/'+x  /  return "/"+x
+        pat = re.compile(r'(return\s*)(["\'])/(["\'])\s*\+')
+
+        def _fix(m):
+            return "%s%s%s/%s+" % (m.group(1), m.group(2), pfx, m.group(3))
+
+        new_txt, n = pat.subn(_fix, txt)
+        if n:
+            self._log("slash-join patched: %d occurrence(s) -> %s/" % (n, pfx))
+        return new_txt
+
     def _patch_base_url(self, txt):
         """🔴 改写 HTTP 客户端的 baseURL（axios / fetch 的根路径常量）。
 
@@ -731,6 +797,10 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 # 🔴 axios 的 baseURL（PanSou: baseURL:"/api"）
                 #    → 不改的话所有 API 请求打向 https://host:5443/api/... → 404
                 new_txt = self._patch_base_url(new_txt)
+                # 🔴🔴🔴 根路径拼接函数（Rolldown: return"/"+a）
+                #    → 不改的话懒加载 chunk 的 CSS 请求打向站点根 → 404
+                #    → 设置页（懒加载路由）完全没样式（2026-12-01 实机定位）
+                new_txt = self._patch_slash_join(new_txt)
                 if new_txt != txt:
                     self._log("js paths prefixed")
                 data = new_txt.encode("utf-8")
