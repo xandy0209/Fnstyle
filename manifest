@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.1.109
+version             = 1.1.110
 display_name        = FnStyle
 desc                = 集中管理飞牛个性化设置与丰富主题库：网站标题、登录框、LOGO、壁纸、毛玻璃、任务栏等独立配置，内置多源主题库，支持一键应用到 fnOS 系统，卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.1.109：修 v1.1.108 的标签栏上间距丢失问题（老板实机截图反馈）。① 现象：v1.1.108 把标签栏从内容区 .wrap 里抽出来独立成 .tabbar-band 横带时，横带内 .wrap.tabbar 的 padding-top 被写成 0，标签栏因此紧贴标题栏底边，上间距彻底消失（实测标题栏与标签栏间距 = 0.00px）。② 修法：给 .wrap.tabbar 补回 padding-top:16px（窄屏同步），空白留在横带内部、与标签栏同底色，分隔线仍在横带底边（头部与内容区的真正分界）。③ 实测：标题栏与标签栏间距精确 16.00px（宽屏 1600 与窄屏 560 一致）；标签栏本体高度仍为 35.3px（未变）；标签栏横带高由 37.3px 增至 52.3px，头部总高 105.6px → 121.6px；分隔线仍是单条（逐像素扫描确认无双线）。④ 同步更新探针断言：新增「标签栏上间距 == 16px」与「标签栏顶部距横带顶边 == 16px」两项，并把横带高度上限由 40px 放宽到 56px（标签栏本体的 38px 上限不变）。其余功能与 v1.1.108 完全一致。
-checksum              = 55c2ab7d9f7646e0c0547ba12494b8f7
+changelog          = 1.1.110：修「Docker 应用发布到桌面」在全新 NAS 上必然失败的问题（老板反馈「发布失败：应用已安装，但 fnOS 未注册应用服务」，并追问「拿到另外一台新装的 NAS 上发布会不会也出问题」）。① 根因（NAS 实机 8 包对照实验 + appcenter 日志时序）：appcenter.app_service 的 <pkg>.main 服务行**不是安装完成就写**的，实测滞后约 36 秒；而发布流程「装完立刻查、零等待零重试」⇒ 必然查不到 ⇒ 必然误报「fnOS 未注册应用服务」。② 追查该 36 秒的真实来源（⚠️ 修正中途一次误判）：最初判为「appcenter 固有延迟」，但复盘发现 8 个测试包的 TARGET_PORT 全部指向**不存在的端口 19001~19008**，而 cmd/main 的 wait_upstream() 会**同步阻塞 30 次 sleep = 31 秒**（实测阻塞 30 秒）；fnOS 是同步调用 cmd/main start 的 ⇒ 拖住 appcenter 的 start 阶段 31 秒 ⇒ 36 = 31(阻塞) + 5~6(其余开销)，可被完全解释。⇒ 两个假设（appcenter 固有延迟 / cmd/main 阻塞）**都修**，不押注单一归因。③ 修复 A：cmd/main 的上游探测改为后台 wait_upstream_async （120 次 sleep，代理停了就退出不留僵尸）⇒ start 立即返回，不再拖住 appcenter。④ 修复 B：发布流程的服务行校验改为**轮询等待**（3→5→7→9→10 秒退避，最多 90 秒；超时再显式 appcenter-cli start 并补等 45 秒）⇒ 服务行迟到也能等到，不再误报。⑤ 修复 C：appcenter-cli 退出码**完全不可信**（失败也返回 0，实测含 is installed 空操作 / code 10500 / code 18000 / unknown command），install_fpk 改为**三条件判定**：退出码==0 且 输出无失败标记 且 独立校验应用中心确有该应用（有 20 秒重试，避免引入新的假失败）。⑥ 修复 D：detect_volume_id 之前调的是不存在的子命令 common volume （恒返回空 ⇒ 安装永远不带 --volume），改为 default-volume（实测返回 1）并保留两级兜底。⑦ 修复 E：安装前清理 appcenter-downloads 下**同名**的 -tpk 解包残留（残留会让安装报 code 10233 且退出码仍为 0），只删同名同后缀，不动他人包。⑧ 修复 F：显式 start 时把 code 10500（应用已在运行）视为成功，不再当失败。其余功能与 v1.1.109 完全一致。
+checksum              = b4bc0c6ebf136d89ada514121f37490d

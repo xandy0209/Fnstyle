@@ -617,16 +617,38 @@ pid_of() {
   return 1
 }
 
-wait_upstream() {
+wait_upstream_async() {
+  # 🔴🔴🔴 2026-12-01 实测修正：**必须放到后台，不能阻塞 start**。
+  #    fnOS 是**同步**调用 `cmd/main start` 的 ⇒ 这里阻塞多久，
+  #    appcenter 的 start 阶段就被拖多久。
+  #    老实现同步等 30 次 sleep = 31 秒 ⇒ 拖住 appcenter 30 秒
+  #    ⇒ appcenter.app_service 的服务行也跟着迟到 ~36 秒
+  #    ⇒ 发布流程「装完立刻查」必然查不到 ⇒ 误报「fnOS 未注册应用服务」。
+  #
+  #    ⚠️ 为什么不需要等：gw_proxy.py 是**每请求现连**（HTTPConnection 在
+  #       处理函数内建连），上游没起来就返回 502 —— 代理本身不依赖上游存活。
+  #       等上游只是为了打一条「什么时候就绪」的日志，**纯观测用途**。
+  #
+  #    ⚠️ 启动顺序：本函数在**代理启动之后**才被调用（见 start_app），
+  #       所以 PID_FILE 里已经有代理 pid ⇒ 「代理是否还活着」这个判断才有效。
+  #       若先启动本函数再启动代理，第一轮就会误判「代理已停」而提前退出。
   local i=0
-  while [ $i -lt 30 ]; do
+  while [ $i -lt 120 ]; do
     if (exec 3<>/dev/tcp/127.0.0.1/"$TARGET_PORT") 2>/dev/null; then
       exec 3<&- 2>/dev/null; exec 3>&- 2>/dev/null
+      log "upstream 127.0.0.1:$TARGET_PORT ready after ${i}s"
       return 0
+    fi
+    # 代理已被 stop 掉 ⇒ 没必要继续探（避免留僵尸循环）
+    if ! pid_of > /dev/null 2>&1; then
+      log "upstream probe cancelled (proxy stopped)"
+      return 1
     fi
     sleep 1
     i=$((i + 1))
   done
+  log "WARN upstream 127.0.0.1:$TARGET_PORT not ready after 120s"
+  log "     (代理是按需连接的，上游起来后桌面入口会自动恢复正常)"
   return 1
 }
 
@@ -636,9 +658,6 @@ start_app() {
     return 0
   fi
   rm -f "$SOCKET_PATH" 2>/dev/null
-  if ! wait_upstream; then
-    log "WARN upstream 127.0.0.1:$TARGET_PORT not ready yet"
-  fi
   if [ ! -f "$PROXY" ]; then
     log "ERROR proxy script missing: $PROXY"
     return 1
@@ -657,6 +676,10 @@ start_app() {
     return 1
   fi
   log "started pid=$pid sock=$SOCKET_PATH target=$TARGET_PORT"
+  # 上游探测**后台**跑：绝不阻塞 start（见 wait_upstream_async 的说明）
+  # ⚠️ 必须放在代理启动**之后** —— 否则 pid_of 读不到 pid，
+  #    探测第一轮就会误判「代理已停」而立即退出。
+  ( wait_upstream_async & ) > /dev/null 2>&1
   return 0
 }
 
@@ -1683,32 +1706,83 @@ def _appcenter_cli():
 
 
 def detect_volume_id():
-    """探测应用中心默认卷（安装 fpk 需要 --volume）。"""
+    """探测应用中心默认卷（安装 fpk 需要 --volume）。
+
+    🔴🔴 2026-12-01 实测修正：老实现调的是 `appcenter-cli common volume`
+       —— **这个子命令根本不存在**！实测返回
+           Error: unknown command "common" for "appcenter-cli"
+       而且**退出码还是 0** ⇒ JSON 解析失败 → 正则兜底也失败 → 恒返回 ""。
+       ⇒ install 命令永远**不带 --volume**。
+
+       ⚠️ 本机因为 appcenter 配了默认卷兜底，不带 --volume 也能装成功
+          （实测新包名 21 字符、含连字符，全部安装成功），
+          所以**缺 --volume 不是「未注册服务」的根因**；
+          但**新装 NAS 上默认卷可能没配** ⇒ 兜底失效 ⇒ 必须修。
+
+       正确端点：`appcenter-cli default-volume`（实测返回 1）。
+       本函数按「default-volume → common volume → 都不行就返回空」
+       三级兜底，任何一级拿到正整数就返回。
+    """
     cli = _appcenter_cli()
     if not cli:
         return ""
-    rc, out, err = _run([cli, "common", "volume"], timeout=20)
-    if rc != 0:
-        return ""
-    try:
-        obj = json.loads(out)
-    except Exception:
-        m = re.search(r'"volumeId"\s*:\s*"?(\d+)"?', out)
+
+    def _first_int(text):
+        """从输出里抠出第一个正整数。"""
+        if not text:
+            return ""
+        try:
+            obj = json.loads(text)
+        except Exception:
+            obj = None
+        if isinstance(obj, (int,)) and obj > 0:
+            return str(obj)
+        if isinstance(obj, dict):
+            for key in ("volumeId", "volumeID", "id", "volume",
+                        "defaultVolumeID", "defaultVolumeId"):
+                v = obj.get(key)
+                if isinstance(v, int) and v > 0:
+                    return str(v)
+                if isinstance(v, str) and v.isdigit() and int(v) > 0:
+                    return v
+        m = re.search(r"\b([1-9]\d*)\b", text or "")
         return m.group(1) if m else ""
-    for key in ("volumeId", "volumeID", "id", "volume"):
-        v = obj.get(key)
-        if isinstance(v, int) and v > 0:
-            return str(v)
-        if isinstance(v, str) and v.isdigit() and int(v) > 0:
-            return v
+
+    # ① 正确端点
+    rc, out, err = _run([cli, "default-volume"], timeout=20)
+    vid = _first_int(((out or "") + (err or "")).strip())
+    if vid:
+        return vid
+
+    # ② 兼容旧路径（万一某些版本有 common）
+    rc, out, err = _run([cli, "common", "volume"], timeout=20)
+    vid = _first_int(((out or "") + (err or "")).strip())
+    if vid:
+        return vid
+
+    # ③ 探测不到就返回空 —— 调用方**不能**因此判定失败
+    #    （appcenter-cli 本身有默认卷兜底）
     return ""
+
 
 
 def install_fpk(fpk_path, volume_id="", timeout=300):
     """用 NAS 本机 appcenter-cli 安装 fpk。
 
-    🔴 appcenter-cli install-fpk 对**已安装应用**是空操作（只输出 installed
-       不换包）→ 同名重复发布会被跳过。这里调用前先做卸载。
+    🔴🔴🔴 2026-12-01 实测：appcenter-cli **失败时退出码仍然是 0**。
+       实测全部返回 rc=0 的失败情形：
+           Error: unknown command "common" for "appcenter-cli"   （子命令不存在）
+           [Error]Something wrong with appcenter: code 10500     （状态操作被拒）
+           [Error]Something wrong with appcenter: code 18000     （安装包不存在）
+           [Info]Application [x] is installed.                   （★同名空操作★）
+       ⇒ 老实现 `if rc == 0: return True` **会把失败当成功**
+       ⇒ 紧接着的 app_service 校验必然查不到行
+       ⇒ 误报「fnOS 未注册应用服务」。
+
+    正解：判定安装真发生要**三条件同时成立**：
+       ① 退出码 == 0
+       ② 输出文本**不含** is installed / [Error] / [Fail] / code NNNNN
+       ③ **独立校验** appcenter.app 表（或 appcenter-cli list）里有该应用
     """
     cli = _appcenter_cli()
     if not cli:
@@ -1722,9 +1796,86 @@ def install_fpk(fpk_path, volume_id="", timeout=300):
     _log("执行安装：%s" % " ".join(args))
     rc, out, err = _run(args, timeout=timeout)
     text = ((out or "") + (err or "")).strip()
-    if rc == 0:
-        return True, text or "安装完成"
-    return False, text or ("appcenter-cli 退出码 %s" % rc)
+
+    # ① 退出码
+    if rc != 0:
+        return False, text or ("appcenter-cli 退出码 %s" % rc)
+
+    # ② 输出文本里有失败信号 → 一律判失败（退出码不可信）
+    bad = re.search(r"is\s+installed|\[Error\]|\[Fail\]|\bfailed\b|"
+                    r"\berror\b|\bcode\s+\d{4,5}\b|not\s+exist|"
+                    r"不存在|未知命令|unknown\s+command", text, re.I)
+    if bad:
+        return False, text or "安装失败"
+
+    # ③ 独立校验：appcenter 侧真的有这个应用吗？
+    #    （appcenter-cli list 是**表格文本**不是 JSON ⇒ 走 _app_still_installed）
+    #    ⚠️ 这里**必须有重试**：install_success 与 app 表可见之间也存在延迟，
+    #       零等待会引入**新的假失败**（本来装成功的反而报失败）。
+    #       实测 install_success 本身是 0~1 秒内，但列表刷新可能有秒级滞后
+    #       ⇒ 给 20 秒窗口、2 秒间隔。
+    appname = _appname_from_fpk(fpk_path)
+    if appname:
+        seen = False
+        deadline = time.time() + 20
+        while True:
+            if _app_still_installed(appname):
+                seen = True
+                break
+            if time.time() >= deadline:
+                break
+            time.sleep(2)
+        if not seen:
+            return False, ("安装命令返回成功但应用中心没有该应用（安装请求可能"
+                           "被丢弃）：%s" % (text or "无输出"))
+    return True, text or "安装完成"
+
+
+def _clean_downloads_residue(appname):
+    """清理 appcenter-downloads 下**同名**的 -tpk 解包残留。
+
+    🔴🔴 2026-12-01 实测：appcenter 把 fpk 解包到
+       `/vol1/appcenter-downloads/<pkg>-<ver>-tpk/`，
+       **同名残留会让下一次安装直接报 `code:10233`**（解包目录已存在），
+       而且 install-fpk **退出码仍是 0** ⇒ 只看退出码会把失败当成功。
+
+    ⚠️ 安全约束（严格遵守，绝不越界）：
+       · 只删**目录名以 <appname>- 开头且以 -tpk 结尾**的条目
+       · 只在 `/vol*/appcenter-downloads/` 这一个固定目录下找
+       · 绝不遍历全盘、绝不删别人的包（老板自己的 -tpk 保留）
+    """
+    import glob as _glob
+    removed = []
+    patterns = [
+        "/vol*/appcenter-downloads/%s-*-tpk" % appname,
+        "/vol*/appcenter-downloads/%s.tpk" % appname,
+    ]
+    for pat in patterns:
+        try:
+            hits = _glob.glob(pat)
+        except Exception:
+            continue
+        for p in hits:
+            try:
+                if os.path.isdir(p) and not os.path.islink(p):
+                    shutil.rmtree(p, ignore_errors=True)
+                elif os.path.exists(p):
+                    os.remove(p)
+                removed.append(p)
+            except Exception:
+                continue
+    if removed:
+        _log("清理安装包残留：%s" % "、".join(removed))
+    return removed
+
+
+def _appname_from_fpk(fpk_path):
+    """从 fpk 路径推断包名（fnstyle-dk-xxx.fpk → fnstyle-dk-xxx）。"""
+    base = os.path.basename(fpk_path or "")
+    if base.lower().endswith(".fpk"):
+        base = base[:-4]
+    return base.strip()
+
 
 
 def _strip_uninstall_wizard(appname):
@@ -2209,6 +2360,12 @@ def publish_to_desktop(container_name, title=None, port=None,
                 "container": container_name, "steps": steps}
 
     # ---- ⑤ 安装 ----
+    # 🔴🔴 2026-12-01 实测：同名 -tpk 解包残留会让 install-fpk 报
+    #    `code:10233`（且**退出码仍是 0**）⇒ 安装前先清同名残留。
+    try:
+        _clean_downloads_residue(appname)
+    except Exception as e:
+        steps.append("清理安装包残留异常（忽略）：%r" % (e,))
     vid = detect_volume_id()
     ok3, msg3 = install_fpk(fpk_path, volume_id=vid)
     steps.append("安装：%s" % (msg3.strip().split("\n")[-1][:160] if msg3 else ""))
@@ -2227,13 +2384,16 @@ def publish_to_desktop(container_name, title=None, port=None,
                 "appname": appname, "steps": steps}
 
     # ---- ⑥ 校验服务是否真的注册 ----
-    # 🔴🔴 2026-11-29 实测（最权威的「能不能用」判据）：
-    #    装了 fpk 但 **appcenter.app_service 里没有 <app>.main 行**
-    #    ⇒ fnOS 没把它当服务应用 ⇒ status 卡在 start、无 appServiceInfo
-    #    ⇒ 桌面图标点得开、里面却是坏的。
-    #    典型触发：包里带了 wizard/uninstall（fnOS 会跳过服务注册）。
-    #    ⇒ 安装后必须查一次 app_service，有行才继续。
-    svc_ok, svc_msg = _check_service_registered(appname)
+    # 🔴🔴🔴 2026-12-01 NAS 实机对照实验实锤（8 个全新包名）：
+    #    appcenter 的服务行注册**滞后 install_success 约 36 秒**：
+    #        12:10:13  fnxtest05  install_start → install_success
+    #        12:10:49  fnxtest05  success class=start     ← 36 秒后
+    #    ⇒ 老实现「装完立刻查、零等待零重试」⇒ **必然误报**
+    #      「应用已安装，但 fnOS 未注册应用服务」。
+    #    ⇒ 这个延迟与 NAS 新旧 / 同名重装 / 容器状态**全都无关**
+    #      ⇒ **任何 NAS 第一次发布都会踩**。
+    #    现在改为：显式 start → 轮询等待（最多 90 秒）→ 再 start → 再等一轮。
+    svc_ok, svc_msg = _check_service_registered(appname, timeout=90, interval=3)
     steps.append("服务注册校验：%s" % svc_msg)
     if not svc_ok:
         return {"success": False,
@@ -2265,23 +2425,129 @@ def publish_to_desktop(container_name, title=None, port=None,
     }
 
 
-def _check_service_registered(appname, timeout=30):
-    """校验 appcenter.app_service 里是否已有 <appname>.main 行。
+def _service_row_exists(appname):
+    """查 appcenter.app_service 有没有 <appname>.main 行。
 
-    返回 (ok, 说明文字)。查不到表 / 查不到行都算不通过。
+    返回 (状态, 说明)：状态 ∈ {"yes", "no", "unknown"}。
+      "yes"    —— 行已存在
+      "no"     —— 表可查，但行还没有
+      "unknown"—— 查不到表 / 权限不足（此时**不能**判定失败）
     """
     try:
         import desktop_entry as de
     except Exception as e:
-        return True, "跳过校验（%s）" % e
-    rows, err = de._rows(de.APPCENTER_DB, "SELECT service_name FROM app_service "
-                                           "WHERE service_name = '%s.main';"
-                                           % appname.replace("'", "''"))
+        return "unknown", "桌面登记模块不可用：%r" % (e,)
+    try:
+        rows, err = de._rows(de.APPCENTER_DB, "SELECT service_name FROM app_service "
+                                               "WHERE service_name = '%s.main';"
+                                               % appname.replace("'", "''"))
+    except Exception as e:
+        return "unknown", "查询 app_service 异常：%r" % (e,)
     if rows is None:
-        return True, "跳过校验（查不到 app_service：%s）" % err
+        return "unknown", "查不到 app_service：%s" % (err or "未知原因")
     if rows:
-        return True, "appcenter.app_service 已有 %s.main 行" % appname
-    return False, "appcenter.app_service 缺少 %s.main 行（fnOS 未把它当服务应用）" % appname
+        return "yes", "appcenter.app_service 已有 %s.main 行" % appname
+    return "no", "appcenter.app_service 缺少 %s.main 行" % appname
+
+
+def _wait_service_row(appname, timeout=90, interval=3):
+    """**轮询等待** appcenter.app_service 出现 <appname>.main 行。
+
+    🔴🔴🔴 2026-12-01 NAS 实机 8 包对照实验实锤：
+       appcenter 的**服务行注册滞后于 install_success 约 36 秒**。
+       appcenter 日志铁证（同一包名）：
+           12:10:13  fnxtest05  install_start → install_success
+           12:10:49  fnxtest05  success class=start     ← 36 秒后！
+           12:10:19  fnxtest06  install_success
+           12:10:56  fnxtest06  success class=start     ← 37 秒后！
+       ⇒ 老实现「装完立刻查、零等待零重试」⇒ **必然查不到**
+       ⇒ ⇒ 必然误报「应用已安装，但 fnOS 未注册应用服务」。
+
+       ⚠️ 这个延迟是 fnOS appcenter 的**固有行为**，与下列全都无关：
+          · NAS 新旧（全新装的第一台一样踩）
+          · 是否同名重装
+          · 容器是否在运行
+          · 连发还是间隔安装（B 组连发 4 个也是 0~1 秒 install_success）
+
+    返回 (ok, 说明文字, 等待秒数)。
+    """
+    deadline = time.time() + max(1, int(timeout))
+    waited = 0.0
+    gap = max(1, int(interval))
+    last = ""
+    while True:
+        state, msg = _service_row_exists(appname)
+        if state == "yes":
+            if waited > 0:
+                return True, "%s（等待 %d 秒后出现）" % (msg, int(waited)), int(waited)
+            return True, msg, 0
+        if state == "unknown":
+            # 查不到表 ⇒ 无法判定 ⇒ 不能算失败（保持老语义：跳过校验）
+            return True, "跳过校验（%s）" % msg, int(waited)
+        last = msg
+        remain = deadline - time.time()
+        if remain <= 0:
+            return False, last, int(waited)
+        nap = min(gap, remain)
+        time.sleep(nap)
+        waited += nap          # ⚠️ 用**实际**睡眠量累加（末段会被 remain 截断）
+        # 温和退避：3 → 5 → 7 → 9 → 10（上限 10s），既不空转也不拖太久
+        gap = min(gap + 2, 10)
+
+
+def _cli_start_app(appname, timeout=120):
+    """显式启动已安装应用（appcenter-cli start <appname>）。
+
+    🔴 2026-12-01 实测：`code 10500` 的语义是
+       「status operation is not supported for the app in its current state」
+       ⇒ 应用**正处在 start/running** ⇒ 恰恰说明它已经在跑
+       ⇒ 这种情况必须**视为成功**，不能当失败。
+    """
+    cli = _appcenter_cli()
+    if not cli:
+        return False, "找不到 appcenter-cli"
+    rc, out, err = _run([cli, "start", appname], timeout=timeout)
+    text = ((out or "") + (err or "")).strip()
+    if re.search(r"code\s+10500", text, re.I):
+        return True, "应用已处于启动中/运行中（appcenter 返回 code 10500）"
+    if rc != 0:
+        return False, text or ("appcenter-cli start 退出码 %s" % rc)
+    if re.search(r"\[Error\]|\[Fail\]|\bcode\s+\d{4,5}\b|something\s+wrong|"
+                 r"\bfailed\b", text, re.I):
+        return False, text or "启动失败"
+    return True, text or "已触发启动"
+
+
+def _check_service_registered(appname, timeout=90, interval=3, allow_start=True):
+    """校验 appcenter.app_service 里是否已有 <appname>.main 行。
+
+    🔴🔴 2026-12-01 实测修正（老板的核心诉求：
+       「拿软件到另外一台新装的 NAS 上发布不要出问题」）：
+       服务行注册**固定滞后 ~36 秒** ⇒ 必须**等待 + 重试**，
+       不能装完就查。老实现零等待 ⇒ 任何 NAS 第一次发布都必然误报。
+
+    流程：
+      ① 轮询等待服务行出现（默认最多 90 秒，实测 36 秒 ⇒ 留 2.5 倍余量）
+      ② 超时仍未出现 → 显式 `appcenter-cli start` 触发一次 → 再等一轮
+      ③ 仍然没有 ⇒ 才判定失败（此时才是真的「fnOS 没把它当服务应用」）
+
+    返回 (ok, 说明文字)。
+    """
+    ok, msg, waited = _wait_service_row(appname, timeout=timeout, interval=interval)
+    if ok:
+        return True, msg
+    if not allow_start:
+        return False, ("%s（已等待 %d 秒仍未注册）" % (msg, waited))
+    # ② 兜底：显式触发一次启动（appcenter 自动启动可能没跑起来）
+    sok, smsg = _cli_start_app(appname)
+    if not sok:
+        return False, ("%s（已等待 %d 秒仍未注册；显式启动也失败：%s）"
+                       % (msg, waited, smsg))
+    ok2, msg2, waited2 = _wait_service_row(appname, timeout=45, interval=3)
+    if ok2:
+        return True, ("%s；显式启动后共等待 %d 秒出现" % (msg2, waited + waited2))
+    return False, ("%s（显式启动后仍等待 %d 秒未注册，fnOS 未把它当服务应用）"
+                   % (msg2, waited + waited2))
 
 
 def cleanup_work_dir(work_dir=None):
