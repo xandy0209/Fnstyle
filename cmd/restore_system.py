@@ -53,6 +53,7 @@ import re
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import time
 import zipfile
@@ -130,6 +131,28 @@ def norm_entry(name):
     while n.startswith('./'):
         n = n[2:]
     return n
+
+
+def find_zip():
+    """定位可用的 zip 命令。
+
+    为什么不用纯 shutil.which：
+      ① fnOS 宿主 PATH 可能被精简 ⇒ which 找不到但 /usr/bin/zip 存在
+      ② 容器（alpine/musl）里跑宿主的 zip（glibc）需要显式 loader
+         ⇒ 提供 ZIP_BIN 环境变量覆盖（指向一个包装脚本）
+
+    返回：可执行的 zip 命令数组（找不到返回 None）
+    """
+    override = os.environ.get('FNSTYLE_ZIP_BIN', '').strip()
+    if override:
+        return [override]
+    p = shutil.which('zip')
+    if p:
+        return [p]
+    for cand in ('/usr/bin/zip', '/bin/zip', '/usr/local/bin/zip'):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return [cand]
+    return None
 
 
 def is_app_entry(name):
@@ -313,51 +336,169 @@ class Restore:
                 pass
 
     # ---------- zip（唯一还原源）----------
+    def _zip_entries(self):
+        """只读扫描 zip 条目，返回 [(ZipInfo, encrypted)]。
+
+        ⚠️ 只用 flag_bits 判断加密，**不读内容** ——
+           加密条目读内容会抛 RuntimeError。
+        """
+        out = []
+        with zipfile.ZipFile(str(self.zip_path), 'r') as z:
+            for info in z.infolist():
+                out.append((info, bool(info.flag_bits & 0x1)))
+        return out
+
     def clean_zip(self):
+        """中和 www.zip 里的应用注入内容。
+
+        🔴🔴🔴 2026-12-01 实机踩坑：**不能用 zipfile 重打包整个 zip**。
+
+        fnOS 的 www.zip 有 **1545 个条目，其中 1404 个是加密的**
+        （lottie/ 动画资源、thumb/ 缩略图 —— fnOS 自己加密存储的）。
+        zipfile 读这些条目会抛：
+            RuntimeError: File 'lottie/upgrade/dark/fnos/success.json'
+                          is encrypted, password required for extraction
+        ⇒ 老实现（重打包）在**第一个加密条目就崩** ⇒ 整个 zip 一个字都没中和
+        ⇒ 实机日志「zip 剔除 0 / 改写 0」⇒ nginx 重建时把带注入的旧 zip
+          放回 www/ ⇒ 样式复活 ⇒ 还原功能**从来没成功过**。
+
+        ✅ 正确做法：用系统 `zip` 命令做「删除 / 更新」。
+           `zip -d` / `zip -u` **只重写中央目录**，
+           未被修改的条目其压缩数据**原样保留** ⇒ 加密条目毫发无损。
+        """
         if not self.zip_path.is_file():
             self.log('找不到 www.zip，跳过 zip 还原')
             return False
+        zip_bin = find_zip()
+        if not zip_bin:
+            self.log('  ! 系统没有 zip 命令，无法中和 www.zip（保留原样）')
+            return False
+
         tmp = self.restore / 'www.zip.restoring'
+        work = self.restore / '.wwwzip_work'
         removed = replaced = 0
         try:
             before = os.stat(str(self.zip_path))
-            with zipfile.ZipFile(str(self.zip_path), 'r') as zin, \
-                    zipfile.ZipFile(str(tmp), 'w') as zout:
-                for info in zin.infolist():
+
+            # ---- ① 扫描：分类每个条目 ----
+            entries = self._zip_entries()
+            del_names = []          # 要从 zip 里删掉的条目
+            upd = {}                # 要替换内容的条目 → bytes
+            # ⚠️ 一次性打开 zip 读全部非加密条目内容，
+            #    绝不能每个条目都重新打开（1545 条 × 65MB = 极慢）。
+            plain = {}              # 条目名 → bytes
+            with zipfile.ZipFile(str(self.zip_path), 'r') as z:
+                for info, encrypted in entries:
+                    if info.is_dir() or encrypted:
+                        continue
                     name = info.filename
                     n = norm_entry(name)
-                    if info.is_dir():
-                        zout.writestr(info, b'')
-                        continue
-                    # 应用图片：删文件条目，保留目录条目（fnOS 重建依赖显式目录项）
                     if n.startswith('deskdata/fnstyle/'):
-                        removed += 1
                         continue
-                    data = zin.read(name)
-                    if n in INJECTED_SCRIPTS:
-                        new = STUB_JS
-                    elif n == 'deskdata/fnstyle.json':
-                        new = NEUTRAL_CFG
-                    elif n == 'index.html' or n == 'fndesk.js' or (
-                            n.startswith('assets/') and
-                            (n.endswith('.js') or n.endswith('.css'))):
-                        new, _ = self.restore_content(n, data)
-                    else:
-                        new = data
+                    try:
+                        plain[name] = z.read(name)
+                    except Exception as e:
+                        self.log('  ! 读取条目失败 %s：%s（跳过）' % (name, e))
+
+            for info, encrypted in entries:
+                name = info.filename
+                n = norm_entry(name)
+                if info.is_dir():
+                    continue
+                # 应用图片：删文件条目，保留目录条目（fnOS 重建依赖显式目录项）
+                if n.startswith('deskdata/fnstyle/'):
+                    del_names.append(name)
+                    continue
+                # 🔴 加密条目**一律不动**（不是我们的中和目标，且读不了）
+                if encrypted:
+                    continue
+                data = plain.get(name)
+                if data is None:
+                    continue
+                if n in INJECTED_SCRIPTS:
+                    upd[name] = STUB_JS
+                elif n == 'deskdata/fnstyle.json':
+                    upd[name] = NEUTRAL_CFG
+                elif n == 'index.html' or n == 'fndesk.js' or (
+                        n.startswith('assets/') and
+                        (n.endswith('.js') or n.endswith('.css'))):
+                    new, _ = self.restore_content(n, data)
                     if new != data:
-                        replaced += 1
-                    zout.writestr(info, new)
+                        upd[name] = new
+                else:
+                    continue
+                if n in INJECTED_SCRIPTS or n == 'deskdata/fnstyle.json':
+                    replaced += 1
+
+            if not del_names and not upd:
+                self.log('www.zip 无需中和（未发现注入内容）')
+                return True
+
+            # ---- ② 备份 ----
+            shutil.copy2(str(self.zip_path), str(tmp))
+
+            # ---- ③ 更新（有新内容的条目）----
+            if upd:
+                if work.is_dir():
+                    shutil.rmtree(str(work), ignore_errors=True)
+                work.mkdir(parents=True, exist_ok=True)
+                for name, content in upd.items():
+                    dst = work / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(content)
+                # ⚠️⚠️ 必须 **cd 进 work 目录**再执行 zip，
+                #    且用**相对于 work 的条目名**（如 index.html / assets/a.js）。
+                #    否则 zip 会把 work 目录名当路径前缀（`.wwwzip_work/index.html`）
+                #    ⇒ 条目路径全错 ⇒ 注入照样复活。
+                #
+                # ⚠️ 用「先 zip -d 删掉旧条目，再 zip 添加新条目」而不是 `zip -u`：
+                #    `zip -u` 只在**文件更新**（mtime/大小变化）时才替换，
+                #    语义不确定；先删后加是**无条件替换**，行为确定。
+                names = sorted(upd.keys())
+                cmd = zip_bin + ['-q', '-d', str(self.zip_path)] + names
+                r = subprocess.run(cmd, cwd=str(work),
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+                if r.returncode != 0:
+                    self.log('  ! zip -d(更新前) 失败：%s' %
+                             r.stdout.decode('utf-8', 'replace')[:200])
+                cmd = zip_bin + ['-q', str(self.zip_path)] + names
+                r = subprocess.run(cmd, cwd=str(work),
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+                if r.returncode != 0:
+                    self.log('  ! zip 添加失败：%s' %
+                             r.stdout.decode('utf-8', 'replace')[:200])
+                else:
+                    self.log('www.zip 已更新 %d 个条目内容' % len(upd))
+
+            # ---- ④ 再删除（应用图片条目）----
+            if del_names:
+                # zip -d 一次只接受有限数量的模式，分批删
+                B = 60
+                for i in range(0, len(del_names), B):
+                    batch = del_names[i:i + B]
+                    cmd = zip_bin + ['-q', '-d', self.zip_path] + batch
+                    r = subprocess.run(cmd, cwd=str(self.restore),
+                                       stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT)
+                    if r.returncode != 0:
+                        self.log('  ! zip -d 失败（%d 条）：%s' % (
+                            len(batch),
+                            r.stdout.decode('utf-8', 'replace')[:200]))
+                removed = len(del_names)
+
             # 保留原归档的属主/权限，避免新文件 mode 600 让 nginx 读不到
             try:
-                os.chmod(str(tmp), stat.S_IMODE(before.st_mode))
-                os.chown(str(tmp), before.st_uid, before.st_gid)
+                os.chmod(str(self.zip_path), stat.S_IMODE(before.st_mode))
+                os.chown(str(self.zip_path), before.st_uid, before.st_gid)
             except Exception:
                 pass
-            os.replace(str(tmp), str(self.zip_path))
+
             self.stats['zip_removed'] += removed
             self.stats['zip_replaced'] += replaced
-            self.log('www.zip 已流式中和：剔除 %d 个图片条目、改写 %d 个条目内容，'
-                     '目录条目原样保留' % (removed, replaced))
+            self.log('www.zip 已中和：剔除 %d 个图片条目、改写 %d 个条目内容，'
+                     '加密条目原样保留' % (removed, replaced))
             return True
         except Exception as e:
             self.log('  ! www.zip 中和失败：%s' % e)
@@ -367,6 +508,8 @@ class Restore:
             except Exception:
                 pass
             return False
+        finally:
+            shutil.rmtree(str(work), ignore_errors=True)
 
     # ---------- tow/ 与 www/ ----------
     def neutralize_tree(self, base):
@@ -479,14 +622,28 @@ class Restore:
         if self.zip_path.is_file():
             try:
                 with zipfile.ZipFile(str(self.zip_path)) as z:
-                    for n in z.namelist():
+                    for info in z.infolist():
+                        n = info.filename
                         nn = norm_entry(n)
                         if nn.endswith('/'):
                             continue
                         if nn.startswith('deskdata/fnstyle/'):
                             problems.append('zip 仍有应用图片条目 %s' % nn)
                             continue
-                        d = z.read(n)
+                        # 🔴🔴🔴 加密条目**跳过自检**（2026-12-01 实机踩坑）。
+                        #    fnOS 的 www.zip 有 1404/1545 个加密条目
+                        #    （lottie/ 动画、thumb/ 缩略图），
+                        #    读它们会抛 RuntimeError ⇒ 老实现整段自检崩掉
+                        #    ⇒ 明明 www/ 目录已中和成功，却报「VERIFY: FAIL」
+                        #    ⇒ 老板误以为还原坏了。
+                        #    加密条目不是我们的中和目标 ⇒ 跳过是对的。
+                        if info.flag_bits & 0x1:
+                            continue
+                        try:
+                            d = z.read(n)
+                        except Exception as e:
+                            problems.append('zip/%s 读取失败：%s' % (n, e))
+                            continue
                         if nn in INJECTED_SCRIPTS and not is_stub(d):
                             problems.append('zip/%s 仍是真实运行时' % nn)
                         elif nn == 'deskdata/fnstyle.json' and not is_neutral(d):

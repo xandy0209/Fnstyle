@@ -103,6 +103,68 @@ class ProxyHandler(socketserver.StreamRequestHandler):
     #    导致 Next.js 的 ../media/x.woff2 解析成 /media/x.woff2 → 404。
     inject_base = False
 
+    # 🔴🔴🔴🔴 资产版本号（**缓存作废的唯一可靠手段**，2026-12-01 实机定案）
+    #
+    # 实机证据（NAS nginx access.log，老板 IP 182.148.48.134）：
+    #   · 老板 IP 请求带前缀资产 /app/*/assets/  = **0 条**
+    #   · 老板 IP 请求根路径  /assets/            = 40 条（TrackFerry chunk 全 404）
+    #   · 老板 IP 请求主 JS / 主 CSS              = **日志里一条都没有**
+    # ⇒ 老板浏览器**完全没向我的网关回源**，全部用磁盘缓存里的旧文件。
+    #
+    # 为什么 no-cache 救不了：
+    #   网关返回的 `Cache-Control: no-cache, must-revalidate` 只对**下一次
+    #   真正回源**的响应生效。浏览器已经缓存的旧条目（当时是
+    #   `public, max-age=31536000, immutable`）**不会因为新响应头而失效**，
+    #   旧 HTML / 旧主 JS 继续被直接使用 ⇒ 改写永远送不到浏览器。
+    #
+    # 对策：让**资源 URL 本身**变化 —— 加 `?v=<asset_version>` 查询串。
+    #   URL 变了 ⇒ 浏览器不可能命中旧缓存 ⇒ 必然回源 ⇒ 拿到改写后的内容。
+    #   版本号在**每次发布新 fpk 时**变化（由 --asset-version 传入），
+    #   同一次发布内保持稳定（否则每请求都变 ⇒ 缓存彻底失效、流量暴涨）。
+    #
+    #   空字符串 = 不加版本号（保持旧行为，便于回归对比）。
+    asset_version = ""
+
+    @classmethod
+    def _with_version(cls, url):
+        """给资产 URL 追加 `?v=<asset_version>`（已有查询串则用 &）。"""
+        ver = cls.asset_version
+        if not ver:
+            return url
+        if not url:
+            return url
+        # 已经带版本号（同一 URL 被改写两次）→ 不重复加
+        if ("?v=%s" % ver) in url or ("&v=%s" % ver) in url:
+            return url
+        sep = "&" if "?" in url else "?"
+        return "%s%sv=%s" % (url, sep, ver)
+
+    # 🔴🔴🔴 **资产类**路径根（加前缀时**还要**追加版本号）
+    #    与 _ASSET_ROOTS 的区别：_ASSET_ROOTS 里混了 "/api/" 等**接口路径**，
+    #    接口路径加 `?v=` 会污染后端收到的 query string（签名校验会失败），
+    #    所以版本号只加给真正的静态资产。
+    _VERSIONABLE_ROOTS = (
+        "/assets/", "/_next/", "/static/", "/_app/", "/icons/", "/images/",
+        "/img/", "/_nuxt/", "/media/", "/fonts/", "/css/", "/js/",
+        "/manifest.json", "/manifest.webmanifest", "/favicon.ico",
+        "/robots.txt", "/sw.js", "/service-worker.js", "/workbox-",
+        "/apple-touch-icon",
+    )
+
+    def _is_versionable(self, u):
+        """这个路径加 `?v=` 是否安全（静态资产 ⇒ 安全；接口 ⇒ 不安全）。"""
+        if not u or not u.startswith("/"):
+            return False
+        base = u.split("?", 1)[0]
+        return any(base.startswith(r) for r in self._VERSIONABLE_ROOTS)
+
+    def _prefix_url(self, u):
+        """加前缀 + （静态资产时）追加版本号。"""
+        out = self.prefix + u
+        if self._is_versionable(u):
+            out = self._with_version(out)
+        return out
+
     def _log(self, *a):
         if self.debug:
             print("[gw]", *a, flush=True)
@@ -243,7 +305,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             # group(1)=引号, group(2)=可能存在的反斜杠, group(3)=路径
             q, esc, val = m.group(1), m.group(2) or "", m.group(3)
             if self._needs_prefix(val):
-                return "%s%s%s%s" % (q, esc, pfx + val, q)
+                return "%s%s%s%s" % (q, esc, self._prefix_url(val), q)
             return m.group(0)
 
         # 字符串字面量："/xxx" 或 '/xxx' 或 `xxx`
@@ -339,11 +401,19 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 return False
             return any(u.startswith(r) for r in self._ASSET_ROOTS)
 
+        # 🔴🔴🔴 加前缀的同时追加版本号（缓存作废）
+        #    → HTML 里变成 src="/app/<name>/assets/x.js?v=<ver>"
+        #    → URL 变化 ⇒ 浏览器必然回源 ⇒ 拿到网关改写后的新内容
+        #    ⚠️ 只有**静态资产**才加版本号（_prefix_url 内部判定），
+        #       /api/... 这类接口路径绝不能带 ?v=（会污染后端 query）
+        def _prefixed(u):
+            return self._prefix_url(u)
+
         # src="/xxx" / href="/xxx" / src='/xxx' —— 属性名独立匹配，值里的引号单独捕获
         def _fix_attr(m):
             attr, quote, val = m.group(1), m.group(2), m.group(3)
             if _needs_prefix(val):
-                val = pfx + val
+                val = _prefixed(val)
             return "%s=%s%s%s" % (attr, quote, val, quote)
 
         txt = re.sub(r'\b(src|href)\s*=\s*(["\'])(/[^"\'\s>]*)\2', _fix_attr, txt)
@@ -358,7 +428,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 bits = chunk.split(None, 1)
                 u = bits[0]
                 if _needs_prefix(u):
-                    u = pfx + u
+                    u = _prefixed(u)
                 parts.append((u + " " + bits[1]).strip() if len(bits) > 1 else u)
             return 'srcset="%s"' % ", ".join(parts)
 
@@ -368,7 +438,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         def _fix_css_url(m):
             q, u = m.group(1), m.group(2)
             if _needs_prefix(u):
-                u = pfx + u
+                u = _prefixed(u)
             return "url(%s%s%s)" % (q, u, q)
 
         txt = re.sub(r'url\(\s*(["\']?)(/[^)"\'\s]+)\1\s*\)', _fix_css_url, txt)
@@ -517,10 +587,53 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         return txt, slots
 
     def _restore_regions(self, txt, slots):
-        """把占位符换回原片段。"""
+        """把占位符换回原片段。
+
+        🔴🔴🔴 2026-12-01 实机定案：**恢复时必须给静态资产 URL 追加版本号**。
+           背景：保护片段（`preloads = [...]` / `data-src="..."`）里的路径
+           **不能加前缀**（会被 `__dynamic_base__` 二次拼接 ⇒ 双重前缀），
+           但**可以加版本号** —— `__dynamic_base__` 拼接时 query string 会保留
+           （`/app/x` + `/assets/y.js?v=abc` ⇒ `/app/x/assets/y.js?v=abc` ✅）。
+
+           实机证据（OpenList NAS 实机，v1.1.113 首装）：
+             HTML 里 `preloads` 数组的 40+ 个 `/assets/*.js|css` **既没前缀也没 ?v=**
+             ⇒ 这些 URL 不变 ⇒ 浏览器仍命中磁盘缓存里的旧文件
+             ⇒ 旧 hash chunk 在新容器里不存在 ⇒ MIME 错误 ⇒ 白屏
+           ⇒ 保护 ≠ 完全不动，必须「不加前缀、但加版本号」。
+        """
         for i, orig in enumerate(slots):
-            txt = txt.replace("\x00GWPSLOT%d\x00" % i, orig)
+            txt = txt.replace("\x00GWPSLOT%d\x00" % i,
+                              self._version_in_protected(orig))
         return txt
+
+    def _version_in_protected(self, frag):
+        """给保护片段里的静态资产 URL 追加 `?v=<版本号>`（**不加前缀**）。"""
+        if not self.asset_version:
+            return frag
+        import re
+
+        def _fix(m):
+            q, u = m.group(1), m.group(2)
+            if not u.startswith("/") or u.startswith("//"):
+                return m.group(0)
+            if not self._is_versionable(u):
+                return m.group(0)
+            return "%s%s%s" % (q, self._with_version(u), q)
+
+        # JSON 字面量形式："src":"/assets/x.js"  /  "href":"/assets/x.css"
+        # ⚠️ 必须**贪婪**（[^"\']*）—— 非贪婪会匹配到空串 ⇒ 一个都匹配不到
+        frag = re.sub(r'(["\'])(/[^"\']*)\1',
+                      lambda m: (_fix(m) if m.group(2).startswith("/")
+                                 and self._is_versionable(m.group(2))
+                                 else m.group(0)), frag)
+        # HTML 属性形式：data-src="/assets/x.js"（同样在保护片段里）
+        frag = re.sub(r'(data-src\s*=\s*)(["\'])(/[^"\']*)\2',
+                      lambda m: (m.group(1) + m.group(2)
+                                 + self._with_version(m.group(3))
+                                 + m.group(2)
+                                 if self._is_versionable(m.group(3))
+                                 else m.group(0)), frag)
+        return frag
 
     def _patch_slash_join(self, txt):
         """🔴🔴🔴 改写「根路径拼接函数」—— 懒加载 chunk 样式丢失的**真凶**。
@@ -638,10 +751,118 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             if u.startswith(self.prefix + "/") or u == self.prefix:
                 return m.group(0)
             if any(u.startswith(r) for r in self._ASSET_ROOTS):
-                return "url(%s%s%s)" % (q, self.prefix + u, q)
+                # 🔴 用 _prefix_url ⇒ 静态资产顺带追加 ?v=<版本号>
+                #    （CSS 里的字体/图片同样会被浏览器缓存，不带版本号就拿不到新内容）
+                return "url(%s%s%s)" % (q, self._prefix_url(u), q)
             return m.group(0)
 
         return re.sub(r'url\(\s*(["\']?)(/[^)"\'\s]+)\1\s*\)', _fix, body)
+
+    # 🔴🔴🔴🔴🔴 缓存策略常量（2026-12-01 实机定案）
+    #
+    # 为什么必须处理缓存头 —— 这是「老板重新发布到桌面，样式还是不对」的真凶：
+    #
+    #   网关做的事是**改写** JS/CSS 的**内容**（把站点根路径换成带网关前缀的路径）。
+    #   但**文件名不变**（index-C5f_sJaI.js 还是那个名字），只有内容变了。
+    #   而后端给这些资源的响应头是：
+    #       Cache-Control: public, max-age=31536000, immutable
+    #   （TrackFerry 1 年；OpenList 是 max-age=15552000 = 180 天）
+    #
+    #   `immutable` 的语义 = 「在有效期内**连条件请求都不许发**」
+    #   ⇒ 浏览器在有效期内**直接用本地磁盘缓存**，根本不向服务端发请求
+    #   ⇒ 服务端的改写（patch）**永远送不到浏览器**
+    #   ⇒ 老板「重新发布到桌面」＝ 只是重启了服务端，浏览器那份旧 JS 照用不误
+    #
+    # 实测证据（真实 Chrome + CDP，同 origin 同 profile，2026-12-01）：
+    #   第 1 轮（服务端无 patch）→ 浏览器拿到 return"/"+a
+    #   第 2 轮（服务端已 patch，**新开 tab**，不清缓存）
+    #        → 磁盘缓存命中 13 个（含 index-C5f_sJaI.js）
+    #        → 浏览器执行的**仍是** return"/"+a ❌
+    #   ⇒ 结论：100% 是浏览器缓存，不是服务端。
+    #
+    # 修法：**凡是内容被网关改写过的响应，一律让缓存失效**。
+    #   - 改过的（HTML/JS/CSS）⇒ Cache-Control: no-cache, must-revalidate
+    #     （每次都问服务端；服务端回 304 或 200 都正确）
+    #   - 没改过的（图片/字体等）⇒ 原样透传（它们内容与路径都没变，缓存无害）
+    #
+    # ⚠️ 为什么不用 `no-store`：
+    #   no-store 会让浏览器**完全不落盘缓存**，每次全量下载
+    #   ⇒ 桌面图标点开要重新下 40+ 个 chunk，体验差、也把 NAS 带宽打满。
+    #   `no-cache` = 「可以存，但每次必须先问服务端」⇒ 缓存照常生效，
+    #   只是内容永远是最新的 ⇒ 这才是我们要的。
+    CACHE_FORCE_NOCACHE = "no-cache, must-revalidate"
+
+    # 🔴🔴🔴 会被网关改写内容 ⇒ 必须无条件回源（不吃 304）⇒ 资源扩展名白名单
+    _REWRITABLE_EXT = (
+        ".html", ".htm", ".js", ".mjs", ".cjs", ".css",
+        ".json", ".map", ".webmanifest", ".txt",
+    )
+
+    def _is_rewritable_asset(self, path):
+        """判断这个请求路径对应的资源**内容会不会被网关改写**。
+
+        判据：扩展名在白名单里（html/js/css/json…）⇒ 会改写 ⇒ 不能吃 304。
+        ⚠️ 图片/字体/视频**不改写** ⇒ 保留条件请求（省流量、加载快）。
+        ⚠️ 路径**带 query**（?v=xxx）不影响判据 —— 扩展名仍能识别。
+        """
+        try:
+            p = urllib.parse.urlparse(path).path
+        except Exception:
+            p = path
+        low = p.lower()
+        # 无扩展名（API 路由等）⇒ 不是静态资源，不改写
+        for ext in self._REWRITABLE_EXT:
+            if low.endswith(ext):
+                return True
+        return False
+
+    def _should_disable_cache(self, ctype, data_changed, orig_len=None):
+        """判断这个响应的缓存头是否必须作废。
+
+        判据（满足其一即作废）：
+          ① 内容类型是 html / javascript / css（**网关会改写它们**）
+          ② 本次响应体确实被改写过（data_changed：长度或内容变了）
+
+        ⚠️ 刻意**不看** Content-Length 与实际长度的差：
+           响应头里的 content-length 已被 SKIP_RESP_HEADERS 剥掉（我们自己重算），
+           没有可信的「后端声明长度」可比 ⇒ 靠 ① ② 已经足够。
+        """
+        ct = (ctype or "").lower()
+        if "html" in ct or "javascript" in ct or "ecmascript" in ct or "css" in ct:
+            return True
+        if data_changed:
+            return True
+        return False
+
+    @staticmethod
+    def _sanitize_cache_control(val):
+        """把后端的 Cache-Control 改成「必须回源校验」。
+
+        去掉 immutable（它是「有效期内不许回源」的元凶），
+        去掉长 max-age（1 年/180 天 ⇒ 老板半年内都拿不到修复后的 JS），
+        去掉 public（它表示「允许共享缓存」，与强制回源语义冲突），
+        保留其余 directive（no-store / private / stale-while-revalidate …）。
+        """
+        if not val:
+            return ProxyHandler.CACHE_FORCE_NOCACHE
+        parts = []
+        for seg in val.split(","):
+            seg = seg.strip()
+            if not seg:
+                continue
+            low = seg.lower()
+            if low in ("immutable", "public"):
+                continue
+            if low.startswith("max-age"):
+                continue
+            if low.startswith("s-maxage"):
+                continue
+            parts.append(seg)
+        if not any(p.lower() in ("no-cache", "no-store") for p in parts):
+            parts.insert(0, "no-cache")
+        if not any(p.lower() == "must-revalidate" for p in parts):
+            parts.append("must-revalidate")
+        return ", ".join(parts)
 
     def _rewrite_link_header(self, val):
         """🔴🔴🔴 改写响应头 `Link:` 里的裸路径。
@@ -667,7 +888,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         def _fix(m):
             u = m.group(1)
             if self._needs_prefix(u):
-                return "<%s>" % (pfx + u)
+                return "<%s>" % (self._prefix_url(u))
             return m.group(0)
 
         # <path>; rel=...   —— path 在尖括号里
@@ -704,6 +925,21 @@ class ProxyHandler(socketserver.StreamRequestHandler):
 
     def handle(self):
         try:
+            self._handle()
+        except (BrokenPipeError, ConnectionResetError) as e:
+            # 🔴🔴🔴 客户端提前断开（浏览器导航/刷新/关标签）⇒ 写响应时
+            #    socket 已被关闭 ⇒ sendall 抛 BrokenPipeError。
+            #    这属于**正常现象**，不该刷一整屏 traceback（实机 gw.log 被刷爆，
+            #    反而把真正的错误淹掉 —— 2026-12-01 实机取证发现）。
+            self._alog("BROKEN %s %s" % (getattr(self, "_m", "?"),
+                                         getattr(self, "_p", "?")))
+            self._log("client gone:", e)
+        except Exception as e:
+            self._log("handle error:", e)
+            self._alog("ERROR %s" % e)
+
+    def _handle(self):
+        try:
             req = self._read_request()
         except Exception as e:
             self._log("read error:", e)
@@ -711,6 +947,8 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         if not req:
             return
         method, target, version, headers, body = req
+        self._m = method
+        self._p = target
 
         path = target
         if path.startswith("http://") or path.startswith("https://"):
@@ -723,7 +961,8 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             upstream_path += "?" + path.split("?", 1)[1]
 
         self._log("%s %s -> %s" % (method, path, upstream_path))
-        self._alog("%s %s" % (method, path))
+        # 请求行先记一条「REQ」，响应行再记一条「RES」⇒ 时序可对齐
+        self._alog("REQ %s %s" % (method, path))
 
         try:
             conn = http.client.HTTPConnection(
@@ -732,6 +971,16 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             for k, v in headers.items():
                 if k in PASS_HEADERS:
                     hdrs[k] = v
+            # 🔴🔴🔴🔴 条件请求头必须对「会被改写的资源」剥掉。
+            #    原因：网关会**改写** JS/CSS/HTML 的内容，改写后字节与后端原始字节
+            #    **不同** ⇒ 后端给的 ETag 已不适用于改写后的内容。
+            #    若把浏览器的 If-None-Match / If-Modified-Since 原样转给后端，
+            #    后端会回 **304 Not Modified**（无响应体）⇒ 网关没内容可改写
+            #    ⇒ 浏览器继续用**旧缓存** ⇒ 修复永远送不到浏览器。
+            #    ⇒ 对静态资源一律**无条件回源**（后端回 200 全量）。
+            if self._is_rewritable_asset(upstream_path):
+                hdrs.pop("if-none-match", None)
+                hdrs.pop("if-modified-since", None)
             # 后端收到的是容器根路径，Host 改成后端
             hdrs["host"] = "%s:%d" % (self.target_host, self.target_port)
             # 告诉后端这是来自网关的转发
@@ -757,29 +1006,22 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             self.wfile.write(b"\r\n".join(out) + msg)
             return
 
-        # 组装响应头
-        out = [("HTTP/1.1 %d %s" % (status, reason)).encode("latin1", "replace")]
+        # ─────────────────────────────────────────────────────────────
+        # ① 先记录原始响应头（后面要按「内容是否被改写」重算 Cache-Control）
+        # ─────────────────────────────────────────────────────────────
+        orig_cache_control = None
         ctype = ""
         for k, v in rheaders:
             lk = k.lower()
-            if lk in SKIP_RESP_HEADERS:
-                continue
             if lk == "content-type":
                 ctype = v
-            if lk == "location":
-                v = self._rewrite_location(v)
-            # 🔴🔴🔴 CSP 改写：摘掉 frame-ancestors（否则 iframe 被拒），
-            #    其余 directives（default-src / img-src / script-src…）原样保留。
-            if lk == "content-security-policy":
-                v = _strip_frame_ancestors(v)
-                if not v:
-                    # 整条 CSP 只含 frame-ancestors → 摘干净后为空 → 整条丢掉
-                    continue
-            # 🔴🔴🔴 Link 头里的裸路径（Next.js 的 rel=preload）
-            #    → 浏览器会直接用它发请求 → 少前缀 → 404
-            if lk == "link":
-                v = self._rewrite_link_header(v)
-            out.append(("%s: %s" % (k, v)).encode("latin1", "replace"))
+            elif lk == "cache-control":
+                orig_cache_control = v
+
+        orig_len = len(data)
+        # ─────────────────────────────────────────────────────────────
+        # ② 改写内容
+        # ─────────────────────────────────────────────────────────────
         # HTML 改写（属性 / 内联 JS / JSON 字面量里的绝对路径加前缀）
         data = self._rewrite_html(data, ctype)
         # CSS 内容里的绝对路径 url() 也要加前缀
@@ -806,10 +1048,67 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 data = new_txt.encode("utf-8")
             except UnicodeDecodeError:
                 pass
+
+        data_changed = (len(data) != orig_len)
+
+        # ─────────────────────────────────────────────────────────────
+        # ③ 组装响应头
+        # ─────────────────────────────────────────────────────────────
+        out = [("HTTP/1.1 %d %s" % (status, reason)).encode("latin1", "replace")]
+        # 🔴🔴🔴🔴 缓存头作废判定：内容被网关改写过 ⇒ 必须让浏览器回源校验，
+        #    否则浏览器在 immutable 有效期内**根本不发请求**，改写送不到浏览器
+        #    ⇒ 老板「重新发布到桌面，样式还是不对」的真凶（2026-12-01 实机定案）
+        disable_cache = self._should_disable_cache(ctype, data_changed, orig_len)
+        for k, v in rheaders:
+            lk = k.lower()
+            if lk in SKIP_RESP_HEADERS:
+                continue
+            if lk == "content-type":
+                ctype = v
+            if lk == "cache-control":
+                if disable_cache:
+                    v = self._sanitize_cache_control(v)
+                    self._log("cache-control forced: %s" % v)
+            # 🔴🔴🔴🔴 ETag / Last-Modified：内容被网关改写后，原 ETag 已经**失效**
+            #    （它标识的是「改写前」的字节）⇒ 必须丢弃。
+            #    否则浏览器拿旧 ETag 发 If-None-Match ⇒ 服务端回 304
+            #    ⇒ 浏览器继续用**改写前**的旧内容 ⇒ 修复永远不生效。
+            if disable_cache and lk in ("etag", "last-modified", "expires"):
+                continue
+            if lk == "location":
+                v = self._rewrite_location(v)
+            # 🔴🔴🔴 CSP 改写：摘掉 frame-ancestors（否则 iframe 被拒），
+            #    其余 directives（default-src / img-src / script-src…）原样保留。
+            if lk == "content-security-policy":
+                v = _strip_frame_ancestors(v)
+                if not v:
+                    # 整条 CSP 只含 frame-ancestors → 摘干净后为空 → 整条丢掉
+                    continue
+            # 🔴🔴🔴 Link 头里的裸路径（Next.js 的 rel=preload）
+            #    → 浏览器会直接用它发请求 → 少前缀 → 404
+            if lk == "link":
+                v = self._rewrite_link_header(v)
+            out.append(("%s: %s" % (k, v)).encode("latin1", "replace"))
+        # 后端压根没给 Cache-Control 时，也要补一条（否则浏览器按启发式缓存）
+        if not any(l.split(b":")[0].strip().lower() == b"cache-control"
+                   for l in out[1:]):
+            if disable_cache:
+                out.append(("Cache-Control: %s"
+                            % self.CACHE_FORCE_NOCACHE).encode("latin1", "replace"))
         out.append(("Content-Length: %d" % len(data)).encode())
         out.append(b"Connection: close")
         out.append(b"")
         out.append(b"")
+        # 🔴🔴🔴 访问日志要记**状态码 + 长度 + 缓存决策**。
+        #    只记「METHOD path」看不出问题：
+        #      · 200 但 Content-Type 是 text/html ⇒ SPA fallback（MIME 错误 → 白屏）
+        #      · 长度 0 / 与原长不同 ⇒ 内容被改写过
+        #      · nocache=1 ⇒ 缓存头已作废（修复生效）
+        #    这些是定位「白屏 / 丢样式」的唯一直接证据。
+        self._alog("%s %s -> %d len=%d orig=%d rew=%d cc=%s" % (
+            method, path, status, len(data), orig_len,
+            1 if data_changed else 0,
+            "nocache" if disable_cache else "keep"))
         self.wfile.write(b"\r\n".join(out) + data)
 
     def log_message(self, fmt, *args):
@@ -849,11 +1148,38 @@ def main():
     ap.add_argument("--sock", required=True)
     ap.add_argument("--target", required=True, help="http://127.0.0.1:8888")
     ap.add_argument("--prefix", required=True, help="/app/pansou")
+    ap.add_argument("--asset-version", default="",
+                    help="资产版本号：给静态资源 URL 追加 ?v=<ver>，"
+                         "让浏览器强制回源（绕过磁盘缓存里的旧改写版本）")
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--access-log", default=None,
                     help="入站请求路径日志文件（排查用）")
     args = ap.parse_args()
+
+    # 🔴🔴🔴 访问日志**默认开启**。
+    #    原因：没有访问日志 ⇒ 实机只能看到「网关启动了/上游就绪」，
+    #    看不到「老板点桌面图标时浏览器到底请求了哪些 URL」，
+    #    定位「白屏 / 丢样式」只能靠猜（2026-12-01 实机取证踩到）。
+    #    路径缺省落在 **socket 同目录**的 gw.access.log（与 gw.log 同级）。
+    access_log = args.access_log
+    if not access_log:
+        # 🔴 缺省落点：**不要**放 target/（= @appcenter 目录），
+        #    那是 appcenter 管的区域（可能被校验/清理）；
+        #    要放 var/（= @appdata 目录，与 gw.log 同级）。
+        sock_abs = os.path.abspath(args.sock)
+        parts = sock_abs.split(os.sep)
+        data_dir = None
+        # 形如 /var/apps/<app>/target/<app>.sock ⇒ 找 /var/apps/<app>/var
+        try:
+            i = parts.index("var")
+            if len(parts) > i + 3 and parts[i + 1] == "apps":
+                data_dir = os.sep.join(parts[:i + 3]) + os.sep + "var"
+        except ValueError:
+            data_dir = None
+        if not data_dir:
+            data_dir = os.path.dirname(sock_abs)
+        access_log = os.path.join(data_dir, "gw.access.log")
 
     u = urllib.parse.urlparse(args.target)
     host = u.hostname or "127.0.0.1"
@@ -864,9 +1190,10 @@ def main():
     ProxyHandler.target_port = port
     ProxyHandler.target_scheme = scheme
     ProxyHandler.prefix = args.prefix.rstrip("/")
+    ProxyHandler.asset_version = (args.asset_version or "").strip()
     ProxyHandler.timeout = args.timeout
     ProxyHandler.debug = args.debug
-    ProxyHandler.access_log = args.access_log
+    ProxyHandler.access_log = access_log
 
     d = os.path.dirname(args.sock)
     if d:

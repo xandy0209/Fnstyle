@@ -599,6 +599,21 @@ LOG_FILE="${DATA_DIR}/gw.log"
 TARGET_PORT="{port}"
 PROXY="${UI_DIR}/gw_proxy.py"
 
+# 🔴🔴🔴 资产版本号（**缓存作废**，2026-12-01 实机定案）
+#
+# 实机证据（NAS /usr/trim/nginx/logs/access.log，老板 IP 182.148.48.134）：
+#   · 老板 IP 请求带前缀资产 /app/*/assets/ = 0 条
+#   · 老板 IP 请求主 JS / 主 CSS          = 日志里一条都没有
+#   · 老板 IP 请求根路径 /assets/         = 40 条（TrackFerry chunk 全 404）
+# ⇒ 老板浏览器**完全没回源**，用的是磁盘缓存里的「网关改写前」的旧文件。
+#
+# 为什么 no-cache 不够：no-cache 只对**下一次真正回源**的响应生效；
+# 已缓存的旧条目（当时带 immutable / max-age=31536000）不会因此失效。
+#
+# 对策：资源 URL 追加 ?v=<版本号> ⇒ URL 变了 ⇒ 必然回源。
+# 版本号在**每次发布新 fpk 时**变化，同一次发布内保持稳定。
+ASSET_VERSION="{asset_version}"
+
 mkdir -p "${DATA_DIR}" 2>/dev/null
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" >> "$LOG_FILE" 2>/dev/null; }
@@ -666,6 +681,8 @@ start_app() {
       --sock "$SOCKET_PATH" \\
       --target "http://127.0.0.1:$TARGET_PORT" \\
       --prefix "/app/$APP_NAME" \\
+      --asset-version "$ASSET_VERSION" \\
+      --access-log "$DATA_DIR/gw.access.log" \\
       >> "$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" > "$PID_FILE"
@@ -1522,8 +1539,42 @@ def build_icon_pair(port, container=None):
     return big, small, note
 
 
+def compute_asset_version(gw_proxy_src=None):
+    """计算资产版本号（用于让浏览器强制回源，绕过磁盘缓存里的旧改写版本）。
+
+    ⚠️⚠️ 版本号**不能用时间戳** —— 违反「连构 3 次 sha256 全同」的可重复构建铁律。
+    这里用 **gw_proxy.py 的源码 sha256 前 12 位**：
+      · 改了网关改写逻辑 → 哈希变 → URL 变 → 强制回源 ✅
+      · 没改               → 哈希不变 → URL 稳定 ✅
+      · 同样源码连构 3 次   → 哈希相同 → 产物字节一致 ✅
+
+    实机证据（2026-12-01，NAS /usr/trim/nginx/logs/access.log，
+    老板 IP 182.148.48.134）：
+      · 带前缀资产 /app/*/assets/ = 0 条
+      · 主 JS / 主 CSS          = 日志里一条都没有
+      · 根路径 /assets/         = 40 条（TrackFerry chunk 全 404）
+    ⇒ 老板浏览器完全没回源，用的是磁盘缓存里的「网关改写前」的旧文件。
+
+    返回 12 位小写 hex；取不到源文件时返回 ""（此时不加 ?v=，行为退化为改动前）。
+    """
+    src = gw_proxy_src
+    if not src:
+        cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "gw_proxy.py")
+        if os.path.exists(cand):
+            src = cand
+    if not src or not os.path.exists(src):
+        return ""
+    try:
+        with open(src, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:12]
+    except Exception:
+        return ""
+
+
 def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
-                    icon_png=None, gw_proxy_src=None, icon_64_png=None):
+                    icon_png=None, gw_proxy_src=None, icon_64_png=None,
+                    asset_version=""):
     """生成壳应用 fpk（同源网关形态）。
 
     参数：
@@ -1564,7 +1615,28 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
         return False, "找不到 gw_proxy.py（同源网关代理脚本）"
 
     # ---- app.tgz ----
+    # 🔴🔴🔴 资产版本号（缓存作废，2026-12-01 实机定案）
+    #
+    # 实机证据（NAS nginx access.log，老板 IP 182.148.48.134）：
+    #   · 老板 IP 请求带前缀资产 /app/*/assets/ = 0 条
+    #   · 老板 IP 请求主 JS / 主 CSS          = 日志里一条都没有
+    #   · 老板 IP 请求根路径 /assets/         = 40 条（TrackFerry chunk 全 404）
+    #   ⇒ 老板浏览器**完全没回源**，用的是磁盘缓存里的「网关改写前」的旧文件。
+    #
+    # entry_url 带 ?v=<ver> ⇒ 承载页 iframe 的 URL 变了 ⇒ 浏览器必然回源 HTML；
+    # HTML 里的资产 URL 又都带 ?v=<ver> ⇒ 资产也全部回源 ⇒ 整条链路刷新。
+    #
+    # ⚠️⚠️ 版本号**不能用时间戳** —— 违反「连构 3 次 sha256 全同」的可重复构建铁律。
+    #    这里用 **gw_proxy.py 的源码 sha256 前 12 位**：
+    #      · 改了网关改写逻辑 → 哈希变 → URL 变 → 强制回源 ✅
+    #      · 没改               → 哈希不变 → URL 稳定 ✅
+    #      · 同样源码连构 3 次   → 哈希相同 → 产物字节一致 ✅
+    if not (asset_version or "").strip():
+        asset_version = compute_asset_version(gw_proxy_src)
+    asset_version = (asset_version or "").strip()
     entry_url = "/app/%s/" % appname
+    if asset_version:
+        entry_url = "%s?v=%s" % (entry_url, asset_version)
     cgi_url = "/cgi/ThirdParty/%s/index.cgi" % appname
     item = {
         "title": title,
@@ -1618,7 +1690,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     main_body = (GW_MAIN_SCRIPT
                  .replace("{appname}", appname)
                  .replace("{port}", str(port))
-                 .replace("{title}", title))
+                 .replace("{title}", title)
+                 .replace("{asset_version}", asset_version))
 
     manifest = "\n".join([
         "appname               = %s" % appname,
@@ -2151,7 +2224,7 @@ def _resolve_work_dir(preferred=None):
 
 
 def publish_to_desktop(container_name, title=None, port=None,
-                        work_dir=None, version="1.0.0"):
+                        work_dir=None, version="1.0.0", asset_version=""):
     """把一个 Docker 容器发布到 fnOS 桌面。
 
     流程：
@@ -2327,10 +2400,20 @@ def publish_to_desktop(container_name, title=None, port=None,
         steps.append("图标：⚠️ 未取到真实图标（%s），本次使用占位图"
                      % icon_note)
 
+    # 🔴 资产版本号（缓存作废）：为空则按 gw_proxy.py 源码哈希自动生成。
+    #    见 compute_asset_version() 的说明与实机证据。
+    if not (asset_version or "").strip():
+        asset_version = compute_asset_version()
+    asset_version = (asset_version or "").strip()
+
     ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
                               version=version, icon_png=icon_big,
-                              icon_64_png=icon_small)
+                              icon_64_png=icon_small,
+                              asset_version=asset_version)
     steps.append("生成安装包：%s" % msg)
+    if asset_version:
+        steps.append("资产版本号：%s（静态资源 URL 追加 ?v=，强制回源）"
+                     % asset_version)
     if not ok:
         return {"success": False, "error": msg, "steps": steps}
 

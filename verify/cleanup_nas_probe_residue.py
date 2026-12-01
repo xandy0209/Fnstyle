@@ -44,8 +44,36 @@ VOL1000_PREFIXES = (
 # appcenter-downloads 下我造的解包残留
 DL_PREFIXES = ("fnxtest", "fnzold", "fnznew", "fnzdec")
 
+# 🔴🔴 2026-12-01 补：@appmeta 下**我造的探针壳应用**目录名前缀。
+#   这些都是历轮实机实验用的探针应用（已卸载，但目录残留）。
+#   ⚠️ 老板的：`fnstyle`（主应用）/ `fnstyle-dk-openlist` / `fnstyle-dk-trackferry`
+#      （两个已装壳应用）/ `privatebook` / `trim.*`（4 个官方应用）
+#      ⇒ 一律不在此白名单里，且脚本另有「已装应用」与「非空目录」两道保险。
+APPMETA_MINE = (
+    "fnvfy", "fnxtest", "fnzdec", "fnznew", "fnzold", "fnzab",
+    "fnprobe", "fnwin", "fnall", "fnstr", "fnglibc", "fnburst", "xtres",
+    "fnstyle-dk-a", "fnstyle-dk-abc", "fnstyle-dk-abcde",
+    "fnstyle-dk-fnvrfy", "fnstyle-dk-lunatv", "fnstyle-dk-pansou",
+)
+
 # 老板的产物（**保护名单**，命中就跳过）
 PROTECT = ("privatebook", "fnstyle-dk-", "fnstyle", "trim.")
+
+# 🔴🔴 2026-12-01 补：**当前版本的 fpk 要保留**
+#   老板的惯例 = 把最新版本的安装包留在 `/vol1/1000/fnstyle_<ver>_all.fpk`
+#   （他自己重装/回滚用）。⇒ 清理时**只删旧版本**的 fpk，
+#   当前版本（与本机 version.json 一致）必须保留。
+#   ⚠️ 判据：读本机 version.json 的 version 字段 ⇒ 拼出
+#      `fnstyle_<ver>_all.fpk` ⇒ 命中就跳过。
+KEEP_FPK = None
+try:
+    _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(_ROOT, "version.json"), "r", encoding="utf-8") as _f:
+        _ver = (json.load(_f) or {}).get("version")
+    if _ver:
+        KEEP_FPK = "fnstyle_%s_all.fpk" % _ver
+except Exception:
+    KEEP_FPK = None
 
 # 🔴🔴🔴 2026-12-01 补：**「我安装产生的解包残留」与「老板的产物」同名区分**
 #   appcenter-downloads/<pkg>-<ver>-tpk 是 appcenter 安装时解包出来的中间目录。
@@ -92,6 +120,9 @@ def is_mine(name):
     """
     # ① 我上传的安装包（fnstyle_<版本>_all.fpk）—— 最高优先级
     if name.startswith("fnstyle_") and name.endswith(".fpk"):
+        # ⚠️ 当前版本的是老板自留的（重装/回滚用）⇒ 保留
+        if KEEP_FPK and name == KEEP_FPK:
+            return False
         return True
     # ② 其他 VOL1000 白名单前缀
     if any(name.startswith(p) for p in VOL1000_PREFIXES
@@ -116,14 +147,61 @@ def dl_is_mine(name):
          DL_MINE 命中 ⇒ 我造的 ⇒ 删
          DL_BOSS 命中 ⇒ 老板的 ⇒ 保留
          其他          ⇒ 不认识 ⇒ 保留（宁可不删，也不误删老板的）
+
+    🔴🔴🔴 2026-12-01 再修：**老板已安装应用的 tpk 也必须保留**。
+       `fnstyle-dk-lunatv-core-1.0.0-tpk` 是老板那个应用的解包目录，
+       它命中 DL_MINE（前缀 fnstyle-dk-）⇒ 原逻辑会删 ⇒ 删了老板应用就坏了。
+       ⇒ 判定加第三道证据：**包名（去掉 -<ver>-tpk 后缀）出现在 app list 里
+          ⇒ 是老板已装的 ⇒ 一律保留**。
     """
     if any(name.startswith(p) for p in DL_BOSS):
         return False
+    # 🔴 老板已安装的应用 ⇒ 其 tpk 残留一律保留
+    base = name
+    for suf in ("-tpk",):
+        if base.endswith(suf):
+            base = base[: -len(suf)]
+            break
+    # base 现在形如 "fnstyle-dk-lunatv-core-1.0.0" ⇒ 去掉最后的 "-<version>"
+    if "-" in base:
+        pkg = base.rsplit("-", 1)[0]
+        if pkg in app_names():
+            return False
     if any(name.startswith(p) for p in DL_MINE):
         return True
     if any(name.startswith(p) for p in DL_PREFIXES):
         return True
     return False
+
+
+def app_names():
+    """列出真实已装应用的**包名**集合（判「老板的还在用」的第一证据）。
+
+    🔴🔴🔴 2026-12-01 修：**必须取 `appName`（包名），不是 `name`（显示名）**。
+       `app list` 的字段语义（实机）：
+         appName = 包名   e.g. "fnstyle-dk-lunatv-core"  ← @appmeta 目录名用它
+         name    = 显示名 e.g. "lunatv-core"             ← 中文/短名，不能用于判目录
+       原实现只取 `name` ⇒ 老板已装的 fnstyle-dk-lunatv-core 判不出来
+       ⇒ 保险失效 ⇒ dry-run 计划里出现了「要删老板已装应用的 @appmeta 目录」。
+       ⇒ 现在**两个字段都收**（appName + name），任一命中即视为「已装、不能动」。
+    """
+    rc, out, err = run(["app", "list"], timeout=60)
+    if rc != 0:
+        return set()
+    try:
+        d = json.loads(out) or {}
+    except Exception:
+        return set()
+    items = d.get("list", d) if isinstance(d, dict) else d
+    names = set()
+    for a in items or []:
+        if isinstance(a, dict):
+            # 🔴 appName = 包名（@appmeta 目录名）；name = 显示名
+            for k in ("appName", "name"):
+                v = a.get(k)
+                if v:
+                    names.add(str(v))
+    return names
 
 
 def ls(path):
@@ -204,6 +282,28 @@ def plan():
         if n.startswith(CONTAINER_MINE_PREFIX):
             plan_list.append(("container:%s" % n, "探针容器"))
 
+    # ⑤ 🔴🔴🔴 2026-12-01 补：**@appmeta 下的探针壳应用残留目录**
+    #    ⚠️ 这是上一轮**漏掉的盲区**：`app uninstall` 只清 DB，
+    #       `/vol1/@appmeta/<name>/` 目录会留下空壳 ⇒ 历轮探针（fnvfy*/fnxtest*/
+    #       fnzdec*/fnznew*/fnzold*/fnprobe-svc/...）累积到 40+ 个。
+    #    ⇒ 判定用**三证据**（缺一不可），确保绝不动老板的：
+    #       ① 名字命中探针前缀白名单（APPMETA_MINE）
+    #       ② **不在** app list 里（真实已装应用）
+    #       ③ 目录**为空**（没有老板的数据）
+    installed = set(app_names())
+    for it in ls("/vol1/@appmeta"):
+        n = it.get("name") or ""
+        if not n or n in installed:
+            continue
+        if not any(n.startswith(p) for p in APPMETA_MINE):
+            continue
+        sub = ls("/vol1/@appmeta/%s" % n)
+        if sub:
+            # 有内容 ⇒ 不敢动（老板可能有数据）
+            plan_list.append(("/vol1/@appmeta/%s" % n, "⚠️appmeta残留(非空)"))
+            continue
+        plan_list.append(("/vol1/@appmeta/%s" % n, "appmeta残留"))
+
     return plan_list
 
 
@@ -217,7 +317,14 @@ def do_clean(dry=True):
         return 0
     ok = 0
     fail = []
+    skipped = []
     for path, kind in items:
+        # 🔴🔴🔴 护栏：带 ⚠️ 的 kind 是「**有疑问、不确定能删**」的项
+        #    （如 appmeta 残留目录里**有内容** ⇒ 可能有老板的数据）
+        #    ⇒ **一律跳过，绝不删**。误删老板数据的代价远高于留残留。
+        if kind.startswith("⚠️"):
+            skipped.append((path, kind))
+            continue
         # 🔴 容器走 docker container rm（不是 file rm）
         #    ⚠️ 规则 74.4：error 态容器 rm 会失败 ⇒ 先 stop 再 rm
         if path.startswith("container:"):
@@ -239,6 +346,8 @@ def do_clean(dry=True):
     print("\n  删除 %d / %d" % (ok, len(items)))
     for p, e in fail:
         print("  ❌ %s ← %s" % (p, e))
+    for p, k in skipped:
+        print("  ⏭️  跳过（%s） %s" % (k, p))
 
     # 终检
     print("\n▶ 终检")
@@ -264,6 +373,15 @@ def do_clean(dry=True):
     for it in docker_ls():
         if (it.get("name") or "").startswith(CONTAINER_MINE_PREFIX):
             left.append("container:%s" % it["name"])
+    # @appmeta 里的探针残留目录（终检也要覆盖 —— 上一轮的盲区）
+    _installed = set(app_names())
+    for it in ls("/vol1/@appmeta"):
+        n = it.get("name") or ""
+        if not n or n in _installed:
+            continue
+        if any(n.startswith(p) for p in APPMETA_MINE) and not ls(
+                "/vol1/@appmeta/%s" % n):
+            left.append("/vol1/@appmeta/%s" % n)
     print("  我造的残留：%s" % (left if left else "无 ✅"))
 
     # 老板的产物必须还在
@@ -275,6 +393,14 @@ def do_clean(dry=True):
     boss_ctr = sorted(i["name"] for i in docker_ls()
                        if not i["name"].startswith(CONTAINER_MINE_PREFIX))
     print("  老板的容器：%s" % (boss_ctr if boss_ctr else "⚠️ 未找到"))
+    # 老板的 @appmeta 目录（= **app list 里出现的全部包名**）
+    # ⚠️ 2026-12-01 修：原来硬编码 7 个名字 ⇒ 老板新装的 fnstyle-dk-lunatv-core
+    #    会被误判成「我造的残留」。⇒ 改成**动态判定**：凡在 app list 里
+    #    （按包名 appName 匹配）的目录，一律是老板的。
+    boss_meta = sorted(
+        i.get("name") for i in ls("/vol1/@appmeta")
+        if (i.get("name") or "") in _installed)
+    print("  @appmeta 里老板的目录：%s" % (boss_meta if boss_meta else "⚠️ 未找到"))
     return 0 if not left else 1
 
 

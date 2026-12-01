@@ -115,27 +115,85 @@ def neutral_bytes(n, d):
     return d
 
 if os.path.isfile(zip_path):
-    tmp = zip_path + '.restoring'
-    try:
-        st = os.stat(zip_path)
-        with zipfile.ZipFile(zip_path) as zin, zipfile.ZipFile(tmp, 'w') as zout:
-            for info in zin.infolist():
-                n = norm(info.filename)
-                if info.is_dir():
-                    zout.writestr(info, b'')
+    # 🔴🔴🔴 2026-12-01 实机踩坑：**不能用 zipfile 重打包整个 zip**。
+    #    fnOS 的 www.zip 有 1545 个条目，其中 **1404 个是加密的**
+    #    （lottie/ 动画资源、thumb/ 缩略图）⇒ zipfile 读它们会抛
+    #    RuntimeError: File '...' is encrypted, password required
+    #    ⇒ 老实现在第一个加密条目就崩 ⇒ 整个 zip 一个字都没中和
+    #    ⇒ nginx 重建时把带注入的旧 zip 放回 www/ ⇒ 样式复活。
+    #    ✅ 正确做法：用系统 `zip` 命令做「删除 / 更新」——
+    #       `zip -d` / `zip` 只重写中央目录，未修改条目的压缩数据原样保留
+    #       ⇒ 加密条目毫发无损。
+    import subprocess
+    def find_zip():
+        env = os.environ.get('FNSTYLE_ZIP_BIN', '').strip()
+        if env:
+            return [env]
+        for c in ('zip', '/usr/bin/zip', '/bin/zip', '/usr/local/bin/zip'):
+            if c == 'zip':
+                import shutil as _sh
+                p = _sh.which('zip')
+                if p:
+                    return [p]
+            elif os.path.isfile(c) and os.access(c, os.X_OK):
+                return [c]
+        return None
+    zbin = find_zip()
+    if not zbin:
+        print('inline: 系统没有 zip 命令，跳过 www.zip 中和')
+    else:
+        work = os.path.join(restore, '.inline_work')
+        try:
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(work, exist_ok=True)
+            plain = {}
+            enc = set()
+            with zipfile.ZipFile(zip_path) as z:
+                for info in z.infolist():
+                    if info.is_dir():
+                        continue
+                    if info.flag_bits & 0x1:
+                        enc.add(info.filename)
+                        continue
+                    try:
+                        plain[info.filename] = z.read(info.filename)
+                    except Exception:
+                        pass
+            upd = {}
+            dels = []
+            for name, data in plain.items():
+                k = norm(name)
+                if k.startswith('deskdata/fnstyle/'):
+                    dels.append(name)
                     continue
-                if n.startswith('deskdata/fnstyle/'):
-                    continue
-                zout.writestr(info, neutral_bytes(n, zin.read(info.filename)))
-        os.chmod(tmp, stat.S_IMODE(st.st_mode))
-        try: os.chown(tmp, st.st_uid, st.st_gid)
-        except OSError: pass
-        os.replace(tmp, zip_path)
-        print('inline: www.zip 已中和')
-    except Exception as e:
-        print('inline: zip 中和失败', e)
-        try: os.unlink(tmp)
-        except OSError: pass
+                nb = neutral_bytes(k, data)
+                if nb != data:
+                    upd[name] = nb
+            for name, content in upd.items():
+                dst = os.path.join(work, name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                open(dst, 'wb').write(content)
+            if upd:
+                names = sorted(upd.keys())
+                subprocess.run(zbin + ['-q', '-d', zip_path] + names,
+                               cwd=work, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+                subprocess.run(zbin + ['-q', zip_path] + names,
+                               cwd=work, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+                print('inline: www.zip 已更新 %d 个条目内容' % len(upd))
+            if dels:
+                B = 60
+                for i in range(0, len(dels), B):
+                    subprocess.run(zbin + ['-q', '-d', zip_path] + dels[i:i + B],
+                                   cwd=restore, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+                print('inline: 已剔除 %d 个应用图片条目' % len(dels))
+            print('inline: www.zip 已中和（加密条目原样保留）')
+        except Exception as e:
+            print('inline: zip 中和失败', e)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 for base in (os.path.join(restore, 'tow'), www):
     if not os.path.isdir(base):
