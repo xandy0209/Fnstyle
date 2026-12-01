@@ -519,37 +519,75 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         return txt.encode("utf-8")
 
     def _prefix_js_root_paths(self, txt):
-        """把内联 JS 里的**根路径常量**改成带前缀。
+        """🔴🔴🔴 把内联 JS 里的 **API base** 改成带前缀（**不改 base_path**）。
 
-        场景：OpenList 的 HTML 里有
+        场景：OpenList / LunaTV 的 HTML 里有
             window.OPENLIST_CONFIG = { cdn: '', base_path: '/', api: undefined }
-        base_path:'/' 会让前端所有 API 请求打向 https://host:5443/api/...
-        —— 少了 /app/openlist 前缀 → 网关无此路由 → 404 → 白屏。
-        → 改成 '/app/openlist' 后，前端请求 /app/openlist/api/...
-        → 网关剥前缀 → 容器收到 /api/... ✅
 
-        只改 base_path 这类**明确以 '/' 开头的根路径常量**，不碰其它字符串。
+        ⚠️⚠️⚠️ **历史错误做法：把 base_path 改成 '/app/<name>'**（v1.1.x 之前的实现）。
+           ⇒ **实测导致 OpenList 白屏**（2026-12-01 实机 + 无头浏览器 A/B 定案）。
+
+        为什么 base_path 不能带前缀：
+          OpenList 前端用 base_path 做**两件事**：
+            ① E_ = base_path（归一化）⇒ 参与 **API base** 计算
+            ② API base = OPENLIST_CONFIG.api || (location.origin + E_)
+          同时 **base_path 还是前端的路由基准**（SPA 路由用它判断当前路径）。
+          base_path = '/app/<name>' 时：
+            · 浏览器 pathname = '/app/<name>/@init'，但 OpenList 期望 '/@init'
+              ⇒ 路由匹配不上 ⇒ **组件不渲染 ⇒ 白屏**（root 有 1 个子节点但内容为空）
+            · 同时 pushState 写出 '/@init'（**前缀丢失**）
+              ⇒ 这正是老板截图里的地址栏 `mynas.dpdns.org:5443/@init`
+          ⇒ **base_path 必须保持 '/'**（或原样不动），前端才能正常渲染。
+
+        🔴 正确做法：**用 `api` 字段承担 API 前缀职责**：
+            OPENLIST_CONFIG.api = '/app/<name>'
+          ⇒ 前端 API base = '/app/<name>'（D_ !== '/' ⇒ 不再拼 location.origin）
+          ⇒ 请求打成 /app/<name>/api/... ⇒ 网关剥前缀 ⇒ 容器收到 /api/... ✅
+          ⇒ 实测（无头浏览器）：渲染正常 **且** API 全部带前缀 ✅
+
+        ⚠️ 只在 **存在 base_path/api 结构**的应用里改（OpenList / LunaTV 系）。
+           其它应用（TrackFerry / pansouweb 等）没有这两个字段 ⇒ 不受影响。
         """
         import re
         pfx = self.prefix
-        # base_path: '/'  /  "base_path": "/"  /  base_path="/"
-        # 正则结构：group1=键, group2=引号, [字面斜杠], group3=剩余部分, group4=引号
-        # → 替换时要把 group2/group3/group4 原样拼回，斜杠由我们自己补，
-        #    避免多出尾斜杠（'/app/x/'）导致前端拼成 /app/x//api → 404
-        def _fix(m):
-            head, q, val, tail = m.group(1), m.group(2), m.group(3), m.group(4)
-            if val.startswith(pfx):
-                return m.group(0)
-            # 🔴 原值 '/' → group3 为空 → 新值就是 pfx 本身（不能多尾斜杠）
-            #    原值 '/foo' → group3='foo' → 新值 pfx + '/foo'
-            newval = pfx + ("/" + val if val else "")
-            return "%s%s%s%s" % (head, q, newval, tail)
 
-        pat = re.compile(r'(base_path\s*:\s*)(["\'])/(?!/)([^"\']*)(["\'])', re.I)
-        new_txt, n = pat.subn(_fix, txt)
-        if n:
-            self._log("js root path patched: %d occurrence(s) -> %s" % (n, pfx))
-        return new_txt
+        # ─────────────────────────────────────────────────────────────
+        # ① base_path：**保持原样**（绝不加前缀）
+        #    只做「保险性还原」：万一上游 HTML 自带前缀化 base_path，拨回 '/'
+        #    ⚠️ 正则把**前导斜杠**单独吃掉（group2=引号, group3=其余部分）
+        #       ⇒ 判定前缀时必须**补回斜杠**再比，否则永远匹配不上。
+        # ─────────────────────────────────────────────────────────────
+        pat_bp = re.compile(r'(base_path\s*:\s*)(["\'])/(?!/)([^"\']*)(["\'])', re.I)
+
+        def _reset_bp(m):
+            head, q, val, tail = m.group(1), m.group(2), m.group(3), m.group(4)
+            full = "/" + val                      # ← 补回被正则吃掉的斜杠
+            if full == pfx or full.startswith(pfx + "/"):
+                self._log("base_path reset to '/' (was %s)" % full)
+                return "%s%s/%s" % (head, q, tail)
+            return m.group(0)
+
+        txt, n_bp = pat_bp.subn(_reset_bp, txt)
+
+        # ─────────────────────────────────────────────────────────────
+        # ② api：undefined / '' / '/' → 改成带前缀
+        #    （只有 base_path 存在时才改 —— 说明是 OpenList 系应用）
+        # ─────────────────────────────────────────────────────────────
+        if n_bp or re.search(r'base_path\s*:', txt, re.I):
+            pat_api = re.compile(r'(\bapi\s*:\s*)(undefined|["\'][^"\']*["\'])', re.I)
+
+            def _set_api(m):
+                head, val = m.group(1), m.group(2)
+                cur = "" if val == "undefined" else val.strip("\"'")
+                if cur.startswith(pfx):
+                    return m.group(0)
+                return "%s'%s'" % (head, pfx)
+
+            txt, n_api = pat_api.subn(_set_api, txt)
+            if n_api:
+                self._log("api base patched -> %s (base_path kept '/')" % pfx)
+
+        return txt
 
     # 🔴🔴🔴「会被 __dynamic_base__ 二次拼接」的路径片段 → 必须保护，不改。
     #
