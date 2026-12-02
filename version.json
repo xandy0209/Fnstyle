@@ -1,11 +1,11 @@
 {
-  "version": "1.1.114",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.114/fnstyle_1.1.114_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.1.114/fnstyle_1.1.114_all.fpk",
-  "changelog": "1.1.114：定案并修复「OpenList 桌面点开白屏 + 地址栏跳成 /@init」——① 定案方法（本轮新手段）：用**无头 Chrome + CDP**直接渲染真实页面，把「服务端 100% 正确」这个上一轮的**错误结论**推翻；关键对照实验 = **用真 gw_proxy.py 起本地代理**（monkey-patch 逐个开关改写）指向真实 OpenList，对 base_path / cdn / 资产路径 / 文本重写做**正交 A/B**，唯一起决定作用的是 **base_path**：带前缀 ⇒ 白屏（root 有 1 个子节点但内容为空），保持 '/' ⇒ 正常显示「初始化 OpenList」向导。② 根因机制（OpenList 前端 store-BFZZVF2T.js）：**base_path 同时承担「API base」与「SPA 路由基准」两个职责** —— 网关把 base_path 改成 '/app/<name>' 后，浏览器 pathname 是 '/app/<name>/@init' 而 OpenList 期望 '/@init' => 路由匹配不上 => 组件不渲染 => 白屏；且 pushState 写出 '/@init'（**前缀丢失**）=> 这正是老板截图里的地址栏 mynas.dpdns.org:5443/@init。③ 修复：**base_path 保持 '/'（路由基准不被污染），改由 OPENLIST_CONFIG.api 字段承担 API 前缀职责**（前端 axios baseURL = api || (origin + base_path)，api 优先）=> 实测渲染正常 **且** API 请求全部打成 /app/<name>/api/... ✅；并加「保险性还原」：上游 HTML 若自带前缀化 base_path 一律拨回 '/'。④ 同时查明并澄清两个**次要现象**（都不是白屏主因）：**A** fnOS 把 /app/<name>/manifest.json 鉴权拦截成 13 字节 'invalid token'（manifest.webmanifest 不拦）=> 已在网关 access.log 中证明老板请求的 manifest.json?v=... **从未到达网关**；**B** OpenList 本身 **从未初始化**（x_users 表只有一条 disabled 的 guest，x_meta / x_storages 为空）=> init_status 恒为 false ⇒ 前端路由守卫强制跳 /@init ⇒ 这部分需老板在 UI 里完成初始化向导。⑤ 本轮取证通道打通（NAS→本机）：容器挂载 **/usr/trim**（主 nginx 配置 + access.log）与 **/usr/local/apps**（@appcenter / @appdata 真实路径）⇒ 网关日志定位到 @appdata/<app>/gw.access.log（container's /var/apps 是软链矩阵，isdir 对软链返回 False，规则 70）。⑥ 回归：新增 verify/verify_gw_base_path_api.py（**8 组断言**，含**反向验证**：断言「旧实现 base_path 带前缀」必须判失败）；网关五回归全通过；全量 verify/run_all_verify.py **42/44 通过**（2 项失败经 git stash 证明为既有环境问题：verify_default_button 基线即失败、verify_real_db_recovery 缺实机快照）。⑦ 影响面：base_path/api 结构**只有 OpenList / LunaTV 系有**（TrackFerry / PanSou 无此字段 ⇒ 零副作用）。其余功能与 v1.1.113 完全一致。",
-  "sha256": "7dd0662dd151c3fe525a2a6891d274970f50c33beb1a092cc30dad6c40516c07",
-  "size": 1650153,
-  "releaseDate": "2026-12-02T00:13:28.926348+08:00",
-  "publishedAt": "2026-12-01T16:11:15Z",
-  "md5": "82e6ae1115dc1441b5ac838d1d5bd358"
+  "version": "1.2.0",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.0/fnstyle_1.2.0_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.0/fnstyle_1.2.0_all.fpk",
+  "changelog": "1.2.0：首次正式发布。功能涵盖：① 个性化设置 —— 系统标题栏、登录页、壁纸、毛玻璃、任务栏、LOGO 等可独立配置，一键应用到 fnOS 系统，卸载时自动还原系统默认样式；② 主题库 —— 内置多源主题库，支持自定义上传与收藏；③ 系统监控 —— CPU / 内存 / 磁盘 / 温度 / 网络等实时指标与阈值告警；④ 系统工具 —— 常用运维小工具集合；⑤ Docker 应用桌面发布 —— 可将 Docker 应用一键发布为桌面入口，入口随软件版本自动更新，升级后个性化设置自动重新下发；⑥ 升级体验 —— 升级后桌面入口与个性化设置自动完成，无需人工干预，用户数据完整保留。",
+  "sha256": "7561de305ba22e1f8c0ff66046e9b397eb23868118f711c1085e1437b9fea6b2",
+  "size": 1658587,
+  "releaseDate": "2026-12-02T09:46:01.077470+08:00",
+  "publishedAt": "2026-12-02T09:46:01.077470+08:00",
+  "md5": "7c980aff8bc2b5cf048c183438377ef7"
 }
