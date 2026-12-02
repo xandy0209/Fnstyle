@@ -583,6 +583,11 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if p == "/api/docker/desktop-list":
             return self._handle_docker_desktop_list()
+        if p == "/api/docker/refresh":
+            if self.command == "POST":
+                return self._handle_docker_refresh()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
         if p == "/api/docker/unpublish":
             if self.command == "POST":
                 return self._handle_docker_unpublish()
@@ -746,6 +751,58 @@ class Handler(BaseHTTPRequestHandler):
                                      "（同名 Docker 容器与数据未受影响）" % pkg)
                                     if ok else (msg or "撤下失败"),
                          "detail": msg})
+        return True
+
+    def _handle_docker_refresh(self):
+        """刷新桌面上**落后的**桌面入口（POST）：{"pkgName": "可选"}。
+
+        🔴 v1.2.0 产品化新增：
+           壳应用 fpk 内部**打进了一份** gw_proxy.py。主应用升级修好了它，
+           但已安装的壳还是**旧的那份** ⇒ 客户机上「OpenList 点开白屏 /
+           样式丢失」会复现，而客户完全不知情。
+
+           本接口 = 手动版的「升级后自动重发」，供用户自助，
+           也是升级时自动重发失败后的兜底入口。
+
+           请求体 pkgName 为空 ⇒ 刷新全部落后的壳。
+           dry_run=true ⇒ 只报告将要做什么，不实际改动。
+        """
+        if _dd is None:
+            self._send_json(503, {"success": False,
+                                  "error": "Docker 桌面发布能力不可用：%s"
+                                          % (_DD_IMPORT_ERROR or "未知原因")})
+            return True
+        try:
+            body = self._read_json_body()
+        except Exception:
+            body = {}
+        pkg = str((body or {}).get("pkgName") or "").strip()
+        dry = bool((body or {}).get("dryRun"))
+        try:
+            res = _dd.refresh_published_shells(dry_run=dry,
+                                               only=[pkg] if pkg else None)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        updated = res.get("updated") or []
+        failed = res.get("failed") or []
+        skipped = res.get("skipped") or []
+        if failed:
+            msg = "部分桌面入口刷新失败：%s" % "、".join(failed)
+        elif updated:
+            msg = "已刷新 %d 个桌面入口：%s" % (len(updated), "、".join(updated))
+        elif skipped:
+            msg = "所有桌面入口已是最新，无需刷新"
+        else:
+            msg = "没有需要刷新的桌面入口"
+        self._send_json(200 if not failed else 400,
+                        {"success": not failed,
+                         "message": msg,
+                         "updated": updated,
+                         "skipped": skipped,
+                         "failed": failed,
+                         "items": res.get("items") or [],
+                         "dryRun": dry})
         return True
 
     def _handle_monitor(self):

@@ -78,9 +78,21 @@ DL_DIRS = [
 ]
 
 # /vol1/1000 下的散落文件
+# ★ v1.2.0 修：原来把「当前版本」硬编码成 1.1.113，
+#   版本升到 1.2.0 后 cleanup 脚本从 version.json 读到的 KEEP_FPK 变成
+#   fnstyle_1.2.0_all.fpk ⇒ 样例里的 1.1.113 被判成「旧版要删」⇒ 断言失败。
+#   根因 = **测试固件的版本号会过期**（产品代码没坏）。
+#   修法 = 动态读 version.json 派生「当前版本」，样例与断言一起走。
+_CUR_VER = json.load(open(os.path.join(ROOT, "version.json"),
+                          encoding="utf-8")).get("version", "")
+_CUR_FPK = "fnstyle_%s_all.fpk" % _CUR_VER          # 当前版本 ⇒ 保留
+# 旧版本号取一个肯定不等于当前版本的合法 x.y.z
+_OLD_FPK = "fnstyle_%s_all.fpk" % (
+    "1.0.0" if _CUR_VER != "1.0.0" else "0.9.0")
+
 VOL1000 = [
-    "fnstyle_1.1.113_all.fpk",   # 当前版本 ⇒ 保留
-    "fnstyle_1.1.112_all.fpk",   # 旧版本 ⇒ 删
+    _CUR_FPK,               # 当前版本 ⇒ 保留
+    _OLD_FPK,               # 旧版本 ⇒ 删
     "fnzold1.py", "fnxtest02.py", "fnprobe_svc.py",
     "privatebook-1.4.0-tpk",    # 老板的 ⇒ 保留
 ]
@@ -123,9 +135,9 @@ for nm in ("fnxtest01-1.0.0-tpk", "fnzold1-1.0.0-tpk"):
     check("判删 %s（我造的）" % nm, cl.dl_is_mine(nm) is True)
 
 print("▶ [3] is_mine()：旧版本 fpk 要删、当前版本要留、老板的包要留")
-check("删 fnstyle_1.1.112_all.fpk（旧版）", cl.is_mine("fnstyle_1.1.112_all.fpk") is True)
-check("留 fnstyle_1.1.113_all.fpk（当前版本）",
-      cl.is_mine("fnstyle_1.1.113_all.fpk") is False)
+check("删 %s（旧版）" % _OLD_FPK, cl.is_mine(_OLD_FPK) is True)
+check("留 %s（当前版本）" % _CUR_FPK,
+      cl.is_mine(_CUR_FPK) is False)
 check("留 privatebook-1.4.0-tpk（老板的）",
       cl.is_mine("privatebook-1.4.0-tpk") is False)
 check("删 fnzold1.py（我造的）", cl.is_mine("fnzold1.py") is True)
@@ -155,7 +167,7 @@ for must in ("/vol1/@appmeta/fnvfy2", "/vol1/@appmeta/fnxtest01",
              "/vol1/@appmeta/fnstyle-dk-a",
              "/vol1/appcenter-downloads/fnxtest01-1.0.0-tpk",
              "/vol1/appcenter-downloads/fnzold1-1.0.0-tpk",
-             "/vol1/1000/fnstyle_1.1.112_all.fpk"):
+             "/vol1/1000/%s" % _OLD_FPK):
     check("在计划里：%s" % must, must in paths)
 
 print("▶ [6] 终检的「老板 @appmeta 目录」必须动态列出（含 lunatv-core）")

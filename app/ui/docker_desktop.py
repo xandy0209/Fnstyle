@@ -1572,6 +1572,54 @@ def compute_asset_version(gw_proxy_src=None):
         return ""
 
 
+def installed_shell_asset_version(appname):
+    """读取**已安装**的壳应用里 gw_proxy.py 的哈希（前 12 位）。
+
+    🔴🔴🔴 这是「版本闸门」的数据来源（v1.2.0 产品化新增）：
+       壳应用 fpk 内部**打进了一份** gw_proxy.py（build_shell_fpk 里 _add_file）。
+       主应用升级后 gw_proxy.py 的内容会变（修了 bug），
+       但**已安装的壳还是旧的** ⇒ 客户机上白屏/样式丢失会复现。
+
+       ⇒ 发布前必须能回答：「这台机器上的壳，带的是哪一版网关代理？」
+
+    返回 12 位小写 hex；读不到（壳未安装 / 文件缺失 / 权限不足）返回 ""。
+    """
+    # fnOS 应用目录是**软链矩阵**（规则 70）⇒ 必须 realpath，不能用 isdir 判断
+    for base in ("/var/apps", "/usr/local/apps/@appcenter"):
+        try:
+            p = os.path.join(base, appname, "target", "ui", "gw_proxy.py")
+            rp = os.path.realpath(p)
+            if rp and os.path.exists(rp):
+                with open(rp, "rb") as f:
+                    return hashlib.sha256(f.read()).hexdigest()[:12]
+        except Exception:
+            continue
+    return ""
+
+
+def shell_needs_refresh(appname, current_version=None):
+    """判断某个已发布的壳是否落后于当前主应用携带的网关代理版本。
+
+    返回 (need_refresh: bool, reason: str, installed_ver: str, current_ver: str)
+
+    判据：
+      · 已安装壳的 gw_proxy 哈希 == 当前主应用的 gw_proxy 哈希 ⇒ 已是最新
+      · 已安装壳**读不到** gw_proxy（老版本壳没有这个文件 / 目录结构不同）
+        ⇒ 视为需要刷新（宁可多刷一次，壳是无状态的，重刷不丢数据）
+      · 两边都读不到 ⇒ 不判定（无法比较），交给调用方决定
+    """
+    cur = (current_version or "").strip() or compute_asset_version()
+    inst = installed_shell_asset_version(appname)
+    if not cur:
+        return False, "无法取得当前主应用的网关代理版本，跳过校验", inst, cur
+    if not inst:
+        return True, "已安装的桌面入口缺少网关代理文件或版本不可读，需要重新生成", inst, cur
+    if inst != cur:
+        return True, ("桌面入口携带的网关代理版本(%s)落后于当前主应用(%s)"
+                      % (inst, cur)), inst, cur
+    return False, "桌面入口已是最新", inst, cur
+
+
 def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
                     icon_png=None, gw_proxy_src=None, icon_64_png=None,
                     asset_version=""):
@@ -2223,8 +2271,28 @@ def _resolve_work_dir(preferred=None):
     return ""
 
 
+def shell_appname_for_container(container_name):
+    """由容器名推导壳应用包名（与 publish_to_desktop 内部**同一口径**）。
+
+    ⚠️ 抽成独立函数的原因（v1.2.0）：
+       版本闸门必须在**查容器之前**就能跑（闸门失败不该依赖 docker 是否可用），
+       而包名是由容器名推导的 ⇒ 推导逻辑必须两处共用，否则会漂移。
+
+    包名规则（与 publish_to_desktop 内保持一致）：
+      base = safe_appname(container_name)
+      appname = PKG_PREFIX + base
+      超长（>60）⇒ 截断 + 追加短哈希
+    """
+    base = safe_appname(container_name)
+    appname = PKG_PREFIX + base
+    if len(appname) > 60:
+        appname = appname[:52] + "-" + hashlib.md5(base.encode()).hexdigest()[:6]
+    return appname
+
+
 def publish_to_desktop(container_name, title=None, port=None,
-                        work_dir=None, version="1.0.0", asset_version=""):
+                        work_dir=None, version="1.0.0", asset_version="",
+                        bypass_version_gate=False, force=False):
     """把一个 Docker 容器发布到 fnOS 桌面。
 
     流程：
@@ -2234,8 +2302,49 @@ def publish_to_desktop(container_name, title=None, port=None,
       4. appcenter-cli install-fpk 安装 → 应用中心自动建桌面图标
 
     返回 dict：{success, appname, title, port, message, steps}
+
+    🔴 v1.2.0 产品化新增两个开关：
+      bypass_version_gate —— 跳过「已安装壳版本闸门」。
+          ⚠️ 这是**唯一**的放行口，仅供 refresh_published_shells() 内部调用
+          （重发时旧壳还没卸，闸门必然会拦住 —— 那正是我们要的语义）。
+      force —— 跳过「同名旧壳存在」的预检查，直接进入卸载+重装流程。
+          同样只供内部重发使用。
     """
     steps = []
+
+    # ---- ⓪ 🔴🔴🔴 版本闸门（v1.2.0 产品化新增）----
+    #
+    # 为什么必须有这道闸：
+    #   壳 fpk 内部**打进了一份** gw_proxy.py（build_shell_fpk → _add_file）。
+    #   主应用升级会把 gw_proxy.py 修好，但**已安装的壳还是旧的那份**。
+    #   ⇒ 客户机上的现象：FnStyle 已升级到最新版，点桌面上的 OpenList
+    #     **照样白屏 + 地址栏跳 @init**（v1.1.114 定案的 bug 复现）。
+    #
+    # 闸门判据：已安装壳携带的 gw_proxy 哈希 vs 当前主应用携带的哈希。
+    #   · 相同 ⇒ 放行
+    #   · 不同 / 读不到 ⇒ **拒绝发布**，提示先刷新桌面入口
+    #     （不静默重装：客户可能正在用这个入口，静默重装会打断会话）
+    #
+    # ⚠️ 放在**最前面**（查容器之前）：
+    #   ① 闸门失败不该依赖 docker 是否可用 ⇒ 错误信息必须准确；
+    #   ② 闸门失败时**不产生任何临时文件**、不调用 docker。
+    #
+    # ⚠️ bypass_version_gate=True 是**唯一**的放行口（供 refresh_published_shells
+    #    内部重发使用 —— 那一刻旧壳还没卸，闸门必然会拦，那正是我们要的语义）。
+    if not bypass_version_gate:
+        gate_appname = shell_appname_for_container(container_name)
+        need, why, inst_ver, cur_ver = shell_needs_refresh(gate_appname)
+        if need:
+            return {"success": False,
+                    "error": ("桌面入口版本过旧，已阻止发布：%s。"
+                              "请先在「Docker 应用」中点「更新桌面入口」，"
+                              "或升级 FnStyle 主应用后再试。" % why),
+                    "appname": gate_appname, "title": title, "port": port,
+                    "container": container_name,
+                    "installedShellVersion": inst_ver,
+                    "currentShellVersion": cur_ver,
+                    "steps": steps + ["版本闸门：%s" % why]}
+
     cli = _docker_cli()
     if not cli:
         return {"success": False, "error": "找不到 docker 命令"}
@@ -2506,6 +2615,127 @@ def publish_to_desktop(container_name, title=None, port=None,
         "message": "已发布到桌面：%s（%s:%s）" % (title, container_name, port),
         "steps": steps,
     }
+
+
+def list_published_shells():
+    """列出桌面上已发布的壳应用。
+
+    返回 [{"pkgName", "container", "title"}]：
+      · pkgName —— 壳的包名（fnstyle-dk-xxx）
+      · container —— 它对应的 Docker 容器名（从包名后缀推导）
+      · title —— 桌面显示名
+
+    ⚠️ 容器名与包名的对应关系：safe_appname() 会把容器名规范化成包名后缀
+       （必要时截断 + 追加短哈希）。绝大多数场景下后缀 == 容器名，
+       但**超长名**场景下后缀是「截断名-哈希」⇒ 反推不出原容器名。
+       ⇒ 这种壳重发时会**找不到容器**，必须如实跳过并记录，不能瞎猜。
+    """
+    out = []
+    seen = set()
+    for base in ("/var/apps", "/usr/local/apps/@appcenter"):
+        try:
+            if not os.path.isdir(base):
+                continue
+            for name in os.listdir(base):
+                if not name.startswith(PKG_PREFIX) or name in seen:
+                    continue
+                seen.add(name)
+                out.append({"pkgName": name,
+                            "container": name[len(PKG_PREFIX):],
+                            "title": name[len(PKG_PREFIX):]})
+        except Exception:
+            continue
+    # 桌面登记里的标题更准（用户可自定义）
+    try:
+        import desktop_entry as de
+        res = de.list_desktop_entries()
+        if res.get("success"):
+            tmap = {}
+            for it in res.get("items") or []:
+                nm = it.get("appName") or ""
+                if nm.startswith(PKG_PREFIX):
+                    tmap[nm] = (it.get("title") or "").strip()
+            for it in out:
+                if tmap.get(it["pkgName"]):
+                    it["title"] = tmap[it["pkgName"]]
+    except Exception:
+        pass
+    return out
+
+
+def refresh_published_shells(dry_run=False, only=None):
+    """把桌面上**落后的**壳应用重新生成并安装（v1.2.0 产品化新增）。
+
+    为什么需要：
+       主应用升级后 gw_proxy.py 修好了，但已安装的壳里还是**旧的那份**
+       ⇒ 客户机上「OpenList 点开白屏 / 样式丢失」会复现。
+       ⇒ 客户不会知道要手动重发 ⇒ 必须在升级时**自动**补齐。
+
+    流程（每个壳）：
+       ① 比对已安装壳的 gw_proxy 哈希 vs 当前主应用的
+       ② 已最新 ⇒ 跳过（幂等：重复执行零副作用）
+       ③ 落后 ⇒ 定位容器 → 重新生成 fpk → 卸载旧壳 → 装新壳 → 重新登记桌面图标
+
+    ⚠️ **壳是无状态的**（只有 gw_proxy.py + index.cgi + config + manifest）
+       ⇒ 重装**不会**丢客户的数据（数据在 Docker 容器里）。
+
+    参数：
+      dry_run —— 只报告将要做什么，不实际改动
+      only    —— 只处理指定包名（list）；None = 全部
+
+    返回 {"total", "updated", "skipped", "failed", "items": [...]}
+    """
+    shells = list_published_shells()
+    if only:
+        want = set(only)
+        shells = [s for s in shells if s["pkgName"] in want]
+    cur = compute_asset_version()
+    report = {"total": len(shells), "updated": [], "skipped": [],
+              "failed": [], "items": [], "currentVersion": cur}
+    for sh in shells:
+        pkg = sh["pkgName"]
+        need, why, inst, cv = shell_needs_refresh(pkg, current_version=cur)
+        item = {"pkgName": pkg, "container": sh.get("container"),
+                "installedVersion": inst, "currentVersion": cv,
+                "action": "", "message": ""}
+        if not need:
+            item["action"] = "skipped"
+            item["message"] = why
+            report["skipped"].append(pkg)
+            report["items"].append(item)
+            continue
+        if dry_run:
+            item["action"] = "would-update"
+            item["message"] = why
+            report["items"].append(item)
+            continue
+        # ---- 真的重发 ----
+        container = sh.get("container") or ""
+        if not container:
+            item["action"] = "failed"
+            item["message"] = "无法确定对应的 Docker 容器，需手动重发"
+            report["failed"].append(pkg)
+            report["items"].append(item)
+            continue
+        # 🔴 重发走 publish_to_desktop，但它内部有版本闸门 ——
+        #    此刻旧壳还没卸 ⇒ 闸门会拦住！
+        #    ⇒ 必须提供 bypass 参数显式放行（这是**唯一**的放行口）。
+        try:
+            res = publish_to_desktop(container, title=sh.get("title"),
+                                     bypass_version_gate=True,
+                                     force=True)
+        except Exception as e:
+            res = {"success": False, "error": "重发异常：%r" % (e,)}
+        if res.get("success"):
+            item["action"] = "updated"
+            item["message"] = res.get("message") or "已更新"
+            report["updated"].append(pkg)
+        else:
+            item["action"] = "failed"
+            item["message"] = res.get("error") or "重发失败"
+            report["failed"].append(pkg)
+        report["items"].append(item)
+    return report
 
 
 def _service_row_exists(appname):

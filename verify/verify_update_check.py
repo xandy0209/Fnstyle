@@ -95,12 +95,31 @@ def main():
                 break
     print("本地安装版本 APP_VERSION = %s\n" % cur)
 
+    # ---------- 动态派生的「更高版本」 ----------
+    # ★ v1.2.0 修：原来场景 1 把远程版本硬编码成 "1.2.0"，
+    #   本地版本升到 1.2.0 后「远程 == 本地」⇒ updateAvailable=false ⇒ 断言失败。
+    #   根因 = **测试固件里的版本号会过期**（产品代码没坏）。
+    #   修法 = 全部动态派生：远程版本 = 本地版本 + 1 个 patch，
+    #   断言里的期望值也跟着走 ⇒ 以后升版永不再犯。
+    def bump_patch(v, n=1):
+        """把 x.y.z 的 patch +n，返回字符串。解析失败则原样返回。"""
+        try:
+            parts = str(v).split(".")
+            if len(parts) != 3:
+                return v
+            return "%s.%s.%d" % (parts[0], parts[1], int(parts[2]) + n)
+        except Exception:
+            return v
+
+    newer = bump_patch(cur, 1)      # 场景 1：远程高于本地
+    newer2 = bump_patch(cur, 2)     # 场景 4：再高一档，避免与场景 1 撞值
+
     # ---------- 场景 ①：远程版本更高 ----------
-    print("[场景1] 远程版本 1.2.0（高于本地）")
+    print("[场景1] 远程版本 %s（高于本地 %s）" % (newer, cur))
     remote = {
-        "version": "1.2.0",
+        "version": newer,
         "releaseDate": "2026-12-01",
-        "downloadUrl": "https://example.com/fnstyle_1.2.0_all.fpk",
+        "downloadUrl": "https://example.com/fnstyle_%s_all.fpk" % newer,
         "changelog": "测试变更说明",
     }
     Srv.payload = json.dumps(remote).encode("utf-8")
@@ -116,7 +135,7 @@ def main():
     rec("返回合法 JSON 且含 updateAvailable", isinstance(r, dict) and "updateAvailable" in r,
         str(r)[:120] if r is not None else "解析失败")
     rec("updateAvailable == true", bool(r and r.get("updateAvailable")))
-    rec("latest == 1.2.0", bool(r and r.get("latest") == "1.2.0"),
+    rec("latest == %s" % newer, bool(r and r.get("latest") == newer),
         "latest=%s" % (r or {}).get("latest"))
     rec("current == %s" % cur, bool(r and r.get("current") == cur),
         "current=%s" % (r or {}).get("current"))
@@ -152,12 +171,13 @@ def main():
     # ---------- 场景 ④：GitHub Releases API 形状兜底 ----------
     print("\n[场景4] 远程为 GitHub Releases API 形状（tag_name + assets）")
     api_body = {
-        "tag_name": "v1.3.0",
+        "tag_name": "v%s" % newer2,
         "published_at": "2026-12-10T00:00:00Z",
         "body": "通过 Releases API 下发",
         "assets": [
             {"name": "readme.txt", "browser_download_url": "https://example.com/readme.txt"},
-            {"name": "fnstyle_1.3.0_all.fpk", "browser_download_url": "https://example.com/fnstyle_1.3.0_all.fpk"},
+            {"name": "fnstyle_%s_all.fpk" % newer2,
+             "browser_download_url": "https://example.com/fnstyle_%s_all.fpk" % newer2},
         ],
     }
     Srv.payload = json.dumps(api_body).encode("utf-8")
@@ -170,10 +190,10 @@ def main():
     finally:
         httpd.shutdown()
     rec("updateAvailable == true", bool(r and r.get("updateAvailable")))
-    rec("latest 解析为 1.3.0（去 v）", bool(r and r.get("latest") == "1.3.0"),
+    rec("latest 解析为 %s（去 v）" % newer2, bool(r and r.get("latest") == newer2),
         "latest=%s" % (r or {}).get("latest"))
     rec("downloadUrl 取 .fpk 附件", bool(r and r.get("downloadUrl") ==
-                                          "https://example.com/fnstyle_1.3.0_all.fpk"))
+                                          "https://example.com/fnstyle_%s_all.fpk" % newer2))
 
     # ---------- 场景 ⑤：多行 changelog（v1.1.99 实机 bug 复现）----------
     # 根因：旧版 parse_remote 用 TAB 分隔单行输出 5 字段，

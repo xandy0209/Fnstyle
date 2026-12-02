@@ -151,12 +151,155 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         "/apple-touch-icon",
     )
 
+    # =====================================================================
+    # ★★★ v1.2.0 产品化：运行时探测路径根（解决「客户机上的应用版本
+    #     与我们不一样 ⇒ 硬编码白名单漏覆盖 ⇒ 样式丢失/白屏」）
+    #
+    # 为什么必须探测：
+    #   _ASSET_ROOTS 是**按已知框架**硬编码的（Vite/Next/Nuxt/SvelteKit…）。
+    #   客户装的是**任意版本**的任意 Docker 应用 —— 路径约定可能不同
+    #   （例如某应用把静态资源放在 /staticfiles/ 或 /dist/）。
+    #   ⇒ 漏覆盖 ⇒ 该路径**不加前缀** ⇒ 浏览器请求 https://host:5443/staticfiles/x.js
+    #     → 网关无此路由 → 404 → 「功能在、样式没了」或直接白屏。
+    #
+    # 探测做法（**保守、不猜**）：
+    #   ① 首次拿到上游 HTML 时，扫描其中**真实出现**的绝对路径引用
+    #      （src=/href=/srcset=/url() 以及 JSON/JS 字面量里的路径）；
+    #   ② 取每条路径的**第一段目录**（/staticfiles/x.js → /staticfiles/）
+    #      作为候选根；
+    #   ③ 只把「看起来像静态资源」的候选根加入**资产根**（加前缀 + 加 ?v=）；
+    #   ④ 其余候选根加入**接口/路由根**（只加前缀，**绝不加 ?v=**）——
+    #      因为给接口加 ?v= 会污染 query ⇒ 后端签名校验失败（规则 75.10）。
+    #
+    # ⚠️ 关键安全约束：
+    #   · 探测**只增不减**（内置白名单永远保留）⇒ 已知框架零回归。
+    #   · 探测结果**只影响前缀改写**，不改变转发逻辑 ⇒ 不会把请求打错地方。
+    #   · 探测失败（上游没 HTML / 是纯 API 服务）⇒ 退化为内置白名单，行为不变。
+    #   · 探测只在**首次**做一次并缓存 ⇒ 不引入每请求开销。
+    # =====================================================================
+
+    # 运行时探测出来的路径根（实例级，进程内共享）
+    _runtime_asset_roots = ()
+    _runtime_route_roots = ()
+
+    # 探测时**排除**的路径根 —— 这些是接口/动态路由，绝不能当静态资产
+    _PROBE_EXCLUDE_ROOTS = (
+        "/api/", "/cgi-bin/", "/cgi/", "/graphql", "/rest/", "/rpc/",
+        "/oauth/", "/auth/", "/login", "/logout", "/signin", "/signup",
+        "/ws", "/socket.io/", "/admin", "/user/", "/users/", "/dashboard",
+        "/upload", "/uploads/", "/pub/", "/dav/", "/d/", "/s/",
+        "/@", "/#", "//",
+    )
+
+    # 探测时**识别为静态资产**的路径根特征
+    _PROBE_ASSET_HINTS = (
+        "assets", "static", "dist", "build", "public", "media", "images",
+        "image", "img", "icons", "icon", "fonts", "font", "css", "style",
+        "styles", "js", "javascript", "chunk", "chunks", "bundle", "vendor",
+        "_next", "_nuxt", "_app", "_astro", "resources", "files", "assets",
+        "svelte", "astro", "remix", "manifest", "favicon", "sw.js",
+        "service-worker", "workbox",
+    )
+
+    @classmethod
+    def _probe_roots_from_html(cls, txt):
+        """从上游 HTML 里探测真实用到的路径根。
+
+        返回 (asset_roots, route_roots)，都是 tuple，元素形如 "/staticfiles/"。
+        """
+        if not txt:
+            return (), ()
+        found = set()
+
+        # ① HTML 属性形式：src="/x/y.js"  href="/x/y.css"  srcset="..."
+        for m in re.finditer(r'''\b(?:src|href|data-src|poster|action)\s*=\s*(["'])(/[^"'\s>]*)\1''',
+                             txt):
+            found.add(m.group(2))
+        for m in re.finditer(r'''\bsrcset\s*=\s*(["'])([^"']*)\1''', txt):
+            for chunk in m.group(2).split(","):
+                u = chunk.strip().split(None, 1)[0] if chunk.strip() else ""
+                if u.startswith("/"):
+                    found.add(u)
+
+        # ② CSS url(/x/y.woff2)
+        for m in re.finditer(r'''url\(\s*(["']?)(/[^)"'\s]+)\1\s*\)''', txt):
+            found.add(m.group(2))
+
+        # ③ 字符串字面量里的绝对路径（JSON / 内联 JS）
+        for m in re.finditer(r'''["'](/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*/[^"'\s]*)["']''',
+                             txt):
+            found.add(m.group(1))
+
+        asset_roots = set()
+        route_roots = set()
+        for u in found:
+            if not u.startswith("/") or u.startswith("//"):
+                continue
+            base = u.split("?", 1)[0].split("#", 1)[0]
+            if not base or base == "/":
+                continue
+            # 排除已知接口/动态根
+            if any(base.startswith(r) or base == r.rstrip("/")
+                   for r in cls._PROBE_EXCLUDE_ROOTS):
+                continue
+            # 取第一段目录：/staticfiles/x.js → /staticfiles/
+            seg = base.split("?", 1)[0].split("#", 1)[0].lstrip("/")
+            if not seg:
+                continue
+            parts = seg.split("/")
+            if len(parts) == 1:
+                # 单段：/favicon.ico 这类文件 → 精确匹配（带斜杠形式）
+                root = "/" + parts[0]
+            else:
+                root = "/" + parts[0] + "/"
+            # 判别静态资产 vs 接口/路由
+            low = root.lower()
+            if any(h in low for h in cls._PROBE_ASSET_HINTS):
+                asset_roots.add(root)
+            else:
+                route_roots.add(root)
+        return tuple(sorted(asset_roots)), tuple(sorted(route_roots))
+
+    @classmethod
+    def _apply_probed_roots(cls, txt):
+        """探测并合并到运行时白名单（**只增不减**，幂等）。
+
+        返回本次新增的根数（用于日志）。
+        """
+        try:
+            a, r = cls._probe_roots_from_html(txt)
+        except Exception:
+            return 0
+        if not a and not r:
+            return 0
+        before = len(cls._runtime_asset_roots) + len(cls._runtime_route_roots)
+        cls._runtime_asset_roots = tuple(sorted(
+            set(cls._runtime_asset_roots) | set(a)))
+        cls._runtime_route_roots = tuple(sorted(
+            set(cls._runtime_route_roots) | set(r)))
+        after = len(cls._runtime_asset_roots) + len(cls._runtime_route_roots)
+        return after - before
+
+    @classmethod
+    def _all_prefix_roots(cls):
+        """全部需要加前缀的根（内置 + 运行时探测）。"""
+        return tuple(cls._ASSET_ROOTS) + tuple(cls._runtime_asset_roots) \
+            + tuple(cls._runtime_route_roots)
+
+    @classmethod
+    def _all_versionable_roots(cls):
+        """全部**可以加 ?v=** 的根（内置 + 探测到的资产根）。
+
+        ⚠️ 探测到的**路由根**绝不在此列 —— 给接口加 ?v= 会污染 query。
+        """
+        return tuple(cls._VERSIONABLE_ROOTS) + tuple(cls._runtime_asset_roots)
+
     def _is_versionable(self, u):
         """这个路径加 `?v=` 是否安全（静态资产 ⇒ 安全；接口 ⇒ 不安全）。"""
         if not u or not u.startswith("/"):
             return False
         base = u.split("?", 1)[0]
-        return any(base.startswith(r) for r in self._VERSIONABLE_ROOTS)
+        return any(base.startswith(r) for r in self._all_versionable_roots())
 
     def _prefix_url(self, u):
         """加前缀 + （静态资产时）追加版本号。"""
@@ -275,7 +418,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             return False
         if u.startswith(self.prefix + "/") or u == self.prefix:
             return False
-        return any(u.startswith(r) for r in self._ASSET_ROOTS)
+        return any(u.startswith(r) for r in self._all_prefix_roots())
 
     def _rewrite_text_paths(self, txt):
         """🔴 通用路径重写：把文本里所有**字符串字面量形式的绝对路径**加前缀。
@@ -399,7 +542,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 return False
             if u.startswith(pfx + "/") or u == pfx:
                 return False
-            return any(u.startswith(r) for r in self._ASSET_ROOTS)
+            return any(u.startswith(r) for r in self._all_prefix_roots())
 
         # 🔴🔴🔴 加前缀的同时追加版本号（缓存作废）
         #    → HTML 里变成 src="/app/<name>/assets/x.js?v=<ver>"
@@ -478,6 +621,19 @@ class ProxyHandler(socketserver.StreamRequestHandler):
         #    （OpenList 的 preloads 数组 + data-src）
         #    → 这些路径**不能**加前缀，否则会双重前缀。
         txt, slots = self._protect_regions(txt)
+
+        # ⓿🔴🔴🔴 v1.2.0：**运行时探测路径根**（必须在改写**之前**做）
+        #    要用**原始** HTML 探测（改写后的路径都带前缀了，探测没意义）。
+        #    探测到的根会并入运行时白名单 ⇒ 客户机上任意版本的 Docker 应用
+        #    都能被正确改写，不必依赖我们硬编码的已知框架列表。
+        try:
+            added = self._apply_probed_roots(txt)
+            if added:
+                self._log("probed %d new path root(s); asset=%s route=%s" % (
+                    added, list(self._runtime_asset_roots),
+                    list(self._runtime_route_roots)))
+        except Exception as e:
+            self._log("probe roots failed (ignored): %r" % (e,))
 
         # ① 绝对路径资源加前缀（HTML 属性形式：src= / href= / srcset= / url()）
         txt = self._prefix_asset_paths(txt)
@@ -788,7 +944,7 @@ class ProxyHandler(socketserver.StreamRequestHandler):
                 return m.group(0)
             if u.startswith(self.prefix + "/") or u == self.prefix:
                 return m.group(0)
-            if any(u.startswith(r) for r in self._ASSET_ROOTS):
+            if any(u.startswith(r) for r in self._all_prefix_roots()):
                 # 🔴 用 _prefix_url ⇒ 静态资产顺带追加 ?v=<版本号>
                 #    （CSS 里的字体/图片同样会被浏览器缓存，不带版本号就拿不到新内容）
                 return "url(%s%s%s)" % (q, self._prefix_url(u), q)

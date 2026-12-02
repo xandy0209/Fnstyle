@@ -160,6 +160,8 @@
               (published ? ' disabled' : '') + '>' +
             (published
               ? '<span class="di-done">已在桌面</span>' +
+                '<button class="btn sm ghost" data-refresh="' + esc(it.pkgName || '') + '">' +
+                '更新入口</button>' +
                 '<button class="btn sm ghost" data-unpublish="' + esc(it.pkgName || '') + '">' +
                 '撤下</button>'
               : '<button class="btn sm primary" data-publish="' + esc(name) + '">' +
@@ -279,6 +281,41 @@
     });
   }
 
+  /* 🔴 v1.2.0：更新桌面入口。
+     壳应用内部带着一份网关代理，主应用升级修好代理后，
+     已安装的壳仍是旧的 ⇒ 桌面图标点开会白屏/样式丢失。
+     这个按钮把落后的壳重新生成并安装（不动 Docker 容器与数据）。 */
+  function refreshEntry(pkg, btn) {
+    if (!pkg) return;
+    var orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '更新中…';
+    setStatus('正在更新「' + pkg + '」的桌面入口…');
+    api('api/docker/refresh', {
+      method: 'POST',
+      body: { pkgName: pkg },
+      timeout: 180000
+    }).then(function (r) {
+      btn.disabled = false;
+      btn.textContent = orig;
+      var msg = (r && (r.message || r.error)) || '更新完成';
+      if (r && r.success) {
+        setStatus(msg);
+        notify(msg, 'ok');
+      } else {
+        setStatus('更新失败：' + msg);
+        notify('更新失败：' + msg, 'err');
+      }
+      load();
+    }).catch(function (e) {
+      btn.disabled = false;
+      btn.textContent = orig;
+      var msg = (e && e.message) || '更新失败';
+      setStatus('更新失败：' + msg);
+      notify('更新失败：' + msg, 'err');
+    });
+  }
+
   function unpublish(pkg, btn) {
     if (!pkg) return;
     if (!window.confirm('确定撤下「' + pkg + '」的桌面入口吗？\n' +
@@ -329,6 +366,9 @@
         if (!t || !t.getAttribute) return;
         var pkg = t.getAttribute('data-unpublish');
         if (pkg) { unpublish(pkg, t); return; }
+        /* 🔴 v1.2.0：更新桌面入口（重发落后的壳） */
+        var refreshPkg = t.getAttribute('data-refresh');
+        if (refreshPkg) { refreshEntry(refreshPkg, t); return; }
         var name = t.getAttribute('data-publish');
         if (name) { publish(name, t); }
       });
