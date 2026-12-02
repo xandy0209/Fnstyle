@@ -1979,16 +1979,21 @@ case "$REL" in
             done
         else
             # 默认**并行**探测所有候选（总耗时≈单源超时），按以下优先级取首个成功者。
-            # 排序原则：实时性优先 —— raw 与 gh 反代直读 GitHub，无 CDN 滞后，
-            # 排前面；jsDelivr 仅作兜底（内地网络若上述源全被墙时仍可达）。
+            # 排序原则：实时性优先 —— raw 与 gh 反代直读 GitHub，无 CDN 滞后，排前面。
             #
-            # ★ v1.2.0 修：jsDelivr 的 **@v1 别名不可用**。
-            #   实测：`@v1` 被 jsDelivr 解析成**某个 v1.* 的 tag**（实测停在 v1.1.113），
-            #   而不是「v1 系列最新 tag」⇒ 升级后这些源会一直返回旧版本号
-            #   ⇒ 内地用户拿不到新版本。
-            #   根因：仓库里**从来没有 v1 分支**（建了也会被 tag 优先规则盖掉）。
-            #   修法：改用 **@main** —— main 分支的 version.json 恒为最新发布值，
-            #   4 个节点（fastly / gcore / testingcf / cdn）实测全部正确。
+            # ★ v1.2.0 修：**移除 jsDelivr 源**（两个硬伤，都会导致「更新后拿不到新版本」）：
+            #   ① **@main 的缓存 TTL = 7 天**（max-age=604800）
+            #      ⇒ 升级后 7 天内这些源一直返回旧 version.json
+            #      ⇒ 旧 sha256 与新安装包不匹配 ⇒ 自动更新在校验那一步失败。
+            #   ② **@<tag> 的缓存是 immutable（1 年）且随 tag 首次索引锁定内容**
+            #      ⇒ 移动过 tag 的话，缓存会**永久**指向旧提交。
+            #      ⚠️ 连 purge API 也救不回来（走代理还会 502）。
+            #   ⇒ jsDelivr「能访问但内容陈旧」比「访问失败」更危险
+            #      （失败会顺延到下一个源，陈旧会被当成有效答案）。
+            #
+            # 替代：GitHub Releases API（无需鉴权，读的是 Release 的最新版本，
+            #       **不受任何 CDN 缓存影响**，且能拿到 asset 的真实大小）。
+            # 保留 raw + 4 个 gh 反代（TTL 60~300s，走 main 分支 ⇒ 无 immutable 问题）。
             CANDIDATES="
 https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://ghfast.top/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
@@ -1996,10 +2001,6 @@ https://gh-proxy.com/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/ve
 https://ghproxy.net/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://github.moeyy.xyz/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://ghproxy.cc/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
-https://fastly.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
-https://gcore.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
-https://testingcf.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
-https://cdn.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
 https://api.github.com/repos/xandy0209/Fnstyle/releases/latest"
             VBASE="${DATA_DIR}/.verprobe.$$"
             mkdir -p "$VBASE" 2>/dev/null || VBASE="/tmp/.verprobe.$$"
