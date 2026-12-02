@@ -1980,8 +1980,15 @@ case "$REL" in
         else
             # 默认**并行**探测所有候选（总耗时≈单源超时），按以下优先级取首个成功者。
             # 排序原则：实时性优先 —— raw 与 gh 反代直读 GitHub，无 CDN 滞后，
-            # 排前面；jsDelivr 的 @v1 虽随 tag 解析、但版本索引有分钟级滞后，
-            # 仅作兜底（内地网络若上述源全被墙时仍可达）。
+            # 排前面；jsDelivr 仅作兜底（内地网络若上述源全被墙时仍可达）。
+            #
+            # ★ v1.2.0 修：jsDelivr 的 **@v1 别名不可用**。
+            #   实测：`@v1` 被 jsDelivr 解析成**某个 v1.* 的 tag**（实测停在 v1.1.113），
+            #   而不是「v1 系列最新 tag」⇒ 升级后这些源会一直返回旧版本号
+            #   ⇒ 内地用户拿不到新版本。
+            #   根因：仓库里**从来没有 v1 分支**（建了也会被 tag 优先规则盖掉）。
+            #   修法：改用 **@main** —— main 分支的 version.json 恒为最新发布值，
+            #   4 个节点（fastly / gcore / testingcf / cdn）实测全部正确。
             CANDIDATES="
 https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://ghfast.top/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
@@ -1989,10 +1996,10 @@ https://gh-proxy.com/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/ve
 https://ghproxy.net/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://github.moeyy.xyz/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
 https://ghproxy.cc/https://raw.githubusercontent.com/xandy0209/Fnstyle/main/version.json
-https://fastly.jsdelivr.net/gh/xandy0209/Fnstyle@v1/version.json
-https://gcore.jsdelivr.net/gh/xandy0209/Fnstyle@v1/version.json
-https://testingcf.jsdelivr.net/gh/xandy0209/Fnstyle@v1/version.json
-https://cdn.jsdelivr.net/gh/xandy0209/Fnstyle@v1/version.json
+https://fastly.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
+https://gcore.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
+https://testingcf.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
+https://cdn.jsdelivr.net/gh/xandy0209/Fnstyle@main/version.json
 https://api.github.com/repos/xandy0209/Fnstyle/releases/latest"
             VBASE="${DATA_DIR}/.verprobe.$$"
             mkdir -p "$VBASE" 2>/dev/null || VBASE="/tmp/.verprobe.$$"

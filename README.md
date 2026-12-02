@@ -116,9 +116,9 @@ FnStyle 自身在 fnOS **原生窗口标题栏**上提供两枚按钮：
 校验值（下载后可用 `sha256sum` 比对）：
 
 ```
-sha256  7561de305ba22e1f8c0ff66046e9b397eb23868118f711c1085e1437b9fea6b2
-md5     7c980aff8bc2b5cf048c183438377ef7
-大小    1658587 字节
+sha256  d1cb80dfd8b5bb25f44900cd64b89d49cec68e498640a6ce8f971d37d8214a2b
+md5     fef727743c018ba7d2a84d0adf5cc852
+大小    1658905 字节
 ```
 
 ### 安装步骤

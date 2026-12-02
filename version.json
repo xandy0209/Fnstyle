@@ -3,9 +3,9 @@
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.0/fnstyle_1.2.0_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.0/fnstyle_1.2.0_all.fpk",
   "changelog": "1.2.0：首次正式发布。功能涵盖：① 个性化设置 —— 系统标题栏、登录页、壁纸、毛玻璃、任务栏、LOGO 等可独立配置，一键应用到 fnOS 系统，卸载时自动还原系统默认样式；② 主题库 —— 内置多源主题库，支持自定义上传与收藏；③ 系统监控 —— CPU / 内存 / 磁盘 / 温度 / 网络等实时指标与阈值告警；④ 系统工具 —— 常用运维小工具集合；⑤ Docker 应用桌面发布 —— 可将 Docker 应用一键发布为桌面入口，入口随软件版本自动更新，升级后个性化设置自动重新下发；⑥ 升级体验 —— 升级后桌面入口与个性化设置自动完成，无需人工干预，用户数据完整保留。",
-  "sha256": "7561de305ba22e1f8c0ff66046e9b397eb23868118f711c1085e1437b9fea6b2",
-  "size": 1658587,
-  "releaseDate": "2026-12-02T09:46:01.077470+08:00",
-  "publishedAt": "2026-12-02T02:01:21Z",
-  "md5": "7c980aff8bc2b5cf048c183438377ef7"
+  "sha256": "d1cb80dfd8b5bb25f44900cd64b89d49cec68e498640a6ce8f971d37d8214a2b",
+  "size": 1658905,
+  "releaseDate": "2026-12-02T10:06:20.437946+08:00",
+  "publishedAt": null,
+  "md5": "fef727743c018ba7d2a84d0adf5cc852"
 }
