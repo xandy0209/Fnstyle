@@ -6148,6 +6148,9 @@ html.mon-scroll-lock .content-scroll {
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   transition: border-color .15s, background-color .15s;
+  /* 🔴 v1.2.1：允许换行 —— 形态说明是 .docker-item 的直接子元素
+     （flex-basis:100%），需要整卡宽度独占一行。 */
+  flex-wrap: wrap;
 }
 .docker-item:hover { border-color: var(--border-strong); }
 .docker-item.published { opacity: .78; }
@@ -6218,9 +6221,14 @@ html.mon-scroll-lock .content-scroll {
 .di-ports.dim { color: var(--text-muted); opacity: .75; }
 
 .di-action {
-  flex: 0 0 auto;
+  /* 🔴 v1.2.1：允许收缩（原来是 flex:0 0 auto）。
+     窄屏下 .di-action 不肯收缩 ⇒ 内在尺寸被内容撑大 ⇒
+     反向溢出把「发布到桌面」按钮挤出可视区（实测 btnRight=152）。 */
+  flex: 0 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: .5rem;
 }
 
@@ -6234,8 +6242,17 @@ html.mon-scroll-lock .content-scroll {
   flex: 0 0 auto;
   line-height: 1.6;
 }
-.di-port {
+input.di-port {
+  /* 🔴 v1.2.1：显式 flex:0 0 auto + 提高特异性压回宽度。
+     父容器 .di-action 改成可收缩后，input 作为 flex item
+     会被拉伸到撑满剩余空间（实测 65px → 350px）。
+     ⚠️ 全局 `input[type="number"] { width: 100% }` 的特异性是 (0,1,1)，
+        **高于** `.di-port` 的 (0,1,0) ⇒ 选择器写成 `input.di-port`
+        （同为 0,1,1，但位置在后 ⇒ 胜出）。
+        参照：.thr-row input.thr-input[type="number"] 同理。 */
+  flex: 0 0 auto;
   width: 5.2em;
+  min-width: 5.2em;
   height: 26px;
   padding: 0 .4rem;
   font: inherit;
@@ -6273,6 +6290,72 @@ html.mon-scroll-lock .content-scroll {
 }
 @media (prefers-reduced-motion: reduce) {
   .di-port.di-port-err { animation: none; }
+}
+
+/* ===========================================================================
+   v1.2.1：发布形态选择（同源网关 / 直连端口）
+   ===========================================================================
+   为什么要有这个：同源网关会**改写**上游 HTML/JS（给资源路径加 /app/<name> 前缀），
+   个别 SPA 应用里「路由基准」字段（base_path 之类）有双重职责
+   ⇒ 一改写就污染路由 ⇒ 白屏 + 地址栏丢前缀（规则 77 实机定案）。
+   ⇒ 提供「直连」形态：桌面入口直接打开容器端口，不经网关、不改写任何内容。
+
+   ⚠️ 布局约束：形态选择与端口输入在同一行（.di-action 是 flex），
+      窄屏时整行换行（见下面的 @media）。
+   ⚠️ 高度对齐：选择框与 .di-port 同高（26px），避免基线错位。 */
+.di-mode-label {
+  font-size: .73rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+  line-height: 1.6;
+}
+.di-mode {
+  flex: 0 0 auto;
+  height: 26px;
+  max-width: 8.4em;
+  padding: 0 1.4em 0 .4rem;
+  font: inherit;
+  font-size: .78rem;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  /* 下拉箭头：原生 appearance:none 会把箭头也去掉 ⇒ 自己画 */
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - .85em) 1.05em, calc(100% - .58em) 1.05em;
+  background-size: .27em .27em, .27em .27em;
+  background-repeat: no-repeat;
+}
+.di-mode:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.di-mode:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 形态说明：独占卡片一整行（v1.2.1 修：原先放在 .di-action 里，
+   会被 flex 内在尺寸撑爆 ⇒ 窄屏反向溢出 ⇒ 按钮被挤出可视区） */
+.di-mode-hint {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: .18rem;
+  font-size: .71rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.di-mode-hint.warn {
+  color: var(--warning, var(--text-secondary));
+}
+
+/* 窄屏：形态选择独占一行，别把「端口」挤成两行 */
+@media (max-width: 980px) {
+  .di-action { justify-content: flex-end; }
 }
 
 /* 已发布态：不再用按钮（禁用按钮看着像故障），用明确的状态标记 */

@@ -129,6 +129,14 @@
       var name = it.name || '(未命名)';
       var p = it.suggestPort || 0;
       var published = !!it.published;
+      /* 🔴🔴🔴 v1.2.1：发布形态。
+         默认「同源网关」—— 保持既有行为，零回归。
+         「直连端口」用于个别 SPA 应用：不经网关、不改写任何内容，
+         从根上避开「路由基准被污染 ⇒ 白屏」的问题。
+         ⚠️ 容器若用 labels 声明了 fnstyle.mode，后端会优先用它；
+            这里的下拉是**临时覆盖**（老板本次发布的意图）。 */
+      var declaredMode = (it.mode || '').toString().trim().toLowerCase();
+      var selMode = declaredMode === 'direct' ? 'direct' : 'gateway';
       return '' +
         '<div class="docker-item' + (published ? ' published' : '') + '" data-cid="' + esc(it.id) + '">' +
           '<div class="di-main">' +
@@ -158,6 +166,16 @@
               'placeholder="' + (p ? String(p) : '必填') + '" ' +
               'value="' + (p ? p : '') + '"' +
               (published ? ' disabled' : '') + '>' +
+            /* 🔴 v1.2.1：发布形态下拉 */
+            (published ? '' :
+              '<span class="di-mode-label">形态</span>' +
+              '<select class="di-mode"' +
+                ' title="同源网关：保留 fnOS 标题栏；直连端口：不改写任何内容">' +
+              '<option value="gateway"' +
+                (selMode === 'gateway' ? ' selected' : '') + '>同源网关</option>' +
+              '<option value="direct"' +
+                (selMode === 'direct' ? ' selected' : '') + '>直连端口</option>' +
+              '</select>') +
             (published
               ? '<span class="di-done">已在桌面</span>' +
                 '<button class="btn sm ghost" data-refresh="' + esc(it.pkgName || '') + '">' +
@@ -167,8 +185,45 @@
               : '<button class="btn sm primary" data-publish="' + esc(name) + '">' +
                 '发布到桌面</button>') +
           '</div>' +
+          /* 🔴 v1.2.1：形态说明**放在 .di-action 外面**（.docker-item 的直接子元素）。
+             为什么：说明文字很长，放在 .di-action 里会让这个 flex 容器的
+             **内在尺寸**被撑到 ~1100px ⇒ 窄屏下整行反向溢出，
+             「发布到桌面」按钮被挤出可视区（实测 btnRight=152）。
+             提到卡片层后，说明独占一行、跨整卡宽度，控件行也能正常收缩。 */
+          (published ? '' :
+            '<div class="di-mode-hint" data-mode-hint="' + esc(it.id) + '">' +
+            esc(modeHint(selMode)) + '</div>') +
         '</div>';
     }).join('') + hiddenHtml;
+
+    /* 🔴 v1.2.1：形态下拉变化 → 实时更新说明文字 */
+    var selBoxes = box.querySelectorAll('.di-mode');
+    for (var i = 0; i < selBoxes.length; i++) {
+      selBoxes[i].addEventListener('change', onModeChange);
+    }
+  }
+
+  /* v1.2.1：两种形态的说明文案 */
+  function modeHint(mode) {
+    return mode === 'direct'
+      ? '直连端口：桌面入口直接打开容器端口，不经网关、不改写任何内容，' +
+        '彻底避开个别 SPA 应用白屏 / 地址异常；代价是不再注入 fnOS 标题栏，' +
+        '且以新标签页方式打开。'
+      : '同源网关：经 FnStyle 网关转发，保留 fnOS 原生标题栏，自动适配资源路径；' +
+        '个别 SPA 应用可能出现页面空白或地址异常，可改用「直连端口」。';
+  }
+
+  function onModeChange(e) {
+    var sel = e && e.target;
+    if (!sel || !sel.classList) return;
+    var item = sel.closest ? sel.closest('.docker-item') : null;
+    if (!item) return;
+    var hint = item.querySelector('.di-mode-hint');
+    if (hint) {
+      var m = sel.value === 'direct' ? 'direct' : 'gateway';
+      hint.textContent = modeHint(m);
+      hint.classList.toggle('warn', m === 'direct');
+    }
   }
 
   function setStatus(text) {
@@ -246,14 +301,21 @@
       }
       return;
     }
+    /* 🔴🔴🔴 v1.2.1：发布形态（临时覆盖容器 labels 的声明）。
+       · 同源网关（默认）：经网关转发，保留 fnOS 标题栏
+       · 直连端口：直接打开容器端口，不改写任何内容
+       ⚠️ 两者都传 —— 后端按「override > labels > 默认」判定。 */
+    var modeSel = item ? item.querySelector('.di-mode') : null;
+    var mode = modeSel ? modeSel.value : 'gateway';
     var orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = '发布中…';
-    setStatus('正在发布「' + name + '」到桌面，请稍候…');
+    setStatus('正在发布「' + name + '」到桌面' +
+      (mode === 'direct' ? '（直连端口）' : '（同源网关）') + '，请稍候…');
 
     api('api/docker/publish', {
       method: 'POST',
-      body: { container: name, port: port },
+      body: { container: name, port: port, mode: mode },
       timeout: 180000
     }).then(function (r) {
       if (r && r.success) {

@@ -87,6 +87,63 @@ def _strip_frame_ancestors(csp: str) -> str:
     return out.strip(";").strip()
 
 
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴 Set-Cookie 的 Domain 属性必须剥掉（QLink2Desktop 范式）
+# ---------------------------------------------------------------------------
+# 现象：后端常回 `Set-Cookie: session=xxx; Domain=192.168.1.10; Path=/`
+#   ⇒ 浏览器会**拒绝**把它存到当前域名（NAS 的真实域名）下
+#   ⇒ 用户「登录成功，但一刷新就掉登录」。
+#
+# 为什么必须剥而不是改写：Domain 是**精确匹配**，写错一个字符浏览器直接丢弃
+#   ⇒ 与其猜对，不如整个属性去掉 ⇒ 浏览器按「当前主机」存 ⇒ 一定能存下。
+#
+# ⚠️ 只剥 Domain，**不动**其它属性（Path / HttpOnly / Secure / SameSite）
+#   ⇒ 那些是安全属性，动了会降级会话安全。
+#
+# 参考：QLink2Desktop internal/proxy/rewrite.go 的 modifyResponse 第 5 项。
+_SET_COOKIE_DOMAIN_RE = re.compile(r";\s*Domain\s*=[^;]*", re.IGNORECASE)
+
+
+def _strip_cookie_domain(set_cookie: str) -> str:
+    """剥掉 Set-Cookie 里的 Domain 属性，其余原样保留。"""
+    if not set_cookie or "domain" not in set_cookie.lower():
+        return set_cookie
+    return _SET_COOKIE_DOMAIN_RE.sub("", set_cookie).strip()
+
+
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴 CORS 头补齐（QLink2Desktop 范式）
+# ---------------------------------------------------------------------------
+# 现象：应用页面在 fnOS 同源网关里，但页面内 AJAX 打的是**上游自己的 origin**
+#   （例如 axios 硬编码了 http://127.0.0.1:5244 或用了相对路径之外的绝对地址）
+#   ⇒ 浏览器按「跨源」处理 ⇒ 预检失败 / 响应被拦。
+#
+# 为什么网关补 CORS 是安全的：网关与页面**同源**（都在 https://host:5443 下），
+#   补的这几个头只在「上游自己声明了跨源」时起作用，属于兜底而非放宽。
+#
+# ⚠️ Access-Control-Allow-Credentials: true 必须与 Allow-Origin **精确匹配**，
+#   不能用 `*` ⇒ 这里回显请求的 Origin（没有 Origin 时用 `*`）。
+CORS_ALLOW_HEADERS = ("Content-Type, Authorization, X-Requested-With, "
+                      "Accept, Origin, Content-Length, X-CSRF-Token")
+
+
+def _cors_headers(origin: str) -> list:
+    """生成 CORS 响应头（origin 为空时用 `*`）。"""
+    allow = origin.strip() or "*"
+    out = [
+        ("Access-Control-Allow-Origin", allow),
+        ("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, "
+                                         "HEAD, OPTIONS"),
+        ("Access-Control-Allow-Headers", CORS_ALLOW_HEADERS),
+        ("Access-Control-Expose-Headers", "Content-Length, Content-Type, "
+                                          "Content-Disposition, X-Total-Count"),
+    ]
+    # 带凭据时 Allow-Origin 不能是 `*`
+    if allow != "*":
+        out.append(("Access-Control-Allow-Credentials", "true"))
+    return out
+
+
 class ProxyHandler(socketserver.StreamRequestHandler):
     """一个连接一个线程，读完请求 → 转发 → 回响应。"""
 
@@ -1180,6 +1237,42 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             # 告诉后端这是来自网关的转发
             hdrs["x-forwarded-prefix"] = self.prefix
             hdrs["x-forwarded-proto"] = "https"
+            # 🔴🔴🔴🔴 Origin / Referer 必须改写成**后端的 origin**。
+            #    现象：后端做 CSRF 校验时比对 Origin/Referer 是否同源。
+            #      浏览器发的是 `https://<NAS域名>:5443`（网关同源）
+            #      后端期望的是 `http://127.0.0.1:<容器端口>`
+            #      ⇒ 判定为跨站攻击 ⇒ **写操作被拒**（403 / 「CSRF 校验失败」）。
+            #    改写后端就能正确判定同源 ⇒ 写操作正常。
+            #
+            #    ⚠️ Referer 要**保留路径**，只换 scheme+host：
+            #      某些后端用 Referer 的路径做二次校验（路由级 CSRF）
+            #      ⇒ 整个换成裸 origin 会反而让校验失败。
+            #
+            #    ⚠️ 原值不能丢：有些后端要靠它做审计/多域名判断
+            #      ⇒ 原值放进 X-Original-Origin / X-Original-Referer 备查。
+            #
+            #    参考：QLink2Desktop internal/proxy/rewrite.go 的 newDirector 第 2 项。
+            backend_origin = "%s://%s:%d" % ("http", self.target_host,
+                                            self.target_port)
+            hv = hdrs.get("origin")
+            if hv:
+                hdrs["x-original-origin"] = hv
+                hdrs["origin"] = backend_origin
+            hv = hdrs.get("referer")
+            if hv:
+                try:
+                    _ru = urllib.parse.urlparse(hv)
+                    # 只换 scheme + host，path/query 原样保留
+                    _new_ref = "%s://%s:%d%s" % (
+                        "http", self.target_host, self.target_port,
+                        _ru.path or "/")
+                    if _ru.query:
+                        _new_ref += "?" + _ru.query
+                    hdrs["x-original-referer"] = hv
+                    hdrs["referer"] = _new_ref
+                except Exception:
+                    # 解析失败就保留原值（宁可不动，也别写坏）
+                    pass
             conn.request(method, upstream_path, body=body or None, headers=hdrs)
             resp = conn.getresponse()
             data = resp.read()
@@ -1282,7 +1375,24 @@ class ProxyHandler(socketserver.StreamRequestHandler):
             #    → 浏览器会直接用它发请求 → 少前缀 → 404
             if lk == "link":
                 v = self._rewrite_link_header(v)
+            # 🔴🔴🔴 Set-Cookie 的 Domain 属性必须剥掉。
+            #    后端常回 `Domain=192.168.1.10` ⇒ 浏览器拒绝存到 NAS 真实域名下
+            #    ⇒ 「登录成功，一刷新就掉登录」。
+            #    只剥 Domain，其余属性（Path/HttpOnly/Secure/SameSite）原样保留。
+            if lk == "set-cookie":
+                v = _strip_cookie_domain(v)
             out.append(("%s: %s" % (k, v)).encode("latin1", "replace"))
+        # 🔴🔴🔴 CORS 头补齐（兜底）：上游自己声明跨源时，页面内 AJAX 会被浏览器拦。
+        #    仅当上游**没有**给 Access-Control-Allow-Origin 时才补（不覆盖上游的）。
+        if not any(l.split(b":")[0].strip().lower()
+                   == b"access-control-allow-origin" for l in out[1:]):
+            req_origin = ""
+            for k, v in (headers or {}).items():
+                if k.lower() == "origin":
+                    req_origin = v
+                    break
+            for ck, cv in _cors_headers(req_origin):
+                out.append(("%s: %s" % (ck, cv)).encode("latin1", "replace"))
         # 后端压根没给 Cache-Control 时，也要补一条（否则浏览器按启发式缓存）
         if not any(l.split(b":")[0].strip().lower() == b"cache-control"
                    for l in out[1:]):

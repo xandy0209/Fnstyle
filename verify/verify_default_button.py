@@ -2,10 +2,16 @@
 """实测「图片与壁纸」5 个「默认」按钮：先把字段改成外链，再点默认，
 核对输入框值、缩略图是否真能加载、后端配置是否落盘。"""
 import json
+import os
 import urllib.request
 from playwright.sync_api import sync_playwright
 
-B = 'http://127.0.0.1:8766/'
+# ★ 端口从环境变量读（2026-12-04）：本地预览服务不能靠后台常驻进程
+#   ——WorkBuddy 沙箱 broker 会 hook 后台子进程的文件读取，父调用结束后
+#   服务进程 read_bytes() 抛 _BrokerProtocolError ⇒ 静态资源全 404。
+#   ⇒ 用 .workbuddy/tools/run_with_preview.py 在同一授权窗口内起服务+跑本探针。
+#   8766 是老板 idphoto 项目的端口，**不要占用**。
+B = os.environ.get("FNSTYLE_PREVIEW_URL", "http://127.0.0.1:8765/")
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 EXPECT = {
     'loginBackground': '/deskdata/fnstyle/loginBackground.png',

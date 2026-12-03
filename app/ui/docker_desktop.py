@@ -45,16 +45,20 @@ except Exception:  # pragma: no cover - 环境异常
     _de = None
 
 
-def register_desktop_entry(appname, title=None):
+def register_desktop_entry(appname, title=None, mode=None, port=None):
     """注册桌面图标（委托给 desktop_entry 模块）。
 
     返回 (ok, result_dict)。模块缺失时返回 (False, {"error": ...})，
     调用方据此在 steps 里说明，但**不判定整个发布失败**。
+
+    🔴🔴🔴 v1.2.1：透传 mode / port —— direct 形态的入口 URL 与
+       open_type 都与 gateway 形态不同（详见 desktop_entry.register_desktop_entry）。
     """
     if _de is None:
         return False, {"error": "桌面图标登记模块不可用（缺 desktop_entry.py）"}
     try:
-        res = _de.register_desktop_entry(appname, title=title)
+        res = _de.register_desktop_entry(appname, title=title,
+                                         mode=mode, port=port)
         return bool(res.get("success")), res
     except Exception as e:
         return False, {"error": "桌面图标登记异常：%r" % (e,)}
@@ -83,9 +87,149 @@ APPCENTER_CLI_CANDIDATES = ("/usr/local/bin/appcenter-cli", "appcenter-cli")
 # Docker CLI
 DOCKER_CLI_CANDIDATES = ("/usr/bin/docker", "docker")
 
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴 发布形态（v1.2.1 新增）—— 借鉴 QLink2Desktop 的 Kind 三形态模型
+# ---------------------------------------------------------------------------
+#
+# 为什么需要形态（2026-12-03 定案）：
+#   现状只有一种落地方式 —— **同源网关**：壳应用内嵌一份 gw_proxy.py，
+#   把上游 HTML/JS/CSS 改写成带 `/app/<name>` 前缀，再由 fnOS 网关经
+#   unix socket 转发。这条链路对**能稳定改写的应用**很好用，但对
+#   **SPA 应用**有结构性风险：
+#     `base_path` 这类字段有**双重职责**（既是 API base，又是 SPA 路由基准）
+#     ⇒ 网关一改写就污染路由基准 ⇒ 路由守卫跳 `/@init` ⇒ SPA fallback
+#       返回首页 HTML ⇒ 组件不渲染 ⇒ **白屏 + 地址栏丢前缀**（规则 77）。
+#   而且这是**逐应用打补丁**：每个应用的路由基准字段叫什么、在哪个 bundle、
+#   是不是双重职责，全靠人肉逆向前端产物 ⇒ **下一个应用还会有第 4 种**。
+#
+# QLink2Desktop 的启示（MisiteQ/QLink2Desktop，MIT）：
+#   它的 `local` 形态让桌面入口**直接指向 127.0.0.1:<port>**，
+#   **完全不经过任何代理、不改写一个字** ⇒ 对 SPA 应用，
+#   `base_path` 污染问题**从根上不存在**。
+#
+# ⇒ 结论：不是「换一个架构」，而是**给现有架构加一条旁路**：
+#   · gateway 形态（默认，现状不变）—— 需要注入 fnOS 原生标题栏、需要同源
+#   · direct  形态（新增）—— 桌面入口直连容器端口，**零改写**
+#
+# ⚠️ direct 形态的代价（老板已确认接受）：
+#   ① 放弃 fnOS 原生标题栏注入（那靠 CGI 承载页实现）
+#   ② 入口用 type="url"（新标签页）而非 iframe（QLink2Desktop 同款取舍）
+#   ③ 容器端口必须对浏览器可达（host 映射端口，非 host 网络模式的容器内端口）
+
+# 形态标识
+MODE_GATEWAY = "gateway"   # 同源网关（默认）
+MODE_DIRECT = "direct"     # 直连容器端口，零改写
+
+ALL_MODES = (MODE_GATEWAY, MODE_DIRECT)
+
+# 容器 labels 的声明前缀（QLink2Desktop 用 watchcow.port / watchcow.title 这类
+#   命名空间；FnStyle 用 fnstyle.*）
+LABEL_MODE = "fnstyle.mode"
+LABEL_PORT = "fnstyle.port"
+LABEL_TITLE = "fnstyle.title"
+LABEL_PATH = "fnstyle.path"
+
+# 各形态在 UI 上的说明文案（前端展示用）
+MODE_DESCRIPTIONS = {
+    MODE_GATEWAY: "同源网关（默认）：经 FnStyle 网关转发，保留 fnOS 原生标题栏，"
+                  "自动适配资源路径；个别 SPA 应用可能出现页面空白或地址异常。",
+    MODE_DIRECT: "直连端口：桌面入口直接打开容器端口，完全不经网关、不改写任何内容，"
+                 "彻底避开 SPA 路由基准被污染的问题；代价是不再注入 fnOS 标题栏，"
+                 "且以新标签页方式打开。",
+}
+
 
 def _log(msg):
     print("[docker-desktop] %s" % msg, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# 发布形态判定
+# ---------------------------------------------------------------------------
+def normalize_mode(mode):
+    """把任意输入收敛为合法形态；非法值回落到默认形态。
+
+    ⚠️ 回落而不是报错：形态只是个**发布策略**，
+       写错一个字母不该让老板「发布到桌面」整个功能不可用。
+       （铁律：错误要收敛，不能把功能整体拖垮。）
+
+    接受的别名（大小写不敏感）：
+      gateway / gw / proxy / gateway-sock → gateway
+      direct  / raw    / port  / bypass  → direct
+    """
+    m = (mode or "").strip().lower()
+    if not m:
+        return MODE_GATEWAY
+    if m in ("gateway", "gw", "proxy", "gateway-sock", "sock"):
+        return MODE_GATEWAY
+    if m in ("direct", "raw", "port", "bypass"):
+        return MODE_DIRECT
+    return MODE_GATEWAY
+
+
+def read_mode_labels(labels):
+    """从容器 labels 里读出形态相关的声明。
+
+    返回 dict：{mode, port, title, path}（缺失的键值为空串）
+    ⚠️ 全部**不抛异常**：labels 可能是 None 或非 dict。
+    """
+    labels = labels if isinstance(labels, dict) else {}
+    return {
+        "mode": normalize_mode(labels.get(LABEL_MODE)),
+        "port": str(labels.get(LABEL_PORT) or "").strip(),
+        "title": str(labels.get(LABEL_TITLE) or "").strip(),
+        "path": str(labels.get(LABEL_PATH) or "").strip(),
+    }
+
+
+def resolve_publish_mode(container_data, override=None):
+    """决定这次发布用哪种形态。
+
+    优先级（从高到低）：
+      ① override —— 发布弹窗里用户手动选的（临时覆盖，最强）
+      ② 容器 labels 的 fnstyle.mode —— 容器自己声明（持久生效）
+      ③ 默认 gateway —— 保持既有行为，零回归
+
+    参数：
+      container_data —— docker inspect 的结果（dict）
+      override      —— 用户手动指定的形态（None/空 ⇒ 不覆盖）
+
+    返回 (mode, source)：
+      mode   ∈ {gateway, direct}
+      source ∈ {override, label, default} —— 用于给用户解释「为什么是这个形态」
+    """
+    labels = ((container_data or {}).get("Config") or {}).get("Labels") or {}
+    lab = read_mode_labels(labels)
+    if override:
+        m = normalize_mode(override)
+        # 手动选「默认」= 明确要 gateway，而不是「不覆盖」
+        if (override or "").strip():
+            return m, "override"
+    if labels.get(LABEL_MODE):
+        return lab["mode"], "label"
+    return MODE_GATEWAY, "default"
+
+
+def resolve_publish_port(container_data, override=None, labels_hint=""):
+    """决定这次发布用哪个端口。
+
+    优先级：override（用户指定）> labels 的 fnstyle.port > 自动探测结果
+    """
+    if override not in (None, "", 0, "0"):
+        try:
+            p = int(override)
+            if p > 0:
+                return p
+        except Exception:
+            pass
+    if labels_hint:
+        try:
+            p = int(labels_hint)
+            if p > 0:
+                return p
+        except Exception:
+            pass
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +326,9 @@ def _normalize_container(obj):
         "project": (obj.get("Labels") or "").split("=")[-1] if "=" in (obj.get("Labels") or "") else "",
         "icon": "",
         "created": obj.get("CreatedAt") or "",
+        # 🔴🔴🔴 v1.2.1：发布形态（由 _fill_ports 从 inspect 的 labels 补齐；
+        #    这里先给默认值，保证字段恒存在 ⇒ 前端不用判 undefined）
+        "mode": MODE_GATEWAY,
     }
 
 
@@ -463,6 +610,17 @@ def _fill_ports(cli, items):
     for it, data in cache:
         host_cfg = data.get("HostConfig") or {}
         net_cfg = data.get("NetworkSettings") or {}
+        # 🔴🔴🔴 v1.2.1：读出容器 labels 里的发布形态声明。
+        #    `docker ps --format {{json .}}` 的 Labels 是**逗号分隔字符串**，
+        #    拿不到结构化 labels ⇒ 只能在这里（inspect 已有的数据）读，零额外开销。
+        #    前端据此预选形态下拉（用户仍可临时覆盖）。
+        _lab = read_mode_labels(
+            ((data.get("Config") or {}).get("Labels") or {}))
+        it["mode"] = _lab["mode"]
+        if _lab["port"]:
+            it["declaredPort"] = _lab["port"]
+        if _lab["title"]:
+            it["declaredTitle"] = _lab["title"]
         ports = []
         seen = set()
 
@@ -734,6 +892,53 @@ case "${1:-}" in
     exit 3
     ;;
   *)
+    exit 1
+    ;;
+esac
+"""
+
+# 🔴🔴🔴 direct 形态的 cmd/main（v1.2.1 新增）
+#
+# direct 形态**没有常驻进程**：桌面入口直接指向容器端口，
+# 壳应用本身只是个「带图标的快捷方式」。
+#
+# ⚠️ 但**不能**简单写 `ctl_stop=false` 或让 start 失败：
+#   飞牛应用中心是通过「应用是否处于运行态」来决定
+#   ① 桌面图标是否显示 ② 是否显示启动/停止按钮。
+#   start 失败 ⇒ 状态卡在 start ⇒ 图标不显示或点了打不开。
+#   ⇒ 这里让 start / stop / status 全部立即返回 0（=「已达目标状态」），
+#     status 恒为「运行中」。
+#
+# 参考：QLink2Desktop 的 shortcutMainScript（同一取舍）。
+DIRECT_MAIN_SCRIPT = """#!/bin/bash
+# 由 FN 定制化配置自动生成 —— 请勿手工修改，重新安装会覆盖。
+#
+# 本应用是一个「直连型」桌面入口，没有常驻进程：
+# 桌面图标直接打开 Docker 容器端口，不经过任何反向代理。
+# start / stop 均为「已达成目标状态」的空操作，status 恒为运行中，
+# 以便飞牛应用中心把桌面图标维持在可见状态。
+set -u
+
+log_err() {
+  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+    echo "$1" > "${TRIM_TEMP_LOGFILE}"
+  fi
+  echo "$1" >&2
+}
+
+case "${1:-}" in
+  start)
+    exit 0
+    ;;
+  stop)
+    exit 0
+    ;;
+  status)
+    # 0 = 运行中 / 3 = 未运行
+    exit 0
+    ;;
+  *)
+    log_err "未知的运行控制指令: ${1:-<空>}"
     exit 1
     ;;
 esac
@@ -1539,6 +1744,28 @@ def build_icon_pair(port, container=None):
     return big, small, note
 
 
+def compute_app_version():
+    """读主应用版本号（用于 direct 形态壳的版本闸门判据）。
+
+    来源：ui/version.json 的 "version" 字段（与发布产物同源）。
+    找不到时回落到 "0.0.0"（宁可判「需刷新」也不要判「已最新」——
+    direct 壳是无状态的，多刷一次没有副作用）。
+    """
+    for rel in ("version.json", os.path.join("..", "..", "version.json")):
+        try:
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), rel)
+            rp = os.path.realpath(p)
+            if rp and os.path.exists(rp):
+                with open(rp, "r", encoding="utf-8") as f:
+                    v = (json.load(f) or {}).get("version") or ""
+                v = str(v).strip()
+                if v:
+                    return v
+        except Exception:
+            continue
+    return "0.0.0"
+
+
 def compute_asset_version(gw_proxy_src=None):
     """计算资产版本号（用于让浏览器强制回源，绕过磁盘缓存里的旧改写版本）。
 
@@ -1583,6 +1810,10 @@ def installed_shell_asset_version(appname):
        ⇒ 发布前必须能回答：「这台机器上的壳，带的是哪一版网关代理？」
 
     返回 12 位小写 hex；读不到（壳未安装 / 文件缺失 / 权限不足）返回 ""。
+
+    🔴🔴🔴 v1.2.1：**direct 形态的壳里根本没有 gw_proxy.py**
+       （直连不需要代理脚本）⇒ 本函数对它恒返回 ""。
+       ⇒ 版本闸门必须**先识别形态再选判据**（见 shell_needs_refresh）。
     """
     # fnOS 应用目录是**软链矩阵**（规则 70）⇒ 必须 realpath，不能用 isdir 判断
     for base in ("/var/apps", "/usr/local/apps/@appcenter"):
@@ -1597,17 +1828,128 @@ def installed_shell_asset_version(appname):
     return ""
 
 
-def shell_needs_refresh(appname, current_version=None):
-    """判断某个已发布的壳是否落后于当前主应用携带的网关代理版本。
+def installed_shell_mode(appname, bases=None):
+    """识别**已安装**的壳是哪种形态。
+
+    判据（按可靠性排序）：
+      ① 壳里存在 ui/gw_proxy.py ⇒ gateway 形态
+      ② 壳的 ui/config 里入口声明了 protocol + port 且**没有** gatewaySocket
+         ⇒ direct 形态
+      ③ 读不到 ⇒ 返回 ""（未知）
+
+    ⚠️ 为什么必须有这个函数：direct 形态的壳**没有** gw_proxy.py，
+       若闸门仍按「gw_proxy 哈希」判 ⇒ 恒判「需要刷新」
+       ⇒ 每次刷新都重装 ⇒ **无限重装循环**。
+       ⇒ 闸门必须**按形态选判据**。
+
+    参数 bases —— 扫描根目录（None ⇒ 用默认真机路径）。
+       供测试注入临时目录用。
+    """
+    if not bases:
+        bases = ("/var/apps", "/usr/local/apps/@appcenter")
+    for base in bases:
+        try:
+            root = os.path.join(base, appname, "target", "ui")
+            rp = os.path.realpath(root)
+            if not rp or not os.path.isdir(rp):
+                continue
+            if os.path.exists(os.path.join(rp, "gw_proxy.py")):
+                return MODE_GATEWAY
+            cfg = os.path.join(rp, "config")
+            if os.path.exists(cfg):
+                try:
+                    with open(cfg, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    items = (data or {}).get(".url") or {}
+                    for _k, it in items.items():
+                        if not isinstance(it, dict):
+                            continue
+                        if it.get("gatewaySocket"):
+                            return MODE_GATEWAY
+                        if it.get("protocol") and it.get("port"):
+                            return MODE_DIRECT
+                except Exception:
+                    continue
+        except Exception:
+            continue
+    return ""
+
+
+def installed_shell_app_version(appname, bases=None):
+    """读取已安装壳的**版本标记**。
+
+    🔴🔴🔴 v1.2.1：direct 形态的壳里没有 gw_proxy.py，
+       manifest.version 又恒为 "1.0.0"（调用方从不传版本）
+       ⇒ 判据必须来自一个**显式标记文件** ui/shell_version。
+       ⇒ 本函数优先读它，读不到再回落读 manifest 的 version。
+
+    参数 bases —— 扫描根目录（None ⇒ 用默认真机路径）。供测试注入。
+    """
+    if not bases:
+        bases = ("/var/apps", "/usr/local/apps/@appcenter")
+    for base in bases:
+        try:
+            p = os.path.join(base, appname, "target", "ui", "shell_version")
+            rp = os.path.realpath(p)
+            if rp and os.path.exists(rp):
+                with open(rp, "r", encoding="utf-8", errors="replace") as f:
+                    v = (f.read() or "").strip()
+                if v:
+                    return v
+        except Exception:
+            continue
+    # 回落：manifest 的 version
+    for base in bases:
+        try:
+            p = os.path.normpath(os.path.join(base, appname, "target", "..",
+                                              "manifest"))
+            rp = os.path.realpath(p)
+            if rp and os.path.exists(rp):
+                with open(rp, "r", encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith("version") and "=" in line:
+                            return line.split("=", 1)[1].strip()
+        except Exception:
+            continue
+    return ""
+
+
+def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
+    """判断某个已发布的壳是否落后于当前主应用。
 
     返回 (need_refresh: bool, reason: str, installed_ver: str, current_ver: str)
 
-    判据：
-      · 已安装壳的 gw_proxy 哈希 == 当前主应用的 gw_proxy 哈希 ⇒ 已是最新
-      · 已安装壳**读不到** gw_proxy（老版本壳没有这个文件 / 目录结构不同）
-        ⇒ 视为需要刷新（宁可多刷一次，壳是无状态的，重刷不丢数据）
-      · 两边都读不到 ⇒ 不判定（无法比较），交给调用方决定
+    🔴🔴🔴 v1.2.1：**按形态选判据**（这是本次改造的关键修复）
+
+    · gateway 形态（默认，现状逻辑不变）：
+        判据 = 已安装壳的 gw_proxy 哈希 vs 当前主应用的 gw_proxy 哈希
+          · 相同 ⇒ 已是最新
+          · 读不到 ⇒ 视为需要刷新（宁可多刷一次，壳是无状态的）
+          · 两边都读不到 ⇒ 不判定
+
+    · direct 形态（**新增**）：
+        判据 = 已安装壳的 shell_version 标记 == 当前主应用版本
+          · 因为 direct 壳里**没有** gw_proxy.py，用哈希判必然恒「需刷新」
+            ⇒ 无限重装循环。
+          · 用 manifest.version 判也不行（恒为 1.0.0）⇒ 必须用标记文件。
+          · direct 壳的内容只有「图标 + 入口 URL + 端口」⇒ 版本变了才需要重发。
+
+    mode 参数 = None 时自动识别已安装壳的形态。
+    bases 参数 —— 扫描根目录（None ⇒ 用默认真机路径）。供测试注入。
     """
+    if not mode:
+        mode = installed_shell_mode(appname, bases=bases)
+    if mode == MODE_DIRECT:
+        cur = (current_version or "").strip() or compute_app_version()
+        inst = installed_shell_app_version(appname, bases=bases)
+        if not inst:
+            return True, "已安装的直连型桌面入口读不到版本标记，需要重新生成", inst, cur
+        if inst != cur:
+            return True, ("直连型桌面入口版本(%s)落后于当前主应用(%s)"
+                          % (inst, cur)), inst, cur
+        return False, "直连型桌面入口已是最新", inst, cur
+
     cur = (current_version or "").strip() or compute_asset_version()
     inst = installed_shell_asset_version(appname)
     if not cur:
@@ -1620,26 +1962,41 @@ def shell_needs_refresh(appname, current_version=None):
     return False, "桌面入口已是最新", inst, cur
 
 
-def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
+def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                     icon_png=None, gw_proxy_src=None, icon_64_png=None,
-                    asset_version=""):
-    """生成壳应用 fpk（同源网关形态）。
+                    asset_version="", mode=MODE_GATEWAY, entry_path="/"):
+    """生成壳应用 fpk。
 
     参数：
       appname  应用包名（不能重复）
       title    桌面显示名
       port     容器在宿主机上的端口
       out_path 输出 fpk 路径
+      version  壳的版本号（写进 manifest 与 ui/shell_version）；
+               None ⇒ 取主应用版本
       icon_png 图标 PNG 字节（256×256；None → 用占位图）
       icon_64_png 64×64 图标（None → 从 icon_png 缩放，再不行用同一个）
       gw_proxy_src gw_proxy.py 路径（None → 从 ui 目录找）
+      mode     发布形态（MODE_GATEWAY / MODE_DIRECT）
+      entry_path  访问路径（direct 形态用；默认 "/"）
 
     返回 (ok, message)
+
+    🔴🔴🔴 两种形态的**根本区别**（v1.2.1 新增）：
+      · gateway（默认，现状不变）：
+          入口 → CGI 承载页 → iframe → /app/<name>/ → unix socket → gw_proxy.py
+                 → 改写上游 HTML/JS/CSS（加 /app/<name> 前缀）→ 容器端口
+      · direct（新增）：
+          入口 → ://${host}:<port>/ → 容器端口
+          **完全不经网关、不改写一个字** ⇒ SPA 路由基准不会被污染
     """
+    if not (version or "").strip():
+        version = compute_app_version()
     if not port or int(port) <= 0:
         return False, "端口无效"
     if not re.match(r"^[a-z0-9][a-z0-9._-]{0,62}$", appname or ""):
         return False, "包名非法（只允许小写字母、数字、点、下划线、连字符）"
+    mode = normalize_mode(mode)
     icon = icon_png or make_placeholder_icon()
     # 🔴 64 与 256 是**两种尺寸**，fnOS 桌面用 256、应用列表用 64。
     #    老实现两份都写同一份字节 → 小尺寸会被拉伸糊。
@@ -1654,13 +2011,19 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     icon256 = icon_png
     if not icon256:
         icon256 = resize_png_nearest(icon, 256) or icon
-    if gw_proxy_src is None:
-        cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "gw_proxy.py")
-        if os.path.exists(cand):
-            gw_proxy_src = cand
-    if not gw_proxy_src or not os.path.exists(gw_proxy_src):
-        return False, "找不到 gw_proxy.py（同源网关代理脚本）"
+    if mode == MODE_GATEWAY:
+        # ⚠️ 只有 gateway 形态才需要 gw_proxy.py。
+        #    direct 形态**不打进**代理脚本 —— 包里根本不该有它，
+        #    否则「直连」名不副实（且平白多几 MB）。
+        if gw_proxy_src is None:
+            cand = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "gw_proxy.py")
+            if os.path.exists(cand):
+                gw_proxy_src = cand
+        if not gw_proxy_src or not os.path.exists(gw_proxy_src):
+            return False, "找不到 gw_proxy.py（同源网关代理脚本）"
+    else:
+        gw_proxy_src = None
 
     # ---- app.tgz ----
     # 🔴🔴🔴 资产版本号（缓存作废，2026-12-01 实机定案）
@@ -1682,27 +2045,61 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     if not (asset_version or "").strip():
         asset_version = compute_asset_version(gw_proxy_src)
     asset_version = (asset_version or "").strip()
-    entry_url = "/app/%s/" % appname
-    if asset_version:
-        entry_url = "%s?v=%s" % (entry_url, asset_version)
-    cgi_url = "/cgi/ThirdParty/%s/index.cgi" % appname
-    item = {
-        "title": title,
-        "icon": "images/icon_{0}.png",
-        "type": "iframe",
-        "width": 1280,
-        "height": 900,
-        "url": entry_url,
-        "allUsers": True,
-        "noDisplay": False,
-        "control": {"showRoute": 1},
-        # 🔴 gatewaySocket 是**相对文件名**，fnOS 解析为
-        #    /var/apps/<app>/target/<app>.sock
-        "gatewaySocket": "%s.sock" % appname,
-        "gatewayPrefix": "/app/%s" % appname,
-    }
-    entries = {"%s.main" % appname: item}
-    ui_config = {".url": entries}
+    if mode == MODE_DIRECT:
+        # 🔴🔴🔴 direct 形态：**直连容器端口，零网关、零改写**。
+        #
+        # 入口形态与 QLink2Desktop 的 routeDirect 完全一致：
+        #   protocol + port + url  ⇒ 浏览器拼 `protocol://hostname:port/url`
+        #   内网直连本机 IP；外网经 FN Connect 中继时由网关给三级子域名。
+        #
+        # ⚠️ type 用 "url"（新标签页）而不是 "iframe"：
+        #    ① fnOS 原生标题栏是 CGI 承载页注入的，direct 形态没有承载页
+        #    ② 很多应用自己会做「全屏/独立窗口」适配，iframe 里反而别扭
+        #    （QLink2Desktop 的 local 形态同样默认 url 形态）
+        #
+        # ⚠️ 不写 gatewaySocket / gatewayPrefix：
+        #    写了 fnOS 就会走统一网关把请求转给 unix socket ⇒ 直连名不副实。
+        #
+        # ⚠️ 不写 asset_version / ?v=：
+        #    直连下浏览器直连容器，缓存由容器自己管，fnOS 侧管不着。
+        _epath = (entry_path or "/").strip() or "/"
+        if not _epath.startswith("/"):
+            _epath = "/" + _epath
+        item = {
+            "title": title,
+            "icon": "images/icon_{0}.png",
+            "type": "url",
+            "protocol": "http",
+            "port": str(int(port)),
+            "url": _epath,
+            "allUsers": True,
+            "noDisplay": False,
+        }
+        entries = {"%s.main" % appname: item}
+        ui_config = {".url": entries}
+        asset_version = ""
+    else:
+        entry_url = "/app/%s/" % appname
+        if asset_version:
+            entry_url = "%s?v=%s" % (entry_url, asset_version)
+        cgi_url = "/cgi/ThirdParty/%s/index.cgi" % appname
+        item = {
+            "title": title,
+            "icon": "images/icon_{0}.png",
+            "type": "iframe",
+            "width": 1280,
+            "height": 900,
+            "url": entry_url,
+            "allUsers": True,
+            "noDisplay": False,
+            "control": {"showRoute": 1},
+            # 🔴 gatewaySocket 是**相对文件名**，fnOS 解析为
+            #    /var/apps/<app>/target/<app>.sock
+            "gatewaySocket": "%s.sock" % appname,
+            "gatewayPrefix": "/app/%s" % appname,
+        }
+        entries = {"%s.main" % appname: item}
+        ui_config = {".url": entries}
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
@@ -1710,19 +2107,32 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
         _add_dir(tf, "ui/images")
         _add_file(tf, "ui/images/icon_256.png", icon256)
         _add_file(tf, "ui/images/icon_64.png", icon64)
-        _add_file(tf, "ui/gw_proxy.py", open(gw_proxy_src, "rb").read(), mode=0o755)
-        body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
-                                 target_js=json.dumps(entry_url),
-                                 title_js=json.dumps(title))
-        _add_file(tf, "ui/index.cgi",
-                  cgi_redirect(appname, title, entry_url).encode(), mode=0o755)
-        _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
-        # 🔴 桌面入口改指 CGI 承载页（承载页与桌面同源，才能注入原生标题栏）。
-        #    ⚠️ 必须在写 ui/config **之前**改写 entries ——
-        #       否则写出去的 config 仍是旧 url（实测踩到）。
-        for it in entries.values():
-            if it.get("type") == "iframe" and it.get("url", "").startswith("/app/"):
-                it["url"] = cgi_url
+        if mode == MODE_DIRECT:
+            # direct 形态：**不打包任何网关资产**（gw_proxy.py / index.cgi /
+            #   index.html 一个都不进）⇒ 包体极小，且彻底没有改写行为。
+            #
+            # 🔴🔴🔴 但**必须**写 shell_version 标记文件。
+            #    原因：direct 壳里没有 gw_proxy.py ⇒ 版本闸门无从判据
+            #    ⇒ 若改用 manifest.version 判，则恒为 "1.0.0"（调用方从不传）
+            #    ⇒ 永远判「已是最新」⇒ 主应用升级后 direct 壳永远不刷新。
+            #    ⇒ 写一个显式标记文件，闸门读它 ⇒ 判据可靠且两种形态统一。
+            _add_file(tf, "ui/shell_version",
+                      ("%s\n" % (version or "")).encode("utf-8"))
+        else:
+            _add_file(tf, "ui/gw_proxy.py",
+                      open(gw_proxy_src, "rb").read(), mode=0o755)
+            body = SHELL_HTML.format(title=title, target=entry_url, appname=appname,
+                                     target_js=json.dumps(entry_url),
+                                     title_js=json.dumps(title))
+            _add_file(tf, "ui/index.cgi",
+                      cgi_redirect(appname, title, entry_url).encode(), mode=0o755)
+            _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
+            # 🔴 桌面入口改指 CGI 承载页（承载页与桌面同源，才能注入原生标题栏）。
+            #    ⚠️ 必须在写 ui/config **之前**改写 entries ——
+            #       否则写出去的 config 仍是旧 url（实测踩到）。
+            for it in entries.values():
+                if it.get("type") == "iframe" and it.get("url", "").startswith("/app/"):
+                    it["url"] = cgi_url
         # 🔴 ui/config 最后写（entries 刚被改写过）
         _add_file(tf, "ui/config",
                   json.dumps(ui_config, ensure_ascii=False, indent=2).encode())
@@ -1732,14 +2142,19 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version="1.0.0",
     app_tgz = buf.getvalue()
     checksum = hashlib.md5(app_tgz).hexdigest()
 
-    desc = desc or ("%s 的桌面入口（同源网关内嵌，指向本机 Docker 容器 %s 端口）"
-                    % (title, port))
-
-    main_body = (GW_MAIN_SCRIPT
-                 .replace("{appname}", appname)
-                 .replace("{port}", str(port))
-                 .replace("{title}", title)
-                 .replace("{asset_version}", asset_version))
+    if mode == MODE_DIRECT:
+        desc = desc or ("%s 的桌面入口（直连 Docker 容器 %s 端口，不经网关改写）"
+                        % (title, port))
+        main_body = DIRECT_MAIN_SCRIPT.replace("{appname}", appname) \
+                                       .replace("{port}", str(port))
+    else:
+        desc = desc or ("%s 的桌面入口（同源网关内嵌，指向本机 Docker 容器 %s 端口）"
+                        % (title, port))
+        main_body = (GW_MAIN_SCRIPT
+                     .replace("{appname}", appname)
+                     .replace("{port}", str(port))
+                     .replace("{title}", title)
+                     .replace("{asset_version}", asset_version))
 
     manifest = "\n".join([
         "appname               = %s" % appname,
@@ -2291,17 +2706,17 @@ def shell_appname_for_container(container_name):
 
 
 def publish_to_desktop(container_name, title=None, port=None,
-                        work_dir=None, version="1.0.0", asset_version="",
-                        bypass_version_gate=False, force=False):
+                        work_dir=None, version=None, asset_version="",
+                        bypass_version_gate=False, force=False, mode=None):
     """把一个 Docker 容器发布到 fnOS 桌面。
 
     流程：
-      1. 读容器信息（拿端口）
-      2. 生成壳应用 fpk
+      1. 读容器信息（拿端口 + 形态声明）
+      2. 生成壳应用 fpk（按形态走不同入口结构）
       3. 先卸载同名旧包（appcenter-cli 对已装应用是空操作）
       4. appcenter-cli install-fpk 安装 → 应用中心自动建桌面图标
 
-    返回 dict：{success, appname, title, port, message, steps}
+    返回 dict：{success, appname, title, port, message, steps, mode}
 
     🔴 v1.2.0 产品化新增两个开关：
       bypass_version_gate —— 跳过「已安装壳版本闸门」。
@@ -2309,8 +2724,20 @@ def publish_to_desktop(container_name, title=None, port=None,
           （重发时旧壳还没卸，闸门必然会拦住 —— 那正是我们要的语义）。
       force —— 跳过「同名旧壳存在」的预检查，直接进入卸载+重装流程。
           同样只供内部重发使用。
+
+    🔴🔴🔴 v1.2.1 新增 mode 参数 —— 发布形态：
+      None  —— 自动判定（labels 声明 > 默认 gateway）
+      "gateway" / "direct" —— 强制指定
+      形态决定入口结构：**gateway 走同源网关（改写上游）**，
+      **direct 直连容器端口（零改写）**。
+
+    🔴🔴🔴 v1.2.1：version 默认为**主应用版本**（原来硬编码 "1.0.0"）。
+      为什么必须改：direct 形态的版本标记文件 ui/shell_version 写的就是它
+      ⇒ 若恒为 "1.0.0" ⇒ 闸门永远判「已是最新」⇒ direct 壳永不刷新。
     """
     steps = []
+    if not (version or "").strip():
+        version = compute_app_version()
 
     # ---- ⓪ 🔴🔴🔴 版本闸门（v1.2.0 产品化新增）----
     #
@@ -2372,6 +2799,24 @@ def publish_to_desktop(container_name, title=None, port=None,
         return {"success": False,
                 "error": "容器信息不匹配（期望 %s，实际 %s）"
                           % (container_name, real_name)}
+
+    # ---- ①bis 🔴🔴🔴 发布形态判定（v1.2.1 新增）----
+    #
+    # 放在**端口解析之前**，因为 direct 形态下端口声明错了会直接打不开。
+    #
+    # 优先级：用户手动指定 > 容器 labels 声明 > 默认 gateway
+    #   labels 形如：docker run -l fnstyle.mode=direct -l fnstyle.port=5244 ...
+    _mode, _mode_src = resolve_publish_mode(data, override=mode)
+    _labels = read_mode_labels(
+        ((data.get("Config") or {}).get("Labels") or {}))
+    _mode_note = {
+        "override": "用户在发布时手动指定",
+        "label": "容器 labels 声明（%s=%s）" % (LABEL_MODE, _labels["mode"]),
+        "default": "默认（未声明，用同源网关形态）",
+    }.get(_mode_src, "")
+    steps.append("发布形态：%s（%s）" % (_mode, _mode_note))
+    if _mode == MODE_DIRECT:
+        steps.append("直连形态：桌面入口直接打开容器端口，不经网关、不改写任何内容")
 
     host_cfg = data.get("HostConfig") or {}
     net_cfg = data.get("NetworkSettings") or {}
@@ -2451,6 +2896,14 @@ def publish_to_desktop(container_name, title=None, port=None,
                               "source": "cmd"}]
         ports.sort(key=lambda x: (x["public"], x["private"]))
 
+    # 🔴🔴🔴 v1.2.1：labels 的 fnstyle.port 优先于自动探测。
+    #    理由：host 网络模式的容器可能探测不准；直连形态下端口错了直接打不开。
+    _lp = resolve_publish_port(data, override=port, labels_hint=_labels["port"])
+    if _lp:
+        if port is None and _labels["port"]:
+            steps.append("端口：采用容器 labels 声明的 %s（%s=%s）"
+                         % (_lp, LABEL_PORT, _labels["port"]))
+        port = _lp
     if port is None:
         tcp = [p for p in ports if p["type"] == "tcp"]
         port = tcp[0]["public"] if tcp else (ports[0]["public"] if ports else 0)
@@ -2480,7 +2933,8 @@ def publish_to_desktop(container_name, title=None, port=None,
     # ---- ② 定包名与标题 ----
     base = safe_appname(container_name)
     appname = PKG_PREFIX + base
-    title = (title or "").strip() or base
+    # 🔴 labels 的 fnstyle.title 可覆盖显示名（QLink2Desktop 同款做法）
+    title = (title or "").strip() or _labels["title"] or base
     # 包名长度上限（fnOS 应用名有约束），超长截断并加短哈希
     if len(appname) > 60:
         appname = appname[:52] + "-" + hashlib.md5(base.encode()).hexdigest()[:6]
@@ -2511,14 +2965,18 @@ def publish_to_desktop(container_name, title=None, port=None,
 
     # 🔴 资产版本号（缓存作废）：为空则按 gw_proxy.py 源码哈希自动生成。
     #    见 compute_asset_version() 的说明与实机证据。
-    if not (asset_version or "").strip():
+    #    ⚠️ direct 形态**不需要**资产版本号（不经网关，浏览器直连容器，
+    #      缓存由容器自己管；fnOS 侧加 ?v= 反而可能让应用认不出自己的路由）。
+    if _mode == MODE_GATEWAY and not (asset_version or "").strip():
         asset_version = compute_asset_version()
-    asset_version = (asset_version or "").strip()
+    asset_version = (asset_version or "").strip() if _mode == MODE_GATEWAY else ""
 
     ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
                               version=version, icon_png=icon_big,
                               icon_64_png=icon_small,
-                              asset_version=asset_version)
+                              asset_version=asset_version,
+                              mode=_mode,
+                              entry_path=_labels["path"] or "/")
     steps.append("生成安装包：%s" % msg)
     if asset_version:
         steps.append("资产版本号：%s（静态资源 URL 追加 ?v=，强制回源）"
@@ -2599,20 +3057,28 @@ def publish_to_desktop(container_name, title=None, port=None,
     #    appcenter 三张表都对，但 trim_sac.entry + user_desktop_entry 缺行
     #    → 应用能跑能看见，桌面却没有图标。
     #    必须显式写这两张表。
-    ok4, reg = register_desktop_entry(appname, title=title)
+    #    ⚠️ v1.2.1：direct 形态要传 mode + port ⇒ 入口写成
+    #      ://${host}:<port>/ 且 open_type=url、网关字段清空。
+    ok4, reg = register_desktop_entry(appname, title=title,
+                                       mode=_mode, port=port)
     if ok4:
         steps.append("注册桌面图标：%s" % "；".join(reg.get("steps") or []))
     else:
         steps.append("注册桌面图标失败：%s" % (reg.get("error") or "未知错误"))
 
+    _msg = ("已发布到桌面：%s（%s:%s，%s）"
+            % (title, container_name, port,
+               "直连端口" if _mode == MODE_DIRECT else "同源网关"))
     return {
         "success": True,
         "appname": appname,
         "title": title,
         "port": port,
         "container": container_name,
+        "mode": _mode,
+        "modeSource": _mode_src,
         "desktopRegistered": bool(ok4),
-        "message": "已发布到桌面：%s（%s:%s）" % (title, container_name, port),
+        "message": _msg,
         "steps": steps,
     }
 
@@ -2642,7 +3108,11 @@ def list_published_shells():
                 seen.add(name)
                 out.append({"pkgName": name,
                             "container": name[len(PKG_PREFIX):],
-                            "title": name[len(PKG_PREFIX):]})
+                            "title": name[len(PKG_PREFIX):],
+                            # 🔴🔴🔴 v1.2.1：形态必须一起返回 ——
+                            #    否则 refresh_published_shells() 会把 direct 壳
+                            #    按 gateway 重新生成 ⇒ 形态被悄悄改掉。
+                            "mode": installed_shell_mode(name) or MODE_GATEWAY})
         except Exception:
             continue
     # 桌面登记里的标题更准（用户可自定义）
@@ -2689,14 +3159,25 @@ def refresh_published_shells(dry_run=False, only=None):
     if only:
         want = set(only)
         shells = [s for s in shells if s["pkgName"] in want]
+    # 🔴🔴🔴 v1.2.1：两种形态的判据**不同**，必须分别准备当前版本：
+    #   gateway → gw_proxy.py 源码哈希（改写逻辑变了才需刷新）
+    #   direct  → 主应用版本号（壳内容随版本变）
     cur = compute_asset_version()
+    cur_app = compute_app_version()
     report = {"total": len(shells), "updated": [], "skipped": [],
-              "failed": [], "items": [], "currentVersion": cur}
+              "failed": [], "items": [], "currentVersion": cur,
+              "currentAppVersion": cur_app}
     for sh in shells:
         pkg = sh["pkgName"]
-        need, why, inst, cv = shell_needs_refresh(pkg, current_version=cur)
+        # 🔴🔴🔴 v1.2.1：按**已安装壳的实际形态**选判据。
+        #    direct 壳没有 gw_proxy.py ⇒ 用哈希判会恒判「需刷新」⇒ 无限重装。
+        _m = sh.get("mode") or ""
+        _cv = cur_app if _m == MODE_DIRECT else cur
+        need, why, inst, cv = shell_needs_refresh(pkg, current_version=_cv,
+                                                  mode=_m)
         item = {"pkgName": pkg, "container": sh.get("container"),
                 "installedVersion": inst, "currentVersion": cv,
+                "mode": _m or MODE_GATEWAY,
                 "action": "", "message": ""}
         if not need:
             item["action"] = "skipped"
@@ -2720,10 +3201,18 @@ def refresh_published_shells(dry_run=False, only=None):
         # 🔴 重发走 publish_to_desktop，但它内部有版本闸门 ——
         #    此刻旧壳还没卸 ⇒ 闸门会拦住！
         #    ⇒ 必须提供 bypass 参数显式放行（这是**唯一**的放行口）。
+        #
+        # 🔴🔴🔴 v1.2.1：**必须保留原形态**。
+        #    否则 direct 壳会被重发成 gateway 壳（形态被悄悄改掉，
+        #    而且 direct 壳没有 gw_proxy.py ⇒ 新壳的哈希判据也读不到）。
+        #    ⇒ 显式传 mode=_m；direct 还要传 version=当前主应用版本
+        #      （否则 shell_version 标记会写成 1.0.0 ⇒ 闸门永远判需刷新）。
         try:
             res = publish_to_desktop(container, title=sh.get("title"),
                                      bypass_version_gate=True,
-                                     force=True)
+                                     force=True,
+                                     mode=_m or MODE_GATEWAY,
+                                     version=cur_app)
         except Exception as e:
             res = {"success": False, "error": "重发异常：%r" % (e,)}
         if res.get("success"):

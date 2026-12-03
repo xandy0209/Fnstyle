@@ -72,6 +72,11 @@ UDE_COLUMNS = [
 
 SOURCE_APP_CENTER = "trim.app-center"
 ENTRY_TYPE_IFRAME = "iframe"
+# 🔴🔴🔴 v1.2.1：direct 形态用 url 入口（新标签页直连容器端口）。
+#    不用 iframe 的原因：直连目标**没有**剥前缀的适配层
+#    ⇒ iframe 里的相对路径请求会 404；
+#    且 fnOS 的 `${host}` 替换与 type 强相关（url 形态才拼 protocol://host:port）。
+ENTRY_TYPE_URL = "url"
 APP_TYPE_INSTALLED = "installed"
 STATE_RUNNING = "running"
 
@@ -199,10 +204,29 @@ def _next_sort():
     return max(cur + 10, DESKTOP_SORT_BASE), ""
 
 
-def register_desktop_entry(appname, title=None, uid=1000, is_admin="f"):
+def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
+                           mode=None, port=None):
     """把一个已安装的第三方应用注册成桌面图标。
 
     返回 dict：{success, entry_id, sort, steps, error}
+
+    🔴🔴🔴 v1.2.1 新增 mode / port 参数 —— 发布形态：
+
+    · mode=None 或 "gateway"（默认，现状不变）：
+        入口走 appcenter 的 app_service.url（即 CGI 承载页）
+        ⇒ 桌面图标点开是 fnOS 窗口内嵌的 iframe + 原生标题栏。
+
+    · mode="direct"（新增）：
+        入口**直连容器端口** ⇒ URL 写成 `://${host}:<port>/`
+        （fnOS 桌面把 `${host}` 替换成实际主机名 ⇒ 内网直连、外网经中继）
+        ⇒ open_type 必须是 "url"（新标签页），不能用 iframe
+           （直连目标没有剥前缀的适配 ⇒ iframe 里相对路径会 404；
+             且 iframe 形态下 `${host}` 的替换行为与 type 强相关）。
+
+    ⚠️ 两种形态的 gateway_socket / gateway_prefix：
+        gateway → 沿用 app_service 里的值（网关转发用）
+        direct  → 必须**清空**！否则 fnOS 会把请求转给 unix socket
+                  ⇒ 而 direct 壳根本没有 socket ⇒ 全部 502。
     """
     steps = []
 
@@ -226,6 +250,25 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f"):
     if not url_path.startswith("/"):
         url_path = "/cgi/ThirdParty/%s/index.cgi" % appname
 
+    # 🔴🔴🔴 v1.2.1：direct 形态的入口 URL 与 open_type 都不同。
+    _mode = (mode or "").strip().lower()
+    _is_direct = _mode == "direct"
+    entry_open_type = ENTRY_TYPE_URL if _is_direct else (
+        svc["open_type"] or ENTRY_TYPE_IFRAME)
+    entry_socket = "" if _is_direct else (svc["gateway_socket"] or "")
+    entry_prefix = "" if _is_direct else (svc["gateway_prefix"] or "")
+    if _is_direct:
+        # fnOS 桌面把 `${host}` 替换成实际主机名/域名
+        # ⇒ 内网直连本机，外网经 FN Connect 中继给三级子域名。
+        _p = int(port or 0)
+        if _p <= 0:
+            return {"success": False,
+                    "error": "直连形态必须提供端口", "steps": steps}
+        url_path = "://${host}:%d/" % _p
+        steps.append("入口：直连 ://${host}:%d/（open_type=url，不走网关）" % _p)
+    else:
+        steps.append("入口：同源网关 %s" % url_path[:80])
+
     title = title or appname
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
@@ -245,8 +288,8 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f"):
             % (_json_q(title), _json_q(""),
                _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
                   % appname),
-               _q(svc["open_type"] or ENTRY_TYPE_IFRAME),
-               _q(svc["gateway_socket"]), _q(svc["gateway_prefix"]),
+               _q(entry_open_type),
+               _q(entry_socket), _q(entry_prefix),
                _json_q({"path": url_path}), _q(STATE_RUNNING),
                str(app_id), _q(appname + ".main"), _q(now),
                entry_id))
@@ -266,8 +309,8 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f"):
             _json_q(title), _json_q(""),
             _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
                % appname),
-            _q(svc["open_type"] or ENTRY_TYPE_IFRAME),
-            _q(svc["gateway_socket"]), _q(svc["gateway_prefix"]),
+            _q(entry_open_type),
+            _q(entry_socket), _q(entry_prefix),
             _json_q({"path": url_path}), _q(""), "0", _q(is_admin), "'t'",
             "0", "NULL", "'{}'", _q(STATE_RUNNING), "'f'", "'f'",
             _q(now), _q(now), _q(now), _q(now), _json_q({}),

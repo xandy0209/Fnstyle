@@ -707,8 +707,13 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(400, {"success": False, "error": "端口参数非法"})
                 return True
+        # 🔴🔴🔴 v1.2.1：发布形态（可选）。
+        #    None/"" ⇒ 自动判定（容器 labels 声明 > 默认 gateway）
+        #    "gateway" / "direct" ⇒ 强制指定
+        mode = str((body or {}).get("mode") or "").strip() or None
         try:
-            result = _dd.publish_to_desktop(container, title=title, port=port)
+            result = _dd.publish_to_desktop(container, title=title, port=port,
+                                            mode=mode)
         except Exception as e:
             self._send_json(500, {"success": False, "error": str(e)})
             return True
