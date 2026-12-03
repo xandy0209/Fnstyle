@@ -99,7 +99,7 @@
     "group": "B",
     "item": "后台任务在延迟后完成（pending 清除）",
     "status": "PASS",
-    "detail": "guard/restore_now.log 尾部: deferred 2026-12-04 07:22:23] 还原脚本退出码 0\n2026-12-04 07:22:23 VERIFY: PASS\n[restore_deferred 2026-12-04 07:22:23] ===== 后台还原结束（浏览器需 Cmd/Ctrl + Shift + R 强刷）=====\n"
+    "detail": "guard/restore_now.log 尾部: deferred 2026-12-04 07:53:42] 还原脚本退出码 0\n2026-12-04 07:53:42 VERIFY: PASS\n[restore_deferred 2026-12-04 07:53:42] ===== 后台还原结束（浏览器需 Cmd/Ctrl + Shift + R 强刷）=====\n"
   },
   {
     "group": "B",

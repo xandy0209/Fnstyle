@@ -1799,7 +1799,7 @@ def compute_asset_version(gw_proxy_src=None):
         return ""
 
 
-def installed_shell_asset_version(appname):
+def installed_shell_asset_version(appname, bases=None):
     """读取**已安装**的壳应用里 gw_proxy.py 的哈希（前 12 位）。
 
     🔴🔴🔴 这是「版本闸门」的数据来源（v1.2.0 产品化新增）：
@@ -1814,9 +1814,14 @@ def installed_shell_asset_version(appname):
     🔴🔴🔴 v1.2.1：**direct 形态的壳里根本没有 gw_proxy.py**
        （直连不需要代理脚本）⇒ 本函数对它恒返回 ""。
        ⇒ 版本闸门必须**先识别形态再选判据**（见 shell_needs_refresh）。
+
+    🔴🔴🔴 v1.2.1 修：**补 bases 参数**（供测试注入临时目录）。
+       原实现写死真机路径 ⇒ 探针无法验证本函数 ⇒ 只能靠实机撞运气。
     """
+    if not bases:
+        bases = ("/var/apps", "/usr/local/apps/@appcenter")
     # fnOS 应用目录是**软链矩阵**（规则 70）⇒ 必须 realpath，不能用 isdir 判断
-    for base in ("/var/apps", "/usr/local/apps/@appcenter"):
+    for base in bases:
         try:
             p = os.path.join(base, appname, "target", "ui", "gw_proxy.py")
             rp = os.path.realpath(p)
@@ -1937,9 +1942,32 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
 
     mode 参数 = None 时自动识别已安装壳的形态。
     bases 参数 —— 扫描根目录（None ⇒ 用默认真机路径）。供测试注入。
+
+    🔴🔴🔴 v1.2.1 修：**壳【不存在】时直接放行**（首次发布的正确行为）
+
+    真机事故（2026-12-04，老板 NAS）：
+      老板要把**从未发布过**的 openlist 容器发布到桌面
+      ⇒ 已安装壳里没有 fnstyle-dk-openlist
+      ⇒ 旧代码：mode 识别不出来（""）⇒ 落到 gateway 分支
+      ⇒ 读不到 gw_proxy.py ⇒ inst="" ⇒ 判「需刷新」⇒ **拦截首次发布**
+      ⇒ 报错文案「桌面入口版本过旧，已阻止发布：已安装的桌面入口缺少网关代理文件
+         或版本不可读，需要重新生成」—— 完全是误导（根本没有旧入口）。
+
+    ⇒ 语义修正：**「壳不存在」不是「壳落后」**。
+      闸门要拦的是「壳存在但带的是旧版代理」，那种情况才需要刷新。
+      首次发布时压根没有壳，放行即可（本来就要装一个新壳）。
     """
     if not mode:
         mode = installed_shell_mode(appname, bases=bases)
+    if not mode:
+        # 🔴🔴🔴 壳不存在 / 形态读不出来 ⇒ 首次发布 ⇒ 放行。
+        #    （installed_shell_mode 返回 "" 有两种情况：
+        #      ① 壳根本没装（首次发布）—— 放行
+        #      ② 壳装了但读不出来（权限/路径异常）—— 也放行，
+        #         因为后面的 install 流程会自己处理；宁可多装一次，
+        #         也不能把老板**第一次**发布挡在门外。
+        #    真正「壳落后」的情况由下面的分支精确处理。）
+        return False, "未检测到已安装的桌面入口（首次发布，放行）", "", ""
     if mode == MODE_DIRECT:
         cur = (current_version or "").strip() or compute_app_version()
         inst = installed_shell_app_version(appname, bases=bases)
@@ -1951,7 +1979,7 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
         return False, "直连型桌面入口已是最新", inst, cur
 
     cur = (current_version or "").strip() or compute_asset_version()
-    inst = installed_shell_asset_version(appname)
+    inst = installed_shell_asset_version(appname, bases=bases)
     if not cur:
         return False, "无法取得当前主应用的网关代理版本，跳过校验", inst, cur
     if not inst:

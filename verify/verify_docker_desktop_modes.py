@@ -49,6 +49,7 @@
   ⑪ **反向用例**：gateway 形态不能被误判成 direct（关键防回归）
 """
 
+import inspect
 import io
 import json
 import os
@@ -442,6 +443,50 @@ def main():
               getattr(de, "ENTRY_TYPE_URL", "") == "url")
     except Exception as e:
         check("⑪ 接口层", False, repr(e))
+
+    # ----------------------------------------------------------------
+    # ⑫ ★★ 首次发布必须放行（2026-12-04 老板 NAS 实机事故）
+    #
+    # 真机现象：老板要把**从未发布过**的 openlist 容器发布到桌面
+    #   ⇒ 已安装壳里没有 fnstyle-dk-openlist
+    #   ⇒ 旧代码：形态识别不出来（""）⇒ 落到 gateway 分支
+    #   ⇒ 读不到 gw_proxy.py ⇒ inst="" ⇒ 判「需刷新」⇒ **拦截首次发布**
+    #   ⇒ 报错「桌面入口版本过旧，已阻止发布」—— 完全是误导。
+    #
+    # 语义修正：**「壳不存在」不是「壳落后」** ⇒ 首次发布必须放行。
+    try:
+        import tempfile
+        _root = tempfile.mkdtemp(prefix="fnfirst_")
+        _pkg = dd.shell_appname_for_container("openlist")
+        check("容器名推导壳包名正确", _pkg == "fnstyle-dk-openlist", _pkg)
+
+        # ① 壳不存在 ⇒ 放行
+        need, why, iv, cv = dd.shell_needs_refresh(_pkg, bases=[_root])
+        check("壳不存在（首次发布）⇒ 放行", need is False, why)
+        check("放行原因写明「首次发布」", "首次发布" in why, why)
+
+        # ② 造一个「壳存在但代理版本落后」⇒ 必须拦住
+        _ui = os.path.join(_root, _pkg, "target", "ui")
+        os.makedirs(_ui)
+        with open(os.path.join(_ui, "gw_proxy.py"), "wb") as f:
+            f.write("# 旧版代理\n".encode("utf-8"))
+        need2, why2, iv2, cv2 = dd.shell_needs_refresh(_pkg, bases=[_root])
+        check("壳存在但代理版本落后 ⇒ 拦住", need2 is True, why2)
+        check("拦截原因写明「落后」", "落后" in why2, why2)
+
+        # ③ 造一个「壳存在且代理版本一致」⇒ 放行
+        import shutil
+        shutil.copyfile(os.path.join(UI, "gw_proxy.py"),
+                        os.path.join(_ui, "gw_proxy.py"))
+        need3, why3, iv3, cv3 = dd.shell_needs_refresh(_pkg, bases=[_root])
+        check("壳存在且代理版本一致 ⇒ 放行", need3 is False, why3)
+
+        # ④ installed_shell_asset_version 支持 bases 注入（否则探针测不了）
+        sig_a = inspect.signature(dd.installed_shell_asset_version)
+        check("installed_shell_asset_version 支持 bases 参数",
+              "bases" in sig_a.parameters, str(sig_a))
+    except Exception as e:
+        check("⑫ 首次发布放行", False, repr(e))
 
     print("\n" + "=" * 70)
     if FAILURES:

@@ -1,11 +1,11 @@
 {
-  "version": "1.2.1",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.1/fnstyle_1.2.1_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.1/fnstyle_1.2.1_all.fpk",
-  "changelog": "1.2.1：Docker 应用发布新增「直连端口」形态。① 发布形态二选一 —— 「同源网关」保持原有行为（经 FnStyle 网关转发，保留 fnOS 原生标题栏，自动适配资源路径）；「直连端口」直接打开容器端口，不经网关、不改写任何内容，彻底避开个别 SPA 应用（路由基准字段被网关改写后白屏、地址栏丢前缀）的问题。② 容器可用 labels 声明默认形态（fnstyle.mode=direct|gateway、fnstyle.port、fnstyle.title），也可在发布面板里临时切换，覆盖 labels。③ 网关代理补齐三项改写 —— 剥掉 Set-Cookie 的 Domain、补齐 CORS 响应头、把 Origin/Referer 改写为上游地址（Referer 保留路径），减少后端校验失败。④ 桌面入口跟随软件版本自动更新，直连形态同样支持。",
-  "sha256": "3a0643aa884ddabdf2c99c7489b79d4596239a02e81ed8d3a24e45f70f3c4741",
-  "size": 1671541,
-  "releaseDate": "2026-12-04T07:22:37.773651+08:00",
+  "version": "1.2.2",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.2/fnstyle_1.2.2_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.2/fnstyle_1.2.2_all.fpk",
+  "changelog": "1.2.2：修复「Docker 应用」发布到桌面时首次发布被误拦的问题。① 桌面入口版本闸门此前把「该容器的桌面入口尚未创建（首次发布）」误判为「桌面入口版本过旧」，导致从未发布过的容器无法发布，并给出误导性提示。现在未检测到已有桌面入口时直接放行，仅当桌面入口确实存在且携带的网关代理版本落后时才拦截并提示刷新。② 「更新桌面入口」在判定入口形态时同步识别直连形态，直连形态按软件版本比对、网关形态按网关代理文件哈希比对。",
+  "sha256": "6d872460fe6bd49c40da771b147b7c85fac812074abcfa36cec8474162bf3c85",
+  "size": 1672121,
+  "releaseDate": "2026-12-04T07:54:03.285931+08:00",
   "publishedAt": "2026-12-02T02:01:21Z",
-  "md5": "d03116ece73c19a5ca71ab9339644a1f"
+  "md5": "2e53dd980d0166e46314eef35c2a2355"
 }

@@ -26,6 +26,9 @@ venv/
 .idea/
 *.swp
 
+# ---- NAS 取证探针（临时产物，不入库）----
+.nas-probe/
+
 # ---- 临时文件 ----
 *.bak
 *.orig

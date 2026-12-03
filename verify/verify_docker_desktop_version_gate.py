@@ -17,6 +17,10 @@
 
 本脚本锁住的行为：
    ① 哈希一致 ⇒ 放行；不一致 ⇒ 拦住；读不到 ⇒ 拦住
+   ①' ★ v1.2.1 修正：**壳【不存在】⇒ 放行**（首次发布的正确行为）
+        真机事故（2026-12-04 老板 NAS）：要发布**从未发布过**的 openlist
+        ⇒ 旧代码把「壳不存在」误判成「壳落后」⇒ 拦截首次发布
+        ⇒ 报错文案「桌面入口版本过旧」完全是误导（根本没有旧入口）。
    ② 闸门拦住时**不产生任何临时文件**
    ③ refresh_published_shells 是**幂等**的（已是最新 ⇒ skipped）
    ④ post_upgrade.sh 存在且被 upgrade_callback 调用
@@ -67,16 +71,20 @@ ck(bool(cur), "能算出当前主应用的 gw_proxy 哈希（%s）" % cur)
 
 need, why, inst, cv = dd.shell_needs_refresh("fnstyle-dk-nonexistent-test",
                                              current_version=cur)
-# 该壳没安装 ⇒ 读不到 ⇒ 判「需要刷新」
-ck(need is True, "未安装的壳判为需要刷新")
+# 🔴🔴🔴 v1.2.1 修正：壳**不存在** ⇒ 首次发布 ⇒ **放行**（不是「需要刷新」）
+ck(need is False, "未安装的壳（首次发布）判为放行")
+ck("首次发布" in why, "原因说明是首次发布：%s" % why[:60])
 ck(inst == "", "未安装的壳 installed 版本为空")
-ck(cv == cur, "当前版本取到主应用哈希")
 
 # --------------------------------------------------------------------
 section("② 版本闸门：哈希不一致 ⇒ 拦住")
 
 _orig = dd.installed_shell_asset_version
-dd.installed_shell_asset_version = lambda appname: "000000000000"
+_orig_mode = dd.installed_shell_mode
+dd.installed_shell_asset_version = lambda appname, bases=None: "000000000000"
+# 🔴 v1.2.1：闸门现在**先识别形态**再选判据 ⇒ 必须同时 patch 形态，
+#    否则「形态读不出来」⇒ 走「首次发布放行」分支 ⇒ 测不到哈希判据。
+dd.installed_shell_mode = lambda appname, bases=None: dd.MODE_GATEWAY
 try:
     need2, why2, inst2, cv2 = dd.shell_needs_refresh(
         "fnstyle-dk-openlist", current_version=cur)
@@ -84,11 +92,13 @@ try:
     ck("落后" in why2, "原因说明含「落后」：%s" % why2[:60])
 finally:
     dd.installed_shell_asset_version = _orig
+    dd.installed_shell_mode = _orig_mode
 
 # --------------------------------------------------------------------
 section("③ 版本闸门：哈希一致 ⇒ 不需要刷新")
 
-dd.installed_shell_asset_version = lambda appname: cur
+dd.installed_shell_asset_version = lambda appname, bases=None: cur
+dd.installed_shell_mode = lambda appname, bases=None: dd.MODE_GATEWAY
 try:
     need3, why3, inst3, cv3 = dd.shell_needs_refresh(
         "fnstyle-dk-openlist", current_version=cur)
@@ -96,12 +106,14 @@ try:
     ck("最新" in why3, "原因说明含「最新」：%s" % why3[:60])
 finally:
     dd.installed_shell_asset_version = _orig
+    dd.installed_shell_mode = _orig_mode
 
 # --------------------------------------------------------------------
 section("④ 闸门拦住时 publish_to_desktop 必须拒绝且不产生文件")
 
 # 造一个「已安装且版本落后」的假象
-dd.installed_shell_asset_version = lambda appname: "000000000000"
+dd.installed_shell_asset_version = lambda appname, bases=None: "000000000000"
+dd.installed_shell_mode = lambda appname, bases=None: dd.MODE_GATEWAY
 _orig_resolve = dd._resolve_work_dir
 _workdir_calls = []
 
@@ -124,6 +136,7 @@ try:
 finally:
     dd._resolve_work_dir = _orig_resolve
     dd.installed_shell_asset_version = _orig
+    dd.installed_shell_mode = _orig_mode
 
 # --------------------------------------------------------------------
 section("⑤ refresh_published_shells 幂等（已是最新 ⇒ skipped）")
@@ -133,7 +146,8 @@ dd.list_published_shells = lambda: [
     {"pkgName": "fnstyle-dk-openlist", "container": "openlist",
      "title": "OpenList"},
 ]
-dd.installed_shell_asset_version = lambda appname: cur
+dd.installed_shell_asset_version = lambda appname, bases=None: cur
+dd.installed_shell_mode = lambda appname, bases=None: dd.MODE_GATEWAY
 try:
     rep = dd.refresh_published_shells()
     ck(rep.get("total") == 1, "扫描到 1 个已发布壳")
@@ -147,6 +161,7 @@ try:
 finally:
     dd.list_published_shells = _orig_ls
     dd.installed_shell_asset_version = _orig
+    dd.installed_shell_mode = _orig_mode
 
 # --------------------------------------------------------------------
 section("⑥ refresh_published_shells 能识别落后的壳（dry-run 不改动）")
@@ -157,7 +172,8 @@ dd.list_published_shells = lambda: [
     {"pkgName": "fnstyle-dk-trackferry", "container": "trackferry",
      "title": "TrackFerry"},
 ]
-dd.installed_shell_asset_version = lambda appname: "000000000000"
+dd.installed_shell_asset_version = lambda appname, bases=None: "000000000000"
+dd.installed_shell_mode = lambda appname, bases=None: dd.MODE_GATEWAY
 try:
     rep = dd.refresh_published_shells(dry_run=True)
     ck(rep.get("total") == 2, "扫描到 2 个壳")
@@ -169,6 +185,7 @@ try:
 finally:
     dd.list_published_shells = _orig_ls
     dd.installed_shell_asset_version = _orig
+    dd.installed_shell_mode = _orig_mode
 
 # --------------------------------------------------------------------
 section("⑦ 升级后自动收尾脚本存在且语法正确")
