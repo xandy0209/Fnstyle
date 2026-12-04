@@ -259,7 +259,7 @@ except Exception as e:
 # ---------------------------------------------------------------------------
 section("⑭ 版本号 6 处一致")
 # ---------------------------------------------------------------------------
-EXPECT = "1.2.4"
+EXPECT = "1.2.5"
 six = [
     ("manifest", read(os.path.join(ROOT, "manifest")), r"^version\s*=\s*([\d.]+)"),
     ("index.cgi", read(os.path.join(UI, "index.cgi")),
@@ -283,6 +283,85 @@ try:
        repr(vj.get("version")))
 except Exception as e:
     ck(False, "version.json 解析失败", repr(e))
+
+# ---------------------------------------------------------------------------
+section("⑮ v1.2.5 实机复验修复：CLI 路径 / 坏壳可修 / 首次安装触发修复")
+# ---------------------------------------------------------------------------
+
+# ⑮-1 应用中心 CLI 候选列表必须含实机真实路径
+_cands = getattr(dd, "APPCENTER_CLI_CANDIDATES", ())
+ck("/usr/trim/bin/appcenter-cli" in _cands,
+   "APPCENTER_CLI_CANDIDATES 含实机真实路径 /usr/trim/bin/appcenter-cli",
+   repr(_cands))
+ck(_cands and _cands[0] == "/usr/trim/bin/appcenter-cli",
+   "实机真实路径排在候选列表首位",
+   repr(_cands[:1] if _cands else None))
+
+# ⑮-2 坏壳语义：repair_broken=False（交互式发布）→ 放行不重装
+#             repair_broken=True （批量刷新/自动修复）→ 判需修复
+_gate = getattr(dd, "shell_needs_refresh", None)
+ck(callable(_gate), "shell_needs_refresh 支持 repair_broken 参数")
+try:
+    import inspect as _insp
+    _sig = _insp.signature(_gate)
+    ck("repair_broken" in _sig.parameters,
+       "shell_needs_refresh 形参含 repair_broken",
+       str(list(_sig.parameters)))
+except Exception as e:
+    ck(False, "shell_needs_refresh 签名检查失败", repr(e))
+
+# 构造一个「坏壳」环境：shell_version = 0.0.0
+try:
+    import tempfile as _tf
+    _base = _tf.mkdtemp(prefix="fnstyle_v125_")
+    _ui = os.path.join(_base, "fnstyle-dk-bad", "target", "ui")
+    os.makedirs(_ui, exist_ok=True)
+    with open(os.path.join(_ui, "shell_version"), "w") as f:
+        f.write("0.0.0")
+    # 造一个直连形态的 config（让 installed_shell_mode 认出 direct）
+    with open(os.path.join(_ui, "config"), "w") as f:
+        f.write(json.dumps({".url": {"fnstyle-dk-bad.main": {
+            "type": "url", "protocol": "http", "port": "5244"}}}))
+    _n1, _w1, _i1, _c1 = _gate("fnstyle-dk-bad", bases=(_base,),
+                               repair_broken=False)
+    ck(_n1 is False,
+       "坏壳在「交互式发布」路径下被放行（不触发重装，防无限循环）",
+       "need=%r why=%s" % (_n1, _w1))
+    _n2, _w2, _i2, _c2 = _gate("fnstyle-dk-bad", bases=(_base,),
+                               repair_broken=True)
+    ck(_n2 is True,
+       "坏壳在「批量刷新/自动修复」路径下判需修复（不会永远停在 0.0.0）",
+       "need=%r why=%s" % (_n2, _w2))
+    ck(_i2 == "0.0.0", "坏壳读出的版本标记 = 0.0.0", repr(_i2))
+except Exception as e:
+    ck(False, "坏壳语义回归异常", repr(e))
+
+# ⑮-3 首次安装也必须触发坏壳修复（cmd/repair_shells.sh + install_callback 挂载）
+try:
+    _rs = os.path.join(ROOT, "cmd", "repair_shells.sh")
+    ck(os.path.exists(_rs), "存在 cmd/repair_shells.sh")
+    if os.path.exists(_rs):
+        _rsrc = read(_rs) or ""
+        ck("setsid" in _rsrc, "repair_shells.sh 用 setsid 派发（脱离会话）")
+        ck("refresh_published_shells" in _rsrc,
+           "repair_shells.sh 调用 refresh_published_shells")
+        _ic = read(os.path.join(ROOT, "cmd", "install_callback")) or ""
+        ck("repair_shells.sh" in _ic,
+           "install_callback 调用 repair_shells.sh（首次安装也修）")
+        # ⚠️ 关键区分：坏壳修复**必须**是 install_callback 直接调用，
+        #    而不是靠 upgrade_callback → post_upgrade.sh —— 因为后者
+        #    **首次安装不触发**（实机 v1.2.4 就是首次安装 ⇒ 坏壳没人修）。
+        #    ⇒ 只看**真正的调用行**（排除注释里提到该文件名的情况）。
+        _uc = read(os.path.join(ROOT, "cmd", "upgrade_callback")) or ""
+        ck("post_upgrade.sh" in _uc,
+           "upgrade_callback 仍调 post_upgrade.sh（升级路径保留）")
+        _ic_calls = [ln for ln in (_ic or "").splitlines()
+                     if "post_upgrade.sh" in ln and not ln.strip().startswith("#")]
+        ck(not _ic_calls,
+           "install_callback 不实际调用 post_upgrade.sh（首次安装独立可修）",
+           repr(_ic_calls[:2]))
+except Exception as e:
+    ck(False, "repair_shells.sh 回归异常", repr(e))
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 62)

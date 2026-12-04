@@ -99,7 +99,24 @@ WORK_DIR_CANDIDATES = (
 )
 
 # fnOS 应用中心 CLI（NAS 本机预装）
-APPCENTER_CLI_CANDIDATES = ("/usr/local/bin/appcenter-cli", "appcenter-cli")
+#
+# 🔴🔴🔴 v1.2.4 实机修正（2026-12-04 老板 NAS 实测）：
+#   老候选列表是 ("/usr/local/bin/appcenter-cli", "appcenter-cli")，
+#   而**实机上这两个都不存在**：
+#       · /usr/local/bin/appcenter-cli —— 不存在
+#       · PATH 里也没有 appcenter-cli（fnOS 不把它放进 PATH）
+#   ⇒ _appcenter_cli() 恒返回 None ⇒ install_fpk 恒报「找不到 appcenter-cli」
+#   ⇒ 桌面入口发布链路**从未真正走过 appcenter-cli**。
+#
+#   实机真实路径（唯一）：**/usr/trim/bin/appcenter-cli**
+#   （8250816 字节 amd64；与 /usr/trim/bin/trim_app_center 同目录）
+#
+#   ⇒ 候选顺序：真实路径优先 → /usr/local/bin 兼容 → PATH 兜底。
+APPCENTER_CLI_CANDIDATES = (
+    "/usr/trim/bin/appcenter-cli",
+    "/usr/local/bin/appcenter-cli",
+    "appcenter-cli",
+)
 
 # Docker CLI
 DOCKER_CLI_CANDIDATES = ("/usr/bin/docker", "docker")
@@ -1853,7 +1870,8 @@ def installed_shell_external_url(appname, bases=None):
     return ""
 
 
-def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
+def shell_needs_refresh(appname, current_version=None, mode=None, bases=None,
+                        repair_broken=False):
     """判断某个已发布的壳是否落后于当前主应用。
 
     返回 (need_refresh: bool, reason: str, installed_ver: str, current_ver: str)
@@ -1874,6 +1892,11 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
 
     mode 参数 = None 时自动识别已安装壳的形态。
     bases 参数 —— 扫描根目录（None ⇒ 用默认真机路径）。供测试注入。
+    repair_broken 参数 —— 坏壳（版本标记异常，如 0.0.0）怎么处理：
+      · False（默认）= 交互式发布路径 ⇒ 坏壳按「已是最新」放行，
+        **绝不在老板点发布时偷偷重装**（防无限重装循环）。
+      · True = 批量刷新路径（refresh_published_shells）⇒ 坏壳判「需修复」
+        ⇒ 主动重发一次；重发成功后标记写正 ⇒ 再刷即 skipped ⇒ 无无限循环。
 
     🔴🔴🔴 v1.2.1 修（保留）：**壳【不存在】时直接放行**（首次发布的正确行为）
 
@@ -1909,7 +1932,7 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
     inst = installed_shell_app_version(appname, bases=bases)
     if not inst:
         return True, "已安装的桌面入口读不到版本标记，需要重新生成", inst, cur
-    # 🔴🔴🔴 v1.2.4 第三道防线：**异常版本值不许触发重装**。
+    # 🔴🔴🔴 v1.2.4 第三道防线：**异常版本值不许触发「交互式发布」的自动重装**。
     #    事故：v1.2.3 的 compute_app_version() 在 NAS 上恒返回 "0.0.0"
     #    ⇒ 壳的 shell_version 也写成 "0.0.0" ⇒ inst("0.0.0") != cur
     #    ⇒ 闸门恒判「需刷新」⇒ 每次发布都卸载重装
@@ -1918,7 +1941,27 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
     #    现在版本号修好了，但**防御要留在闸门里**：
     #    「0.0.0」「0」「空」这类占位/异常值不构成「落后」的证据
     #    ⇒ 只有当 inst 是一个**正常的语义版本**且确实比 cur 老，才判需刷新。
+    #
+    # 🔴🔴🔴 v1.2.4.1 修正（实机发现）：
+    #    上一版把「异常版本」一律当「已是最新」⇒ **坏壳永远不会被修复**。
+    #    实机证据（老板 NAS）：
+    #        POST /api/docker/refresh → skipped:["fnstyle-dk-openlist"]
+    #        message: "已安装的桌面入口版本标记异常(0.0.0) 按「已是最新」处理"
+    #    ⇒ 壳永远停在 0.0.0 ⇒ 桌面图标点开永远是坏形态。
+    #
+    #    ⇒ 修正为**按调用场景区分**：
+    #      · repair_broken=False（默认）—— **交互式发布**路径：
+    #        坏壳当作「已是最新」放行，**绝不在老板点发布时偷偷重装**
+    #        （这是防无限重装循环的那道防线，语义必须保持）。
+    #      · repair_broken=True —— **批量刷新**路径（refresh_published_shells）：
+    #        坏壳判「需要修复」⇒ 主动重发一次。
+    #        ★ 之所以安全：刷新是**用户显式触发**的一次性动作，
+    #          重发成功后壳的 shell_version 会写成当前版本 ⇒ 再刷就是 skipped
+    #          ⇒ 不存在无限循环。
     if not _is_meaningful_version(inst):
+        if repair_broken:
+            return True, ("已安装的桌面入口版本标记异常(%s)，需要重新生成"
+                          "（坏壳修复）" % inst), inst, cur
         return False, ("已安装的桌面入口版本标记异常(%s)，按「已是最新」处理"
                        "（避免反复重装冲掉桌面布局）" % inst), inst, cur
     if not _is_meaningful_version(cur):
@@ -3210,7 +3253,8 @@ def refresh_published_shells(dry_run=False, only=None):
         #    · legacy_gateway 由 shell_needs_refresh 恒判「需刷新」
         _m = sh.get("mode") or MODE_DIRECT
         need, why, inst, cv = shell_needs_refresh(pkg, current_version=cur_app,
-                                                  mode=_m)
+                                                  mode=_m,
+                                                  repair_broken=True)
         item = {"pkgName": pkg, "container": sh.get("container"),
                 "installedVersion": inst, "currentVersion": cv,
                 "mode": _m,
