@@ -105,7 +105,11 @@ def download(nas_path, local_path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--out', default='/tmp/fnprobe_out.json')
+    # ⚠️ 默认输出到**仓库内**（2026-12-04 修正）：
+    #    /tmp 会被系统清理 ⇒ 隔夜再开工时快照消失 ⇒ 探针红 ⇒ 误判代码坏了。
+    ap.add_argument('--out',
+                    default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                         'fixtures', 'real_db_snapshot.json'))
     args = ap.parse_args()
 
     print('① 起容器（python:3.12-alpine，挂载 /usr/local + /vol1）只读导出 db')

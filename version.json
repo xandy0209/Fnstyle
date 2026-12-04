@@ -1,11 +1,11 @@
 {
-  "version": "1.2.6",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.6/fnstyle_1.2.6_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.6/fnstyle_1.2.6_all.fpk",
-  "changelog": "1.2.6：修复 1.2.5 在实机首次安装时完全失效的问题，并修复桌面主入口注册冲突。① Shell 语法错误 —— 1.2.5 新增的坏壳修复脚本 cmd/repair_shells.sh 在路径解析函数里把 if 的结束符误写成 for 循环的结束符，脚本根本无法执行；而安装回调用容错调用吞掉了报错，表现为安装成功但坏壳永远不被修复。本次修正语法，并把 shell 语法解析（bash -n）纳入发布前的强制回归 —— 此前只做文本断言，抓不到语法错误。② 桌面主入口注册冲突 —— 同一应用在入口登记表里有主入口与外网承载页两行，两者应用名完全相同；此前只按应用名查询（且只取一行），命中哪一行不确定，导致更新时撞上唯一索引、桌面主入口注册失败。本次改为按唯一索引的三元组（来源+应用名+服务名）查询，与索引完全对齐。③ 实机验证 —— 应用中心命令行工具的真实路径与应用中心接口的安装通道行为均已在设备上实测确认；坏壳修复链路经实机发布验证生效，修复后版本标记写正、重复执行不再重复重装。",
-  "sha256": "3528287d67c32e97e3ab7cdad302f381c23e3603c213ab7cff8813990c265f03",
-  "size": 1657533,
-  "md5": "d837116ec117301d380bfe9383313ef7",
-  "releaseDate": "2026-12-04T12:47:29Z",
-  "publishedAt": "2026-12-04T12:47:29Z"
+  "version": "1.2.7",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.7/fnstyle_1.2.7_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.7/fnstyle_1.2.7_all.fpk",
+  "changelog": "1.2.7：修复「发布到桌面后整个 fnOS 桌面所有图标点击无响应」的严重问题。① 根因 —— 桌面入口登记表里「可打开文件类型」列被写入了 JSON 对象 {}，而系统侧该列的类型是字符串数组 ⇒ 读取接口 100% 失败 ⇒ 前端整体降级成无真实标识的占位图标 ⇒ 全桌面图标点击无响应。本次把该列统一纠正为 JSON 数组 []，并在发布、刷新、首次安装、升级四条路径上加入自动纠正逻辑。② 新增专项回归 —— 锁定该列的写入值必须始终是数组，并加入反向校验确保任何人改回对象时立刻报错，防止此类问题再次发生。",
+  "sha256": "29e1f08eb9fa56cbc09e2208c4034524a51fb84a4f3183a999cb1a5bcc2f42f8",
+  "size": 1661422,
+  "md5": "6981dc264dcc9a34fbdbd04bea270322",
+  "releaseDate": "PENDING_BUILD",
+  "publishedAt": "PENDING_BUILD"
 }

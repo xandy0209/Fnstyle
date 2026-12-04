@@ -261,6 +261,43 @@ if ! command -v python3 >/dev/null 2>&1; then
     log "提示：未检测到 python3 —— 桌面入口可正常使用，独立 HTTP 服务(端口 ${TRIM_SERVICE_PORT:-9910})将不可用"
 fi
 
+# ---- ★ v1.2.7：自愈 entry.file 脏数据（**同步执行**，一条 UPDATE，极快）----
+# 🔴🔴🔴🔴 事故（2026-12-04 老板 NAS 实机，老板亲自定案）：
+#   历史版本往 trim_sac.entry 的 `file` 列写了 '{}'（**对象**），
+#   而 fnOS 侧该列映射为 Go 的 **[]string** ⇒
+#       json.Unmarshal("{}") → "json: cannot unmarshal object into Go value of type []string"
+#   ⇒ **getEntryList 接口 100% 失败**（errno 10000001）
+#   ⇒ 前端 Promise.all([getEntryList, getUserDesktop]) 整体 reject
+#   ⇒ 降级成硬编码的 entry:fallback:* 假图标（editable:false、无真实 entryKey）
+#   ⇒ **整个 fnOS 桌面所有图标点击全部无响应**（不只是新发布的那个）。
+#
+# ⚠️ 为什么必须同步执行（不能等 repair_shells.sh 的后台体）：
+#   ① 首次安装**不触发** post_upgrade.sh ⇒ 那条路覆盖不到首次安装；
+#   ② 后台体有 sleep 8 的延迟 ⇒ 这 8 秒里桌面仍然全点不动；
+#   ③ 这只是一条 UPDATE（毫秒级）⇒ 同步跑**不会**堵住 appcenter 的 start
+#      （与规则 74 的「90 秒重发」是完全不同量级的东西）。
+#
+# ⚠️ 为什么**必须在安装时**修而不是只在「发布/刷新」时修：
+#   老板装了新版但不点「发布到桌面」⇒ 存量脏行还在 ⇒ 桌面依旧全点不动。
+#   ⇒ 安装回调是唯一「装完必跑」的钩子 ⇒ 必须在这里自愈。
+#
+# ⚠️ 失败不阻断安装（脏数据只影响桌面图标，不影响应用本身运行）。
+if [ -f "${APP_ROOT}/ui/desktop_entry.py" ] && command -v python3 >/dev/null 2>&1; then
+    ( cd "${APP_ROOT}/ui" && python3 -c "
+import sys
+sys.path.insert(0, '.')
+try:
+    import desktop_entry as de
+    res = de.repair_entry_file_column()
+    print('[install_callback] entry.file 自愈：ok=%s 残留=%s err=%s' % (
+        res.get('ok'), res.get('repaired'), res.get('error') or ''))
+except Exception as e:
+    print('[install_callback] entry.file 自愈异常（忽略）：%r' % (e,))
+" ) 2>&1 | while IFS= read -r _line; do log "$_line"; done
+else
+    log "跳过 entry.file 自愈：缺 desktop_entry.py 或 python3"
+fi
+
 # ---- ★ v1.2.5：安装后修复桌面上「坏掉」的桌面入口壳 ----
 # 🔴 为什么首次安装也要修：
 #   post_upgrade.sh 只在 upgrade_callback 里被调用 ⇒ **首次安装不触发**

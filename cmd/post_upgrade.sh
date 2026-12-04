@@ -81,6 +81,36 @@ for f in "${DATA_DIR}/auto_apply_after_upgrade" \
 done
 log "升级后自动下发开关 = ${AUTO_APPLY}（1=自动下发 / 0=需手动）"
 
+# ---- ★ v1.2.7：同步自愈 entry.file 脏数据（**先于**后台体）----
+# 🔴🔴🔴🔴 事故（2026-12-04 老板 NAS 实机，老板亲自定案）：
+#   历史版本往 trim_sac.entry 的 `file` 列写了 '{}'（对象），
+#   而 fnOS 侧该列映射为 Go 的 **[]string**
+#   ⇒ json.Unmarshal("{}") 抛 "cannot unmarshal object into Go value of type []string"
+#   ⇒ **getEntryList 100% 失败** ⇒ 前端 Promise.all 整体 reject
+#   ⇒ 降级成 entry:fallback:* 假图标 ⇒ **整个 fnOS 桌面所有图标点不动**。
+#
+# ⚠️ 为什么必须放在**这里**（同步、且先于后台体）：
+#   ① 后台体开头有 `sleep 6` ⇒ 那 6 秒里桌面仍然全点不动；
+#   ② 后台体的重发路径（refresh_published_shells）虽然也含自愈，
+#      但那是**壳重发的副产品** ⇒ 一个壳都没有时就不会触发；
+#   ③ 这只是一条 UPDATE（毫秒级）⇒ 同步跑不会堵住 appcenter。
+# ⚠️ 失败不阻断升级（脏数据只影响桌面图标点击，不影响应用运行）。
+if [ -f "${APP_ROOT}/ui/desktop_entry.py" ] && command -v python3 >/dev/null 2>&1; then
+    ( cd "${APP_ROOT}/ui" && python3 -c "
+import sys
+sys.path.insert(0, '.')
+try:
+    import desktop_entry as de
+    res = de.repair_entry_file_column()
+    print('entry.file 自愈：ok=%s 残留=%s err=%s' % (
+        res.get('ok'), res.get('repaired'), res.get('error') or ''))
+except Exception as e:
+    print('entry.file 自愈异常（忽略）：%r' % (e,))
+" ) 2>&1 | while IFS= read -r _line; do log "$_line"; done
+else
+    log "跳过 entry.file 自愈：缺 desktop_entry.py 或 python3"
+fi
+
 # =========================================================================
 # 后台执行体
 # =========================================================================

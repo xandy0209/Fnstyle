@@ -259,7 +259,12 @@ except Exception as e:
 # ---------------------------------------------------------------------------
 section("⑭ 版本号 6 处一致")
 # ---------------------------------------------------------------------------
-EXPECT = "1.2.6"
+# ⚠️ 版本号**从 manifest 动态读**，不写死 ⇒ 以后升版不用改探针
+#    （写死 = 永久负债，每次升版必红 ⇒ 团队会养成「改测试让它过」的习惯）
+_mf = read(os.path.join(ROOT, "manifest"))
+_mv = re.search(r"^version\s*=\s*([\d.]+)", _mf or "", re.M)
+EXPECT = _mv.group(1) if _mv else "0.0.0"
+ck(bool(_mv), "manifest 能解析出版本号", EXPECT)
 six = [
     ("manifest", read(os.path.join(ROOT, "manifest")), r"^version\s*=\s*([\d.]+)"),
     ("index.cgi", read(os.path.join(UI, "index.cgi")),

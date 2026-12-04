@@ -3102,6 +3102,25 @@ def publish_to_desktop(container_name, title=None, port=None,
     #    必须显式写这两张表。
     #    ⚠️ v1.2.1：direct 形态要传 mode + port ⇒ 入口写成
     #      ://${host}:<port>/ 且 open_type=url、网关字段清空。
+    #
+    # 🔴🔴🔴🔴🔴 v1.2.7：**先自愈 entry.file 脏数据，再写新行**。
+    #    事故（2026-12-04 老板实机）：历史版本往 entry.file 写了 '{}'（对象），
+    #    而该列在 fnOS 侧映射为 Go 的 []string
+    #    ⇒ getEntryList 100% 失败 ⇒ 前端 Promise.all 整体 reject
+    #    ⇒ 降级成 entry:fallback:* 假图标 ⇒ **整个 fnOS 桌面所有图标点不动**。
+    #    ⇒ 只修新写的行没用：存量脏行会持续毒化桌面 ⇒ 必须先全表自愈。
+    try:
+        import desktop_entry as _de_fix
+        _fix = _de_fix.repair_entry_file_column()
+        if _fix.get("ok"):
+            steps.append("自愈 entry.file 脏数据：残留 %s 行"
+                         % _fix.get("repaired"))
+        else:
+            steps.append("⚠️ 自愈 entry.file 脏数据失败：%s"
+                         % (_fix.get("error") or "未知错误"))
+    except Exception as e:
+        steps.append("⚠️ 自愈 entry.file 脏数据异常（忽略）：%r" % (e,))
+
     ok4, reg = register_desktop_entry(appname, title=title,
                                        mode=_mode, port=port)
     if ok4:
@@ -3238,6 +3257,20 @@ def refresh_published_shells(dry_run=False, only=None):
     返回 {"total", "updated", "skipped", "failed", "items": [...]}
     """
     shells = list_published_shells()
+    # 🔴🔴🔴🔴🔴 v1.2.7：**先自愈 entry.file 脏数据**（哪怕一个壳都不用重发）。
+    #    事故（2026-12-04 老板实机）：entry.file 被写成 '{}'（对象），
+    #    而 fnOS 侧该列映射为 Go 的 []string ⇒ getEntryList 100% 失败
+    #    ⇒ 前端 Promise.all 整体 reject ⇒ 降级成 entry:fallback:* 假图标
+    #    ⇒ **整个 fnOS 桌面所有图标点击无响应**。
+    #    ⚠️ 这条脏数据与「壳是否需要刷新」完全无关 ⇒ 必须在闸门之前无条件修。
+    try:
+        import desktop_entry as _de_fix
+        _fix = _de_fix.repair_entry_file_column()
+        if not _fix.get("ok"):
+            print("[docker_desktop] ⚠️ 自愈 entry.file 脏数据失败：%s"
+                  % (_fix.get("error") or "未知错误"))
+    except Exception as e:
+        print("[docker_desktop] ⚠️ 自愈 entry.file 脏数据异常（忽略）：%r" % (e,))
     if only:
         want = set(only)
         shells = [s for s in shells if s["pkgName"] in want]

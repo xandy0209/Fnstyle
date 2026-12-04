@@ -72,6 +72,43 @@ UDE_COLUMNS = [
 
 SOURCE_APP_CENTER = "trim.app-center"
 ENTRY_TYPE_IFRAME = "iframe"
+
+# 🔴🔴🔴🔴🔴 v1.2.7 关键修复：entry.file 必须是 **JSON 数组**，不能是对象。
+#
+# 【事故经过（2026-12-04 老板 NAS 实机，老板亲自定案）】
+#   老板反馈：「我发布到桌面后，系统桌面就无法点击了」
+#   ⇒ **整个 fnOS 桌面所有图标点击全部无响应**（不只是新发布的那个）。
+#
+# 【根因（铁证链 100% 闭合）】
+#   fnOS 的 trim_sac 二进制里，entry 表的 `file` 列映射为 Go 的 `[]string`
+#   （前端 TXe() 里 `fileTypes: e.fileTypes` + `fileOpener: !!e.fileTypes?.length`
+#     ⇒ 它就是「这个应用能打开哪些文件类型」的**数组**）。
+#   而我们 INSERT 时往这一列写的是 **'{}'**（对象）⇒
+#       json.Unmarshal("{}") → "json: cannot unmarshal object into Go value of type []string"
+#   ⇒ **getEntryList 接口 100% 失败**（errno 10000001）
+#
+#   为什么一个坏行会毁掉整个桌面（决定性对照）：
+#     · getEntryList   —— 读 file 列 ⇒ 必 fail
+#     · getUserDesktop —— 不读 file 列 ⇒ 必 succ（同一个请求体，一个 fail 一个 succ）
+#   前端是 Promise.all([getEntryList, getUserDesktop])
+#   ⇒ 任一失败即整体 reject ⇒ catch 分支降级成硬编码的
+#     `entry:fallback:*` 假图标（editable:false、没有真实 entryKey）
+#   ⇒ 点假图标查不到 entry ⇒ **所有图标无响应**
+#   （浏览器控制台会报：Draggable item entry:fallback:trim.file-manager was dropped.）
+#
+# 【为什么之前没人发现】
+#   · 老板的桌面一直有图标（fallback 假图标也能显示）⇒ 视觉上完全正常
+#   · 只有**点击**才暴露 ⇒ 极易误判成「图标坏了」而查不到根因
+#   · 更阴的是：这行脏数据是**我们自己**写进去的
+#     （12-04 15:39 构建 fnstyle 壳应用时创建的 .web 服务行），
+#     卸载应用时官方只清 DB 的一部分，这行留在 trim_sac.entry 里 ⇒
+#     **卸载 FnStyle 也救不回来** ⇒ 老板重装系统级应用都解决不了。
+#
+# 【正确值】
+#   file 列 = 文件类型数组，无文件关联能力时应为空数组 '[]'
+#   ⚠️ feature 列也是 '{}'，但它映射的是 map[string]interface{} ⇒ 合法，别动。
+ENTRY_FILE_EMPTY = "'[]'"
+
 # 🔴🔴🔴 v1.2.1：direct 形态用 url 入口（新标签页直连容器端口）。
 #    不用 iframe 的原因：直连目标**没有**剥前缀的适配层
 #    ⇒ iframe 里的相对路径请求会 404；
@@ -94,6 +131,47 @@ def _psql(db, sql, timeout=30):
         return r.returncode, r.stdout, r.stderr
     except Exception as e:  # pragma: no cover - 环境异常
         return -1, "", str(e)
+
+
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴🔴🔴 v1.2.7：entry.file 脏数据自愈（详见 ENTRY_FILE_EMPTY 处的说明）
+#
+# 【为什么必须做自愈，而不是只改 INSERT】
+#   脏行是**已经落库**的历史数据。只改代码只保证「以后新写的行是对的」，
+#   而老板机器上那行 id=7259 还在 ⇒ getEntryList 继续 100% 失败
+#   ⇒ 桌面继续全部点不动。
+#   ⇒ 必须在「注册桌面入口」时顺手把**同一 app_name** 的历史脏行纠正掉。
+#
+# 【修的范围：只碰 file 列存的不是合法 JSON 数组的行】
+#   判定：file IS NOT NULL AND file <> '[]' AND file NOT LIKE '[%'
+#   ⇒ 只修「是对象/脏值」的行；已经是数组的一律不动（避免误伤原生应用）。
+#   ⚠️ 这是**全表**扫描（不限 app_name）——
+#      因为历史脏行可能属于任何一次发布留下的壳，
+#      而任意一行脏数据都会毒化整个桌面的 getEntryList。
+#      只修「不是数组的行」⇒ 对官方应用零影响。
+# ---------------------------------------------------------------------------
+def repair_entry_file_column():
+    """把 trim_sac.entry 里 file 列不是 JSON 数组的行纠正为 '[]'。
+
+    返回 dict：{ok, repaired, error}
+    """
+    sql = ("UPDATE entry SET file='[]', updated_at=NOW() "
+           "WHERE file IS NOT NULL AND file <> '[]' AND file NOT LIKE '[%';")
+    rc, out, err = _psql(TRIM_SAC_DB, sql)
+    if rc != 0:
+        return {"ok": False, "repaired": 0,
+                "error": (err or out or "psql 失败").strip()[:300]}
+    # psql 的 UPDATE 不返回受影响行数 ⇒ 补查一次确认
+    cnt_sql = ("SELECT COUNT(*) FROM entry "
+               "WHERE file IS NOT NULL AND file <> '[]' AND file NOT LIKE '[%';")
+    rows, e2 = _rows(TRIM_SAC_DB, cnt_sql)
+    if e2:
+        return {"ok": True, "repaired": -1, "error": ""}
+    try:
+        left = int(rows[0][0]) if rows else 0
+    except Exception:
+        left = -1
+    return {"ok": True, "repaired": left, "error": ""}
 
 
 def _q(value):
@@ -291,14 +369,14 @@ def register_web_entry(appname, title=None, uid=1000, is_admin="f",
         sql = (
             "UPDATE entry SET title=%s, \"desc\"=%s, icon=%s, open_type=%s, "
             "gateway_socket=%s, gateway_prefix=%s, url=%s, state=%s, "
-            "app_id=%s, service_name=%s, updated_at=%s WHERE id=%s;"
+            "app_id=%s, service_name=%s, file=%s, updated_at=%s WHERE id=%s;"
             % (_json_q(title), _json_q(""),
                _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
                   % appname),
                _q(ENTRY_TYPE_IFRAME),
                _q(""), _q(""),
                _json_q({"path": cgi_path}), _q(STATE_RUNNING),
-               str(app_id), _q(entry_name), _q(now),
+               str(app_id), _q(entry_name), ENTRY_FILE_EMPTY, _q(now),
                entry_id))
         rc, out, err = _psql(TRIM_SAC_DB, sql)
         if rc != 0:
@@ -319,7 +397,7 @@ def register_web_entry(appname, title=None, uid=1000, is_admin="f",
             _q(ENTRY_TYPE_IFRAME),
             _q(""), _q(""),
             _json_q({"path": cgi_path}), _q(""), "0", _q(is_admin), "'t'",
-            "0", "NULL", "'{}'", _q(STATE_RUNNING), "'f'", "'f'",
+            "0", "NULL", ENTRY_FILE_EMPTY, _q(STATE_RUNNING), "'f'", "'f'",
             _q(now), _q(now), _q(now), _q(now), _json_q({}),
             _q("thirdparty"),
         ]
@@ -491,14 +569,14 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
         sql = (
             "UPDATE entry SET title=%s, \"desc\"=%s, icon=%s, open_type=%s, "
             "gateway_socket=%s, gateway_prefix=%s, url=%s, state=%s, "
-            "app_id=%s, service_name=%s, updated_at=%s WHERE id=%s;"
+            "app_id=%s, service_name=%s, file=%s, updated_at=%s WHERE id=%s;"
             % (_json_q(title), _json_q(""),
                _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
                   % appname),
                _q(entry_open_type),
                _q(entry_socket), _q(entry_prefix),
                _json_q({"path": url_path}), _q(STATE_RUNNING),
-               str(app_id), _q(appname + ".main"), _q(now),
+               str(app_id), _q(appname + ".main"), ENTRY_FILE_EMPTY, _q(now),
                entry_id))
         rc, out, err = _psql(TRIM_SAC_DB, sql)
         if rc != 0:
@@ -519,7 +597,7 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
             _q(entry_open_type),
             _q(entry_socket), _q(entry_prefix),
             _json_q({"path": url_path}), _q(""), "0", _q(is_admin), "'t'",
-            "0", "NULL", "'{}'", _q(STATE_RUNNING), "'f'", "'f'",
+            "0", "NULL", ENTRY_FILE_EMPTY, _q(STATE_RUNNING), "'f'", "'f'",
             _q(now), _q(now), _q(now), _q(now), _json_q({}),
             _q("thirdparty"),
         ]
