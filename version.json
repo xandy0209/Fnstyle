@@ -2,5 +2,10 @@
   "version": "1.2.5",
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.5/fnstyle_1.2.5_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.5/fnstyle_1.2.5_all.fpk",
-  "changelog": "1.2.5：实机复验 v1.2.4 后发现两处真实缺陷，本次一并修掉。① 应用中心 CLI 路径修正 —— 设备上真实路径是 /usr/trim/bin/appcenter-cli，而原候选列表里的 /usr/local/bin/appcenter-cli 与 PATH 兜底都不存在，导致桌面入口的安装环节从未真正调用过应用中心 CLI。② 坏壳修复 —— 上一版把「版本标记异常」一律按「已是最新」放行，使得写坏了版本标记的桌面入口永远不会被修复，永远停在 0.0.0；现改为区分场景：点「发布」时放行不动，而「更新桌面入口」与安装后的自动修复会主动修一次，修完即幂等。"
+  "changelog": "1.2.5：实机复验 v1.2.4 后发现两处真实缺陷，本次一并修掉。① 应用中心 CLI 路径修正 —— 设备上真实路径是 /usr/trim/bin/appcenter-cli，而原候选列表里的 /usr/local/bin/appcenter-cli 与 PATH 兜底都不存在，导致桌面入口的安装环节从未真正调用过应用中心 CLI。② 坏壳修复 —— 上一版把「版本标记异常」一律按「已是最新」放行，使得写坏了版本标记的桌面入口永远不会被修复，永远停在 0.0.0；现改为区分场景：点「发布」时放行不动，而「更新桌面入口」与安装后的自动修复会主动修一次，修完即幂等。",
+  "sha256": "1f53cdcab6f224d591d6fd4ccb311b64c4ca5e528564c0b5bfe1c8ee09c444af",
+  "size": 1656853,
+  "md5": "03f0fb906d1e4f1de908a7c266e43e49",
+  "releaseDate": "2026-12-04T10:22:28Z",
+  "publishedAt": "2026-12-04T10:22:28Z"
 }
