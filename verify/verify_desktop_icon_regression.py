@@ -259,7 +259,7 @@ except Exception as e:
 # ---------------------------------------------------------------------------
 section("⑭ 版本号 6 处一致")
 # ---------------------------------------------------------------------------
-EXPECT = "1.2.5"
+EXPECT = "1.2.6"
 six = [
     ("manifest", read(os.path.join(ROOT, "manifest")), r"^version\s*=\s*([\d.]+)"),
     ("index.cgi", read(os.path.join(UI, "index.cgi")),
@@ -362,6 +362,102 @@ try:
            repr(_ic_calls[:2]))
 except Exception as e:
     ck(False, "repair_shells.sh 回归异常", repr(e))
+
+# ⑮-4 ★★★ 所有 shell 脚本必须**真能解析**（bash -n）
+# 🔴 为什么加这条（2026-12-04 实机事故）：
+#   v1.2.5 发布时 cmd/repair_shells.sh 的 resolve_share_root() 里
+#   把 if 的结束符写成了 done（for 循环的结束符）
+#   ⇒ `bash -n` 报 "syntax error near unexpected token `done'"
+#   ⇒ 脚本**完全无法执行**，但 install_callback 用 `|| true` 吞掉了错误
+#   ⇒ 安装照样报"成功"，坏壳永远没人修 ⇒ 实机才发现。
+#
+#   ⚠️ 之前的断言只检查「文件存在 + 含某字符串」⇒ **假绿**。
+#   ⚠️ 文本断言永远抓不到语法错误 ⇒ 必须真跑 `bash -n`。
+try:
+    import subprocess as _sp
+    _sh_files = []
+    _cmd_dir = os.path.join(ROOT, "cmd")
+    for _fn in sorted(os.listdir(_cmd_dir)):
+        _p = os.path.join(_cmd_dir, _fn)
+        if not os.path.isfile(_p):
+            continue
+        try:
+            with open(_p, "rb") as _f:
+                _head = _f.readline().decode("utf-8", "replace")
+        except Exception:
+            continue
+        if _head.startswith("#!") and ("bash" in _head or "/bin/sh" in _head):
+            _sh_files.append(_p)
+    ck(len(_sh_files) >= 5,
+       "扫描到足够的 shell 脚本（cmd/ 下 %d 个）" % len(_sh_files),
+       repr([os.path.basename(x) for x in _sh_files]))
+    for _p in _sh_files:
+        _bn = os.path.basename(_p)
+        _r = _sp.run(["bash", "-n", _p], capture_output=True, text=True)
+        ck(_r.returncode == 0,
+           "shell 语法可解析：cmd/%s" % _bn,
+           (_r.stderr or _r.stdout or "").strip()[:200])
+except Exception as e:
+    ck(False, "shell 语法检查异常", repr(e))
+
+# ---------------------------------------------------------------------------
+section("⑯ v1.2.6 实机复验修复：entry 唯一约束对齐 / shell 语法强制检查")
+# ---------------------------------------------------------------------------
+
+# ⑯-1 entry 查询必须按唯一索引三元组（source+app_name+service_name）
+# 🔴 为什么（2026-12-04 实机）：
+#   同一应用在 entry 表里有**两行**：<app>.main 与 <app>.web，
+#   两行的 app_name 完全相同 ⇒ 只按 app_name 查（LIMIT 1）命中哪行不确定
+#   ⇒ 实机报错 duplicate key value violates unique constraint
+#      "uk_entry_identity" ⇒ 桌面主入口注册失败。
+try:
+    _de = None
+    for _cand in ("desktop_entry",):
+        try:
+            _de = __import__(_cand)
+            break
+        except Exception:
+            _de = None
+    ck(_de is not None, "能导入 desktop_entry 模块")
+    if _de is not None:
+        import inspect as _i2
+        _sig = list(_i2.signature(_de._entry_exists).parameters)
+        ck("service_name" in _sig,
+           "_entry_exists 支持 service_name 参数",
+           repr(_sig))
+        _src = read(os.path.join(ROOT, "app", "ui", "desktop_entry.py")) or ""
+        ck("service_name = %s" in _src and "SOURCE_APP_CENTER" in _src,
+           "_entry_exists 按 (source, app_name, service_name) 三元组查"
+           "（与唯一索引 uk_entry_identity 对齐）")
+        # 调用点必须传完整 entryName
+        ck('_entry_exists(appname, appname + ".main")' in _src,
+           "register_desktop_entry 调用 _entry_exists 时传完整 entryName")
+        ck('_entry_exists_by_name(entry_name, appname)' in _src,
+           "register_web_entry 调用 _entry_exists_by_name 时带 app_name")
+        ck('_ude_exists(appname, appname + ".main")' in _src,
+           "register_desktop_entry 调用 _ude_exists 时传完整 entryName")
+except Exception as e:
+    ck(False, "entry 唯一约束对齐回归异常", repr(e))
+
+# ⑯-2 坏壳修复脚本必须**真的能跑**（不止是文本存在）
+# 🔴 v1.2.5 的教训：repair_shells.sh 有语法错误，但当时的断言只查
+#    「文件存在 + 含某字符串」⇒ 假绿 ⇒ 实机才发现脚本根本执行不了。
+try:
+    _rs = os.path.join(ROOT, "cmd", "repair_shells.sh")
+    ck(os.path.exists(_rs), "存在 cmd/repair_shells.sh")
+    if os.path.exists(_rs):
+        import subprocess as _sp2
+        _r2 = _sp2.run(["bash", "-n", _rs], capture_output=True, text=True)
+        ck(_r2.returncode == 0,
+           "repair_shells.sh 语法可解析（bash -n）",
+           (_r2.stderr or _r2.stdout or "").strip()[:200])
+        # 关键：resolve_share_root 里的 if 必须用 fi 收尾（不是 done）
+        _rsrc2 = read(_rs) or ""
+        _bad = [ln for ln in _rsrc2.splitlines()
+                if ln.strip() == "done" and "for " not in _rsrc2[:_rsrc2.find(ln)][-200:]]
+        ck(not _bad, "repair_shells.sh 无「if 用 done 收尾」的错误", repr(_bad[:2]))
+except Exception as e:
+    ck(False, "repair_shells.sh 可执行性回归异常", repr(e))
 
 # ---------------------------------------------------------------------------
 print("\n" + "=" * 62)

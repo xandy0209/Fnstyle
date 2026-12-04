@@ -162,8 +162,33 @@ def _get_service_info(appname):
     }, ""
 
 
-def _entry_exists(appname):
-    sql = "SELECT id FROM entry WHERE app_name = %s LIMIT 1;" % _q(appname)
+def _entry_exists(appname, service_name=None):
+    """查 entry 表里是否已有该应用的登记行。
+
+    🔴🔴🔴 v1.2.6 修正（2026-12-04 实机复验）：
+       老实现只按 `app_name` 查（`LIMIT 1`）：
+           SELECT id FROM entry WHERE app_name = 'fnstyle-dk-openlist'
+       ⚠️ 但**同一个应用会有两行 entry**：
+           · <app>.main —— 主入口（type=url 直连端口）
+           · <app>.web  —— 外网 URL 承载页入口（type=iframe）
+       两行的 app_name **完全相同** ⇒ `LIMIT 1` 命中哪一行**不确定**
+       ⇒ 可能命中 `.web` 那行 ⇒ 对它做 UPDATE 把 service_name 改成
+          `.main` ⇒ 撞唯一索引 uk_entry_identity(source, app_name, service_name)
+       ⇒ 实机报错：「更新 entry 失败：duplicate key value violates unique
+          constraint "uk_entry_identity"」⇒ **桌面主入口注册失败**。
+
+       正解：**按唯一索引的三元组查**（source + app_name + service_name）
+          ⇒ 与唯一索引完全对齐 ⇒ 命中的一定是「自己那一行」。
+       ⚠️ 传 service_name 时必须用**完整**的 entryName（`<app>.main`），
+          不是裸 appname。
+    """
+    if service_name:
+        sql = ("SELECT id FROM entry WHERE source = %s AND app_name = %s "
+               "AND service_name = %s LIMIT 1;"
+               % (_q(SOURCE_APP_CENTER), _q(appname), _q(service_name)))
+    else:
+        sql = ("SELECT id FROM entry WHERE source = %s AND app_name = %s "
+               "ORDER BY id LIMIT 1;" % (_q(SOURCE_APP_CENTER), _q(appname)))
     rows, err = _rows(TRIM_SAC_DB, sql)
     if err:
         return None, err
@@ -196,10 +221,20 @@ def _entry_exists(appname):
 #   ⇒ 才能注入 fnOS 原生标题栏按钮（跨源 iframe 做不到）
 
 
-def _entry_exists_by_name(entry_name):
-    """按 entry.service_name（= entryName）查已存在的 entry 行。"""
-    sql = ("SELECT id FROM entry WHERE service_name = %s LIMIT 1;"
-           % _q(entry_name))
+def _entry_exists_by_name(entry_name, appname=None):
+    """按 entry.service_name（= entryName）查已存在的 entry 行。
+
+    🔴 v1.2.6：传入 appname 时**同时**按 app_name 过滤
+       ⇒ 避免不同应用恰好用同一个 entryName 时误命中别人的行
+       （service_name 单独不唯一，只有三元组才唯一）。
+    """
+    if appname:
+        sql = ("SELECT id FROM entry WHERE source = %s AND app_name = %s "
+               "AND service_name = %s LIMIT 1;"
+               % (_q(SOURCE_APP_CENTER), _q(appname), _q(entry_name)))
+    else:
+        sql = ("SELECT id FROM entry WHERE service_name = %s LIMIT 1;"
+               % _q(entry_name))
     rows, err = _rows(TRIM_SAC_DB, sql)
     if err:
         return None, err
@@ -248,7 +283,7 @@ def register_web_entry(appname, title=None, uid=1000, is_admin="f",
     title = title or appname
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
-    exist_id, err = _entry_exists_by_name(entry_name)
+    exist_id, err = _entry_exists_by_name(entry_name, appname)
     if err:
         return {"success": False, "error": err, "steps": steps}
     if exist_id:
@@ -327,9 +362,21 @@ def register_web_entry(appname, title=None, uid=1000, is_admin="f",
     return {"success": True, "entry_id": entry_id, "sort": sort, "steps": steps}
 
 
-def _ude_exists(appname):
-    sql = ("SELECT id FROM user_desktop_entry "
-           "WHERE app_name = %s AND item_type = 'entry' LIMIT 1;" % _q(appname))
+def _ude_exists(appname, service_name=None):
+    """查 user_desktop_entry 里该应用的摆放行。
+
+    🔴 v1.2.6：同 entry —— 同一应用有 .main / .web 两行摆放，
+       只按 app_name 查会命中不确定 ⇒ 传 service_name 时按三元组查。
+    """
+    if service_name:
+        sql = ("SELECT id FROM user_desktop_entry "
+               "WHERE app_name = %s AND service_name = %s "
+               "AND item_type = 'entry' LIMIT 1;"
+               % (_q(appname), _q(service_name)))
+    else:
+        sql = ("SELECT id FROM user_desktop_entry "
+               "WHERE app_name = %s AND item_type = 'entry' LIMIT 1;"
+               % _q(appname))
     rows, err = _rows(TRIM_SAC_DB, sql)
     if err:
         return None, err
@@ -430,7 +477,10 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
     now = time.strftime("%Y-%m-%d %H:%M:%S")
 
     # ---- ① entry 表 ----
-    exist_id, err = _entry_exists(appname)
+    # 🔴 v1.2.6：必须按 (source, app_name, service_name) 三元组查
+    #    ⇒ 与唯一索引 uk_entry_identity 对齐 ⇒ 命中的一定是自己那一行
+    #    （同一 app_name 有 .main / .web 两行，单列查会撞车）
+    exist_id, err = _entry_exists(appname, appname + ".main")
     if err:
         return {"success": False, "error": err, "steps": steps}
     if exist_id:
@@ -483,7 +533,7 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
         steps.append("写入 entry（id=%s）" % entry_id)
 
     # ---- ② user_desktop_entry 表 ----
-    ude_id, err = _ude_exists(appname)
+    ude_id, err = _ude_exists(appname, appname + ".main")
     if err:
         return {"success": False, "error": err, "steps": steps}
     if ude_id:

@@ -52,7 +52,7 @@ resolve_share_root() {
     if [ -n "${TRIM_DATA_SHARE_PATHS:-}" ]; then
         p="${TRIM_DATA_SHARE_PATHS%%:*}"
         if [ -n "$p" ] && [ -d "$p" ]; then printf '%s' "$p"; return 0; fi
-    done
+    fi
     printf '%s' "/vol1/@appshare/${APP_NAME}"
 }
 SHARE_ROOT="$(resolve_share_root)"
