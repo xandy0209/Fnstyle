@@ -129,14 +129,12 @@
       var name = it.name || '(未命名)';
       var p = it.suggestPort || 0;
       var published = !!it.published;
-      /* 🔴🔴🔴 v1.2.1：发布形态。
-         默认「同源网关」—— 保持既有行为，零回归。
-         「直连端口」用于个别 SPA 应用：不经网关、不改写任何内容，
-         从根上避开「路由基准被污染 ⇒ 白屏」的问题。
-         ⚠️ 容器若用 labels 声明了 fnstyle.mode，后端会优先用它；
-            这里的下拉是**临时覆盖**（老板本次发布的意图）。 */
-      var declaredMode = (it.mode || '').toString().trim().toLowerCase();
-      var selMode = declaredMode === 'direct' ? 'direct' : 'gateway';
+      /* 🔴🔴🔴 v1.2.3：发布形态下拉**已下线**。
+         老板 2026-12-04 拍板：只保留一条链路 —— 桌面入口直连容器端口
+         （fnOS 原生 type=url + protocol/port/fnDomain，内外网自动分流），
+         同源网关形态（改写上游 HTML/JS/CSS 加前缀 ⇒ 污染 SPA 路由基准
+         ⇒ 白屏 + 地址栏跳 @init）彻底删除。
+         ⇒ 下拉、说明文案、mode 透传全部移除；用户只需填端口 +（可选）外网 URL。 */
       return '' +
         '<div class="docker-item' + (published ? ' published' : '') + '" data-cid="' + esc(it.id) + '">' +
           '<div class="di-main">' +
@@ -166,16 +164,6 @@
               'placeholder="' + (p ? String(p) : '必填') + '" ' +
               'value="' + (p ? p : '') + '"' +
               (published ? ' disabled' : '') + '>' +
-            /* 🔴 v1.2.1：发布形态下拉 */
-            (published ? '' :
-              '<span class="di-mode-label">形态</span>' +
-              '<select class="di-mode"' +
-                ' title="同源网关：保留 fnOS 标题栏；直连端口：不改写任何内容">' +
-              '<option value="gateway"' +
-                (selMode === 'gateway' ? ' selected' : '') + '>同源网关</option>' +
-              '<option value="direct"' +
-                (selMode === 'direct' ? ' selected' : '') + '>直连端口</option>' +
-              '</select>') +
             (published
               ? '<span class="di-done">已在桌面</span>' +
                 '<button class="btn sm ghost" data-refresh="' + esc(it.pkgName || '') + '">' +
@@ -185,45 +173,79 @@
               : '<button class="btn sm primary" data-publish="' + esc(name) + '">' +
                 '发布到桌面</button>') +
           '</div>' +
-          /* 🔴 v1.2.1：形态说明**放在 .di-action 外面**（.docker-item 的直接子元素）。
-             为什么：说明文字很长，放在 .di-action 里会让这个 flex 容器的
-             **内在尺寸**被撑到 ~1100px ⇒ 窄屏下整行反向溢出，
-             「发布到桌面」按钮被挤出可视区（实测 btnRight=152）。
-             提到卡片层后，说明独占一行、跨整卡宽度，控件行也能正常收缩。 */
+          /* 🔴🔴🔴 v1.2.3：外网 URL 录入行。
+             为什么**放在 .di-action 外面**（.docker-item 的直接子元素）：
+             URL 文本很长，放在 .di-action 这个 flex 容器里会让它的
+             **内在尺寸**被撑爆 ⇒ 窄屏下整行反向溢出，「发布到桌面」
+             按钮被挤出可视区（规则 80 同款坑）。
+             提到卡片层后独占一行、跨整卡宽度，控件行也能正常收缩。 */
           (published ? '' :
-            '<div class="di-mode-hint" data-mode-hint="' + esc(it.id) + '">' +
-            esc(modeHint(selMode)) + '</div>') +
+            '<div class="di-ext-row">' +
+              '<span class="di-ext-label">外网 URL</span>' +
+              '<input class="di-ext-url" type="text" ' +
+                'placeholder="https://你的域名/路径（可选）" ' +
+                'value="' + esc(it.externalUrl || '') + '" ' +
+                'autocomplete="off" spellcheck="false">' +
+            '</div>') +
+          (published ? '' :
+            '<div class="di-ext-hint">' +
+            '桌面图标直连容器端口：内网走本机地址，外网由 FN Connect 自动中继到同一端口。' +
+            '填入外网 URL 后会额外生成一个「外部入口」窗口（内嵌该地址），仅 https 可用。' +
+            '</div>') +
         '</div>';
     }).join('') + hiddenHtml;
 
-    /* 🔴 v1.2.1：形态下拉变化 → 实时更新说明文字 */
-    var selBoxes = box.querySelectorAll('.di-mode');
-    for (var i = 0; i < selBoxes.length; i++) {
-      selBoxes[i].addEventListener('change', onModeChange);
+    /* 🔴 v1.2.3：外网 URL 输入框 → 实时校验并给出混合内容警告 */
+    var extBoxes = box.querySelectorAll('.di-ext-url');
+    for (var i = 0; i < extBoxes.length; i++) {
+      extBoxes[i].addEventListener('input', onExtUrlInput);
     }
   }
 
-  /* v1.2.1：两种形态的说明文案 */
-  function modeHint(mode) {
-    return mode === 'direct'
-      ? '直连端口：桌面入口直接打开容器端口，不经网关、不改写任何内容，' +
-        '彻底避开个别 SPA 应用白屏 / 地址异常；代价是不再注入 fnOS 标题栏，' +
-        '且以新标签页方式打开。'
-      : '同源网关：经 FnStyle 网关转发，保留 fnOS 原生标题栏，自动适配资源路径；' +
-        '个别 SPA 应用可能出现页面空白或地址异常，可改用「直连端口」。';
+  /* v1.2.3：外网 URL 的前端校验（与后端 normalize_external_url 同口径）。
+     ⚠️ 关键事实（2026-12-04 实机 + Chrome 无头实测）：
+        fnOS 桌面窗口顶层**恒为 HTTPS**（nginx 80/443/580 全 302 → :5443 ssl）
+        ⇒ iframe 内嵌明文 HTTP 会被浏览器按「混合内容」拦截。
+     ⇒ 用 http:// 的外网 URL 在这里就明说，不能让老板发完才发现打不开。 */
+  function checkExtUrl(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return { ok: true, level: '', msg: '' };
+    s = s.replace(/：/g, ':').replace(/／/g, '/');
+    if (s.toLowerCase().indexOf('www.') === 0 && s.toLowerCase().indexOf('://') < 0) {
+      s = 'https://' + s;
+    }
+    if (s.toLowerCase().indexOf('http://') === 0) {
+      return { ok: false, level: 'err',
+        msg: 'http:// 会被浏览器按混合内容拦截（桌面窗口本身是 HTTPS），请改用 https://' };
+    }
+    if (s.toLowerCase().indexOf('https://') !== 0) {
+      return { ok: false, level: 'err',
+        msg: '必须以 http:// 或 https:// 开头（以 www. 开头会自动补 https://）' };
+    }
+    var rest = s.split('://')[1] || '';
+    var host = rest.split('/')[0].split('?')[0].split('#')[0];
+    if (!host) return { ok: false, level: 'err', msg: '缺少主机名' };
+    if (/\s/.test(s)) return { ok: false, level: 'err', msg: '不能包含空格' };
+    return { ok: true, level: 'ok', msg: '已识别为 https 外网地址' };
   }
 
-  function onModeChange(e) {
-    var sel = e && e.target;
-    if (!sel || !sel.classList) return;
-    var item = sel.closest ? sel.closest('.docker-item') : null;
+  function onExtUrlInput(e) {
+    var inp = e && e.target;
+    if (!inp || !inp.classList) return;
+    var item = inp.closest ? inp.closest('.docker-item') : null;
     if (!item) return;
-    var hint = item.querySelector('.di-mode-hint');
-    if (hint) {
-      var m = sel.value === 'direct' ? 'direct' : 'gateway';
-      hint.textContent = modeHint(m);
-      hint.classList.toggle('warn', m === 'direct');
+    var hint = item.querySelector('.di-ext-hint');
+    if (!hint) return;
+    var base = '桌面图标直连容器端口：内网走本机地址，外网由 FN Connect 自动中继到同一端口。' +
+      '填入外网 URL 后会额外生成一个「外部入口」窗口（内嵌该地址），仅 https 可用。';
+    var r = checkExtUrl(inp.value);
+    hint.classList.remove('ok', 'err');
+    if (!r.msg) {
+      hint.textContent = base;
+      return;
     }
+    hint.classList.add(r.level);
+    hint.textContent = base + ' ⚠️ ' + r.msg;
   }
 
   function setStatus(text) {
@@ -301,21 +323,37 @@
       }
       return;
     }
-    /* 🔴🔴🔴 v1.2.1：发布形态（临时覆盖容器 labels 的声明）。
-       · 同源网关（默认）：经网关转发，保留 fnOS 标题栏
-       · 直连端口：直接打开容器端口，不改写任何内容
-       ⚠️ 两者都传 —— 后端按「override > labels > 默认」判定。 */
-    var modeSel = item ? item.querySelector('.di-mode') : null;
-    var mode = modeSel ? modeSel.value : 'gateway';
+    /* 🔴🔴🔴 v1.2.3：外网 URL（可选）。
+       · 留空 ⇒ 只用内网直连 + FN Connect 外网中继（fnOS 原生自动分流）
+       · 填 https://xxx ⇒ 额外生成「外部入口」承载页（iframe 内嵌该地址）
+       ⚠️ http:// 会被浏览器按混合内容拦截（桌面窗口顶层恒为 HTTPS）
+          ⇒ 这里直接拦下并说清楚，不让老板发完才发现打不开。 */
+    var extInput = item ? item.querySelector('.di-ext-url') : null;
+    var extUrl = extInput ? String(extInput.value || '').trim() : '';
+    if (extUrl) {
+      var chk = checkExtUrl(extUrl);
+      if (!chk.ok) {
+        setStatus('外网 URL 有问题：' + chk.msg);
+        notify('外网 URL 有问题：' + chk.msg, 'err');
+        if (extInput) {
+          extInput.focus();
+          extInput.classList.add('di-port-err');
+          setTimeout(function () {
+            extInput.classList.remove('di-port-err');
+          }, 1600);
+        }
+        return;
+      }
+    }
     var orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = '发布中…';
-    setStatus('正在发布「' + name + '」到桌面' +
-      (mode === 'direct' ? '（直连端口）' : '（同源网关）') + '，请稍候…');
+    setStatus('正在发布「' + name + '」到桌面（直连端口' +
+      (extUrl ? '，含外网入口' : '') + '），请稍候…');
 
     api('api/docker/publish', {
       method: 'POST',
-      body: { container: name, port: port, mode: mode },
+      body: { container: name, port: port, externalUrl: extUrl },
       timeout: 180000
     }).then(function (r) {
       if (r && r.success) {

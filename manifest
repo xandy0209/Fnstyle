@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.2
+version             = 1.2.3
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.2：Docker 应用发布新增「直连端口」形态。① 发布形态二选一 —— 「同源网关」保持原有行为（经 FnStyle 网关转发，保留 fnOS 原生标题栏，自动适配资源路径）；「直连端口」直接打开容器端口，不经网关、不改写任何内容，彻底避开个别 SPA 应用（路由基准字段被网关改写后白屏、地址栏丢前缀）的问题。② 容器可用 labels 声明默认形态（fnstyle.mode=direct|gateway、fnstyle.port、fnstyle.title），也可在发布面板里临时切换，覆盖 labels。③ 网关代理补齐三项改写 —— 剥掉 Set-Cookie 的 Domain、补齐 CORS 响应头、把 Origin/Referer 改写为上游地址（Referer 保留路径），减少后端校验失败。④ 桌面入口跟随软件版本自动更新，直连形态同样支持。
-checksum              = 8ce047ec29cf4b753c8a4f8f77a0fb97
+changelog          = 1.2.3：重构「Docker 应用发布到桌面」的落地方式。① 新增外网 URL 录入 —— 发布时可填写该应用的公网访问地址（https://…），作为「外部入口」另挂一个桌面图标（承载页内嵌显示）；留空则只用内网直连。② 删除同源网关形态 —— 原网关会改写上游 HTML/JS/CSS 的资源路径，而部分 SPA 应用的这个字段兼作路由基准，被改写后路由守卫跳空、页面白屏且地址栏丢前缀；现在桌面入口直连容器端口，全程零代理、零改写。③ 内外网自动分流 —— 桌面入口由 fnOS 原生接管，内网走本机地址，外网经 FN Connect 中继到同一端口，无需手工判断当前网络。④ 发布面板不再有形态选项，只保留端口与外网 URL 两项输入。⑤ 旧的同源网关桌面入口会被自动识别并重发为直连形态。
+checksum              = 0871a357ef178e4574ce8ec2f7d554ed

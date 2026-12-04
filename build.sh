@@ -174,6 +174,20 @@ TMP_OUT="$(mktemp -d)"
 for entry in manifest app.tgz cmd config wizard ICON.PNG ICON_256.PNG; do
     cp -R "$entry" "$TMP_OUT/"
 done
+# 🔴🔴🔴 2026-12-04 实机事故修复：统一 cmd/ 下生命周期脚本的可执行位。
+#   起因：`cp -R` 会**保留原权限** ⇒ 仓库里漏 chmod 的脚本
+#   （实测 cmd/restore_deferred.sh 是 644，其余是 755）会以 644 打进 fpk。
+#   fnOS 生命周期回调按权限位决定是否直接执行该脚本 ⇒ 644 的
+#   restore_deferred.sh 会执行失败（升级收尾不跑 ⇒ 桌面入口不刷新）。
+#   ⇒ 这里在打包前**强制**统一，不依赖仓库里的权限位是否正确。
+for f in "$TMP_OUT"/cmd/*; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+        *.sh|main|*_callback|*_init)
+            chmod 755 "$f"
+            ;;
+    esac
+done
 normalize_mtimes "$TMP_OUT"
 OUT_FILES="$(portable_find_sorted "$TMP_OUT")"
 tar --owner=0 --group=0 --numeric-owner \

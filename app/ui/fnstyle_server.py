@@ -666,6 +666,14 @@ class Handler(BaseHTTPRequestHandler):
             it["published"] = published.get(pkg, False)
             it["pkgName"] = pkg
             it["suggestPort"] = _dd.pick_port(it)
+            # 🔴 v1.2.3：回填已发布壳的外网 URL ⇒ 前端输入框预填，
+            #    重新发布时不会把老板录的地址弄丢。
+            it["externalUrl"] = ""
+            if it["published"]:
+                try:
+                    it["externalUrl"] = _dd.installed_shell_external_url(pkg)
+                except Exception:
+                    it["externalUrl"] = ""
         # 🔴 2026-11-29：被隐藏的辅助组件容器（老板要求「不是真实应用的容器
         #    就不要呈现」）—— 只给名称与原因，不给端口等发布信息。
         hidden_brief = [{
@@ -682,7 +690,11 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_docker_publish(self):
         """把指定 Docker 容器发布到 fnOS 桌面（POST）。
 
-        请求体：{"container": "openlist", "title": "可选显示名", "port": 5244}
+        请求体：{"container": "openlist", "title": "可选显示名", "port": 5244,
+                "externalUrl": "可选外网 URL（https://…）"}
+
+        🔴 v1.2.3：内网走 fnOS 原生直连（protocol+port+fnDomain 自动分流内外网），
+        外网 URL 作为「外部入口」备选，写进壳的 ui/external_url 并生成承载页。
         """
         try:
             body = self._read_json_body()
@@ -707,13 +719,28 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(400, {"success": False, "error": "端口参数非法"})
                 return True
-        # 🔴🔴🔴 v1.2.1：发布形态（可选）。
-        #    None/"" ⇒ 自动判定（容器 labels 声明 > 默认 gateway）
-        #    "gateway" / "direct" ⇒ 强制指定
+        # 🔴🔴🔴 v1.2.3：外网 URL（可选）—— 非空时作为「外部入口」备选。
+        #    校验失败直接拦下（错误信息由 normalize_external_url 给出）。
+        external_url = str((body or {}).get("externalUrl")
+                           or (body or {}).get("external_url") or "").strip()
+        if external_url:
+            try:
+                ok, norm_url, err = _dd.normalize_external_url(external_url)
+            except Exception as e:
+                self._send_json(400, {"success": False,
+                                      "error": "外网 URL 校验失败：%s" % e})
+                return True
+            if not ok:
+                self._send_json(400, {"success": False, "error": err,
+                                      "field": "externalUrl"})
+                return True
+            external_url = norm_url
+        # 🔴 v1.2.3：发布形态已统一为直连（direct）。
+        #    保留 mode 入参只为兼容旧前端/旧调用 —— 任何取值都会被归一到 direct。
         mode = str((body or {}).get("mode") or "").strip() or None
         try:
             result = _dd.publish_to_desktop(container, title=title, port=port,
-                                            mode=mode)
+                                            mode=mode, external_url=external_url)
         except Exception as e:
             self._send_json(500, {"success": False, "error": str(e)})
             return True
@@ -762,9 +789,13 @@ class Handler(BaseHTTPRequestHandler):
         """刷新桌面上**落后的**桌面入口（POST）：{"pkgName": "可选"}。
 
         🔴 v1.2.0 产品化新增：
-           壳应用 fpk 内部**打进了一份** gw_proxy.py。主应用升级修好了它，
-           但已安装的壳还是**旧的那份** ⇒ 客户机上「OpenList 点开白屏 /
-           样式丢失」会复现，而客户完全不知情。
+           壳应用 fpk 内部会打进一份**版本标记** ui/shell_version。
+           主应用升级后版本号变，但已安装的壳还是**旧的那份**
+           ⇒ 客户机上「OpenList 点开白屏 / 样式丢失」会复现，而客户完全不知情。
+
+           🔴 v1.2.3：判据从「gw_proxy.py 哈希」换成「ui/shell_version 标记」
+              （网关形态已删除，壳里不再有 gw_proxy.py）。
+              旧的同源网关壳恒判「需刷新」⇒ 会被重发成直连形态。
 
            本接口 = 手动版的「升级后自动重发」，供用户自助，
            也是升级时自动重发失败后的兜底入口。

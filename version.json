@@ -1,11 +1,11 @@
 {
-  "version": "1.2.2",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.2/fnstyle_1.2.2_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.2/fnstyle_1.2.2_all.fpk",
-  "changelog": "1.2.2：修复「Docker 应用」发布到桌面时首次发布被误拦的问题。① 桌面入口版本闸门此前把「该容器的桌面入口尚未创建（首次发布）」误判为「桌面入口版本过旧」，导致从未发布过的容器无法发布，并给出误导性提示。现在未检测到已有桌面入口时直接放行，仅当桌面入口确实存在且携带的网关代理版本落后时才拦截并提示刷新。② 「更新桌面入口」在判定入口形态时同步识别直连形态，直连形态按软件版本比对、网关形态按网关代理文件哈希比对。",
-  "sha256": "6d872460fe6bd49c40da771b147b7c85fac812074abcfa36cec8474162bf3c85",
-  "size": 1672121,
-  "releaseDate": "2026-12-04T07:54:03.285931+08:00",
-  "publishedAt": "2026-12-02T02:01:21Z",
-  "md5": "2e53dd980d0166e46314eef35c2a2355"
+  "version": "1.2.3",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.3/fnstyle_1.2.3_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.3/fnstyle_1.2.3_all.fpk",
+  "changelog": "1.2.3：重构「Docker 应用发布到桌面」的落地方式。① 新增外网 URL 录入 —— 发布时可填写该应用的公网访问地址（https://…），作为「外部入口」另挂一个桌面图标（承载页内嵌显示）；留空则只用内网直连。② 删除同源网关形态 —— 原网关会改写上游 HTML/JS/CSS 的资源路径，而部分 SPA 应用的这个字段兼作路由基准，被改写后路由守卫跳空、页面白屏且地址栏丢前缀；现在桌面入口直连容器端口，全程零代理、零改写。③ 内外网自动分流 —— 桌面入口由 fnOS 原生接管，内网走本机地址，外网经 FN Connect 中继到同一端口，无需手工判断当前网络。④ 发布面板不再有形态选项，只保留端口与外网 URL 两项输入。⑤ 旧的同源网关桌面入口会被自动识别并重发为直连形态。",
+  "sha256": "8650e36245351e711c55b07c71311acb73a6bd8837fd97923e53ac30e874c215",
+  "size": 1650442,
+  "releaseDate": "2026-12-04T06:37:57Z",
+  "publishedAt": "",
+  "md5": "570b83fa30140131245740d00084b801"
 }

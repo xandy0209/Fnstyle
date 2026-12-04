@@ -252,16 +252,19 @@ def main():
         os.environ.pop("MOCK_UNINSTALL_STUCK", None)
 
     print("\n[T8] 壳应用包结构正确性（bash 语法 / ui/config / 模板渲染）")
+    # 🔴🔴 v1.2.3：断言模型随发布形态重写。
+    #   旧断言全按「同源网关」写（type=iframe / gatewayPrefix / gatewaySocket /
+    #   cmd/main 含 proxy 路径与 .sock）⇒ v1.2.3 删掉网关形态后**全部失效**。
+    #   ⇒ 必须同步改成「直连端口」模型，否则探针变成沉默的假绿。
     try:
         import tarfile
         import io as _io
         import subprocess
         import docker_desktop as dd
         icon = dd.make_placeholder_icon((80, 140, 220))
-        gw = os.path.join(UI, "gw_proxy.py")
         tmp_fpk = "/tmp/dd_probe_shell.fpk"
         ok, msg = dd.build_shell_fpk(
-            "fnstyle-dk-probe", "探针应用", 5244, tmp_fpk, "probe", "1.0.0", icon, gw)
+            "fnstyle-dk-probe", "探针应用", 5244, tmp_fpk, "probe", "1.0.0", icon)
         check("壳应用 fpk 生成成功", ok, msg)
         tf = tarfile.open(tmp_fpk, mode="r:gz")
 
@@ -277,35 +280,81 @@ def main():
         check("cmd/main bash 语法合法", p.returncode == 0,
               p.stderr.decode("utf-8", "replace")[:300])
 
-        # 🔴 回归重点 2：cmd/main 必须是「可执行到 start 分支」的脚本
+        # 🔴 回归重点 2（v1.2.3 重写）：直连形态的 cmd/main 是**空转脚本**
+        #    —— 不启动任何代理（网关形态已删）⇒ 断言「不得再有 proxy/socket」
         check("cmd/main 含 start 分支", "start)" in main_body or "start)" in main_body,
               main_body[:200])
-        check("cmd/main 含 proxy 路径", "gw_proxy.py" in main_body, "")
-        check("cmd/main 写 socket 路径", ".sock" in main_body, "")
+        check("cmd/main 不含 gateway proxy 路径",
+              "gw_proxy.py" not in main_body, main_body[:300])
+        check("cmd/main 不含 unix socket 路径", ".sock" not in main_body,
+              main_body[:300])
+        check("cmd/main 不启动 python3 进程",
+              "python3" not in main_body, main_body[:300])
 
-        # ui/config 结构
+        # ui/config 结构（v1.2.3：直连入口 = type=url + protocol + port）
         inner = _io.BytesIO(tf.extractfile("app.tgz").read())
         it = tarfile.open(fileobj=inner, mode="r:gz")
+        names_inner = it.getnames()
         cfg = json.loads(it.extractfile("ui/config").read().decode("utf-8"))
         entry = (cfg.get(".url") or {}).get("fnstyle-dk-probe.main")
         check("ui/config 含 .main 入口", isinstance(entry, dict), cfg)
         if isinstance(entry, dict):
-            check("入口 type=iframe", entry.get("type") == "iframe", entry)
-            check("入口 url 指向同源 CGI",
-                  entry.get("url") == "/cgi/ThirdParty/fnstyle-dk-probe/index.cgi",
-                  entry)
-            check("入口声明 gatewayPrefix",
-                  entry.get("gatewayPrefix") == "/app/fnstyle-dk-probe", entry)
-            check("入口声明 gatewaySocket",
-                  entry.get("gatewaySocket") == "fnstyle-dk-probe.sock", entry)
+            check("入口 type=url（直连）", entry.get("type") == "url", entry)
+            check("入口 protocol=http", entry.get("protocol") == "http", entry)
+            check("入口 port=5244", str(entry.get("port")) == "5244", entry)
+            check("入口 url=根路径", entry.get("url") == "/", entry)
+            check("入口**不**声明 gatewayPrefix",
+                  not entry.get("gatewayPrefix"), entry)
+            check("入口**不**声明 gatewaySocket",
+                  not entry.get("gatewaySocket"), entry)
 
-        # 🔴 回归重点 3：承载页 HTML 渲染后不能残留 {{ }}（CSS/JS 被撑坏）
-        html = it.extractfile("ui/index.html").read().decode("utf-8", "replace")
+        # 🔴 v1.2.3：直连壳**不再打包任何网关资产**
+        check("包内**无** ui/gw_proxy.py",
+              "ui/gw_proxy.py" not in names_inner, names_inner)
+
+        # 🔴 v1.2.3：版本闸门判据（ui/shell_version）必须进包
+        sv = it.extractfile("ui/shell_version").read().decode("utf-8").strip()
+        check("包内含 ui/shell_version 标记", sv == "1.0.0", sv)
+
+        # 🔴 v1.2.3：未录入外网 URL ⇒ **不打**承载页（index.cgi / index.html）
+        check("未录入外网 URL 时不含 ui/index.cgi",
+              "ui/index.cgi" not in names_inner, names_inner)
+        check("未录入外网 URL 时不含 ui/index.html",
+              "ui/index.html" not in names_inner, names_inner)
+        check("未录入外网 URL 时 ui/external_url 为空",
+              it.extractfile("ui/external_url").read().decode("utf-8").strip() == "", "")
+
+        # 🔴 v1.2.3：**录入了外网 URL** ⇒ 必须带承载页（iframe 内嵌）
+        tmp_fpk2 = "/tmp/dd_probe_shell_web.fpk"
+        ok2, msg2 = dd.build_shell_fpk(
+            "fnstyle-dk-probe2", "探针应用2", 5244, tmp_fpk2, "probe", "1.0.0", icon,
+            external_url="https://example.com/app")
+        check("带外网 URL 的壳 fpk 生成成功", ok2, msg2)
+        tf2 = tarfile.open(tmp_fpk2, mode="r:gz")
+        inner2 = _io.BytesIO(tf2.extractfile("app.tgz").read())
+        it2 = tarfile.open(fileobj=inner2, mode="r:gz")
+        names2 = it2.getnames()
+        check("带外网 URL 时含 ui/index.cgi", "ui/index.cgi" in names2, names2)
+        check("带外网 URL 时含 ui/index.html", "ui/index.html" in names2, names2)
+        check("ui/external_url 落盘为录入值",
+              it2.extractfile("ui/external_url").read().decode("utf-8").strip()
+              == "https://example.com/app", "")
+        html = it2.extractfile("ui/index.html").read().decode("utf-8", "replace")
         check("承载页无 {{ }} 残留",
               "{{" not in html and "}}" not in html, "")
-        check("承载页 title 已替换", "<title>探针应用</title>" in html,
+        check("承载页 title 已替换", "<title>探针应用2</title>" in html,
               html[:200])
         check("承载页含 iframe", "<iframe" in html, "")
+        check("承载页内嵌的是外网 URL",
+              "https://example.com/app" in html, html[:300])
+        # 主入口仍是直连（承载页是**另一个**入口，不污染 .main）
+        cfg2 = json.loads(it2.extractfile("ui/config").read().decode("utf-8"))
+        e2 = (cfg2.get(".url") or {}).get("fnstyle-dk-probe2.main")
+        check("带外网 URL 时主入口仍是 type=url 直连",
+              isinstance(e2, dict) and e2.get("type") == "url"
+              and e2.get("protocol") == "http", e2)
+        if os.path.exists(tmp_fpk2):
+            os.remove(tmp_fpk2)
 
         # manifest 关键字段
         man = tf.extractfile("manifest").read().decode("utf-8", "replace")

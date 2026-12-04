@@ -12,7 +12,8 @@
 # 旧版本要用户手动点一次「应用到系统」才恢复 ⇒ 产品化不能这样。
 #
 # 本脚本在 upgrade_callback 里被调用，自动完成两件事：
-#   ① 重发落后的**桌面入口壳**（壳内含旧版 gw_proxy.py ⇒ 白屏/样式丢失会复现）
+#   ① 重发落后的**桌面入口壳**（v1.2.3 起壳不再含 gw_proxy.py，
+#     判据改为壳的 ui/shell_version 标记；旧的同源网关壳恒判需刷新 ⇒ 迁移成直连形态）
 #   ② **重新下发一次个性化设置**（把样式重新应用到 fnOS 系统）
 #
 # ⚠️⚠️ 三条铁律（都是踩过坑的）：
@@ -107,9 +108,10 @@ log() {
 sleep "${FNSTYLE_PU_DELAY:-6}"
 
 # ---- ① 重发落后的桌面入口壳 ----
-# ⚠️ 为什么必须重发：壳 fpk 内部**打进了一份** gw_proxy.py。
-#    主应用升级修了网关代理，但已安装的壳还是**旧的那份**
-#    ⇒ 客户机上「OpenList 点开白屏 / 样式丢失」会复现。
+# ⚠️ 为什么必须重发：主应用升级后，**已安装的壳**仍是旧版
+#    （v1.2.2 及更早：壳里打进的是旧版 gw_proxy.py ⇒ 白屏/样式丢失复现；
+#      v1.2.3 起：判据是壳的 ui/shell_version 标记，旧的同源网关壳恒判需刷新
+#      ⇒ 自动重发成直连形态）。
 #    壳是**无状态**的 ⇒ 重装不丢数据。
 log "开始重发落后的桌面入口壳"
 if [ ! -f "${FNSTYLE_APP_ROOT}/ui/docker_desktop.py" ]; then
@@ -118,7 +120,7 @@ elif ! command -v python3 >/dev/null 2>&1; then
     log "重发壳：缺 python3，跳过"
 else
     # 🔴 必须在**主应用的 ui 目录**下跑：docker_desktop 依赖
-    #    desktop_entry 模块（同目录）与 gw_proxy.py（同目录）。
+    #    desktop_entry 模块（同目录）。
     ( cd "${FNSTYLE_APP_ROOT}/ui" && python3 -c "
 import sys
 sys.path.insert(0, '.')
