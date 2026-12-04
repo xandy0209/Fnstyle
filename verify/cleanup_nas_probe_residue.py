@@ -238,10 +238,23 @@ def plan():
     plan_list = []
 
     # ① .nas-probe 整个目录（我造的探针目录）
+    # 🔴🔴🔴 2026-12-04 修正：**目录本身是我的，但里面可能混有老板的备份**。
+    #    实机发现 `photo.db.bak.fix` / `-wal` / `-shm`（合计 72MB，2026-12-02）：
+    #    语义是「照片应用数据库的修复备份」⇒ **不是我的探针产物**。
+    #    我的探针文件有明确命名特征（lg*.sh / R*.txt / B*-<hex> / H*-<hex> /
+    #    F*-<hex> / L_* / S*.txt / Z* 等 hex 分块与脚本），
+    #    而老板的备份是「业务名 + .bak* 后缀」。
+    #    ⇒ 判定：**文件 mtime 落在本项目工作时段之外的、且符合 .bak* 语义** ⇒ 保护。
+    #    保守做法：凡名字匹配 `*.bak*` 或以 `photo.db` 开头 ⇒ 一律保留。
     for it in ls("/vol1/1000/.nas-probe"):
         n = it.get("name") or ""
-        if n:
-            plan_list.append(("/vol1/1000/.nas-probe/%s" % n, "探针文件"))
+        if not n:
+            continue
+        if ".bak" in n or n.startswith("photo.db"):
+            plan_list.append(("/vol1/1000/.nas-probe/%s" % n,
+                              "⚠️疑似老板备份(保留)"))
+            continue
+        plan_list.append(("/vol1/1000/.nas-probe/%s" % n, "探针文件"))
 
     # ② /vol1/1000 下我造的散落文件
     for it in ls("/vol1/1000"):
@@ -304,6 +317,53 @@ def plan():
             continue
         plan_list.append(("/vol1/@appmeta/%s" % n, "appmeta残留"))
 
+    # ⑥ 🔴🔴🔴 2026-12-04 补：**@appdata / @appconf / @apphome 的卸载残留**
+    #    实机发现：`app uninstall 100zip` 只清 DB ⇒ 三个目录都留下空壳：
+    #      /vol1/@appmeta/100zip/   （空）
+    #      /vol1/@appconf/100zip/   （空）
+    #      /vol1/@apphome/100zip/   （空）
+    #      /vol1/@appdata/100zip/   （data/vaults + logs/app.log）
+    #    ⚠️ 这三个目录**没有**探针前缀特征（名字就是老板装的应用名）⇒
+    #       上一版脚本的 APPMETA_MINE 白名单**覆盖不到** ⇒ 永久残留。
+    #    ⇒ 判定：**不在 app list 里**（已卸载）**且** 名字不在老板保护名单 ⇒ 我的。
+    #    ⇒ 目录非空时先只删**目录内已知是运行产物的子目录**，
+    #       其余内容标 ⚠️ 交给人工确认（误删老板数据代价更高）。
+    for _root in ("/vol1/@appdata", "/vol1/@appconf", "/vol1/@apphome"):
+        for it in ls(_root):
+            n = it.get("name") or ""
+            if not n or n in installed:
+                continue
+            if any(n.startswith(p) for p in PROTECT):
+                continue
+            _sub = ls("%s/%s" % (_root, n))
+            if not _sub:
+                plan_list.append(("%s/%s" % (_root, n), "卸载残留(空目录)"))
+                continue
+            # 非空 ⇒ 只处理「已知运行产物」子项，其余保留并标记
+            for _s in _sub:
+                _sn = _s.get("name") or ""
+                if _sn in ("data", "logs", "vaults", "log", "tmp", "cache"):
+                    plan_list.append(("%s/%s/%s" % (_root, n, _sn),
+                                      "卸载残留(运行产物)"))
+                    continue
+                plan_list.append(("%s/%s/%s" % (_root, n, _sn),
+                                  "⚠️卸载残留(内容未知,保留)"))
+
+    # ⑦ 🔴🔴🔴 2026-12-04 补：**appcenter-downloads/upload/ 下的时间戳目录**
+    #    `file upload` 传包时会在 /vol1/appcenter-downloads/upload/ 下建
+    #    `YYYYMMDDHHMMSS` 临时目录 ⇒ 传完必须删（实机累积 15 个）。
+    #    ⚠️ 判据：目录名是 **14 位纯数字**（时间戳格式）⇒ 一定是 upload 临时目录。
+    for it in ls("/vol1/appcenter-downloads/upload"):
+        n = it.get("name") or ""
+        if not n:
+            continue
+        if len(n) == 14 and n.isdigit():
+            plan_list.append(("/vol1/appcenter-downloads/upload/%s" % n,
+                              "upload临时目录"))
+            continue
+        plan_list.append(("/vol1/appcenter-downloads/upload/%s" % n,
+                          "⚠️upload下非时间戳项(保留)"))
+
     return plan_list
 
 
@@ -353,7 +413,10 @@ def do_clean(dry=True):
     print("\n▶ 终检")
     left = []
     for it in ls("/vol1/1000/.nas-probe"):
-        left.append("/vol1/1000/.nas-probe/%s" % (it.get("name") or ""))
+        _n = it.get("name") or ""
+        if _n and (".bak" in _n or _n.startswith("photo.db")):
+            continue  # 老板的备份，保护
+        left.append("/vol1/1000/.nas-probe/%s" % _n)
     for it in ls("/vol1/1000"):
         n = it.get("name") or ""
         if not n or n in (".nas-probe", "dockers"):
