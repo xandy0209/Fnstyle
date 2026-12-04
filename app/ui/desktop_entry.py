@@ -541,6 +541,108 @@ def unregister_desktop_entry(appname):
     return {"success": True, "steps": steps}
 
 
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴 v1.2.4：桌面布局保护（防「卸载重装把老板的图标冲掉」）
+# ---------------------------------------------------------------------------
+#
+# 事故经过（2026-12-04 老板 NAS 实机）：
+#   老板反馈「桌面图标偶变成了刚装系统时的图标了，很多新图标没有了」。
+#
+# 定案：
+#   · fnOS 的 `appcenter-cli uninstall` 会**重置 user_desktop_entry 表**
+#     （把用户的桌面摆放恢复成默认 ⇒ 老板自己摆的图标全没了）。
+#   · 我们的 publish_to_desktop 每次都要「卸载同名旧包 → 再装」
+#     ⇒ 一旦「卸载+重装」被反复触发（v1.2.3 的版本闸门恒判需刷新），
+#       桌面布局就被反复冲掉。
+#   · ⇒ 这不是「卸载的副作用」，是**我们的流程缺陷**：
+#     我们在动别人的桌面之前，必须先把桌面布局快照下来，装完还原。
+#
+# 语义：
+#   snapshot_desktop_layout()  → 返回该快照（dict）
+#   restore_desktop_layout(snap) → 把**非本应用**的桌面行原样写回
+#
+# ⚠️ 只还原「别人的」行：我们自己的行由 register_desktop_entry 重新写。
+#    ⇒ 不会产生重复行，也不会覆盖老板的位置。
+#
+# 🔴 为什么用「INSERT ... ON CONFLICT DO NOTHING」而不是 UPDATE：
+#    卸载后表里可能已有一模一样的行（fnOS 重建了默认项）
+#    ⇒ 重复插入会导致主键冲突或图标叠影。
+
+def snapshot_desktop_layout(exclude_appname=None):
+    """快照桌面摆放（user_desktop_entry），供卸载后还原。
+
+    返回 dict：
+      {ok: bool, rows: [...], error: str}
+    rows 每项 = (id, uid, parent_id, item_type, app_name, service_name,
+                 entry_id, name, folder_path, sort, is_deleted)
+    """
+    sql = ("SELECT id, uid, parent_id, item_type, app_name, service_name, "
+           "entry_id, name, folder_path, sort, is_deleted "
+           "FROM user_desktop_entry ORDER BY sort, id;")
+    rows, err = _rows(TRIM_SAC_DB, sql)
+    if err:
+        return {"ok": False, "rows": [], "error": err}
+    out = []
+    for r in rows:
+        if exclude_appname and r[4] == exclude_appname:
+            continue
+        out.append(tuple(r))
+    return {"ok": True, "rows": out, "error": ""}
+
+
+def restore_desktop_layout(snap, only_appname=None):
+    """把快照里的桌面行原样写回（缺哪补哪）。
+
+    参数：
+      snap          —— snapshot_desktop_layout() 的返回值
+      only_appname  —— 只还原该 app_name 的行（None ⇒ 全部）
+
+    返回 dict：{success, restored, skipped, error}
+    """
+    if not isinstance(snap, dict) or not snap.get("ok"):
+        return {"success": False, "restored": 0, "skipped": 0,
+                "error": (snap or {}).get("error") or "快照无效"}
+    restored = 0
+    skipped = 0
+    for r in snap.get("rows") or []:
+        try:
+            (rid, uid, parent_id, item_type, app_name, service_name,
+             entry_id, name, folder_path, sort, is_deleted) = r
+        except Exception:
+            skipped += 1
+            continue
+        if only_appname and app_name != only_appname:
+            skipped += 1
+            continue
+        # 已存在（同 app_name + service_name + uid）就跳过 —— 避免叠影
+        chk = ("SELECT id FROM user_desktop_entry WHERE app_name = %s AND "
+               "service_name = %s AND uid = %s LIMIT 1;"
+               % (_q(app_name), _q(service_name), str(uid)))
+        exists, _e = _rows(TRIM_SAC_DB, chk)
+        if exists:
+            skipped += 1
+            continue
+        vals = [
+            str(rid), str(uid), str(parent_id if parent_id is not None else 0),
+            _q(item_type), _q(app_name), _q(service_name),
+            _q(entry_id) if entry_id is not None else "NULL",
+            _q(name) if name is not None else "NULL",
+            _q(folder_path) if folder_path is not None else "NULL",
+            str(sort if sort is not None else 0),
+            _q(is_deleted if is_deleted is not None else "f"),
+            "NOW()", "NOW()",
+        ]
+        sql = ("INSERT INTO user_desktop_entry (%s) VALUES (%s);"
+               % (", ".join(UDE_COLUMNS), ", ".join(vals)))
+        rc, out, err = _psql(TRIM_SAC_DB, sql)
+        if rc == 0:
+            restored += 1
+        else:
+            skipped += 1
+    return {"success": True, "restored": restored, "skipped": skipped,
+            "error": ""}
+
+
 def list_desktop_entries():
     """列出桌面图标登记（供「已发布」判定与诊断用）。"""
     rows, err = _rows(

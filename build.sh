@@ -88,6 +88,33 @@ if [ -d config ]; then
     cp -R config "$TMP_APP/config"
 fi
 
+# ---- 3bis 注入版本号到 app/ui/app_version.py（v1.2.4 新增）----
+#
+# 🔴🔴🔴 为什么必须注入（2026-12-04 NAS 实机事故定案）：
+#    运行时要用「主应用版本号」当桌面入口版本闸门的判据，
+#    但 version.json **不在打包清单** ⇒ NAS 上读不到 ⇒ 版本号恒为 "0.0.0"
+#    ⇒ 闸门恒判「需刷新」⇒ 每次发布都卸载重装
+#    ⇒ appcenter-cli uninstall 重置桌面布局 ⇒ 老板的桌面图标全没了。
+#
+#    ⇒ 必须在**打包副本**里把版本号写成常量（app_version.py 路径 A）。
+#    ⚠️ 只改 $TMP_APP 里的副本，**不动源码** ——
+#        否则：① 工作区被污染 ② 每次构建产物不同（破坏可重复构建铁律）
+#    ⚠️ 用 perl 定点替换占位符，不用 sed -i（macOS sed -i 需要后缀参数）。
+if [ -f "$TMP_APP/ui/app_version.py" ]; then
+    # ⚠️ 必须替换**整行**：源码里写的是 `__APP_VERSION__ = "unset"`，
+    #    若只替换占位符本身会得到 `"1.2.4" = ""1.2.4""` ⇒ 语法错误。
+    perl -pi -e 's/^__APP_VERSION__ = .*$/__APP_VERSION__ = "'"$VERSION"'"/' \
+        "$TMP_APP/ui/app_version.py"
+    if ! grep -q "^__APP_VERSION__ = \"$VERSION\"$" "$TMP_APP/ui/app_version.py"; then
+        echo "[fail] 版本号注入 app_version.py 失败" >&2
+        exit 1
+    fi
+    echo "[3b/6] 版本号已注入 ui/app_version.py: $VERSION"
+else
+    echo "[fail] 缺少 ui/app_version.py" >&2
+    exit 1
+fi
+
 # ⚠️⚠️ 必须让构建**可重复**（deterministic）！
 #
 #   问题（2026-11-13 实测）：`tar czf` 会把

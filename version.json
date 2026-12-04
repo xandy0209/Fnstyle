@@ -1,11 +1,11 @@
 {
-  "version": "1.2.3",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.3/fnstyle_1.2.3_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.3/fnstyle_1.2.3_all.fpk",
-  "changelog": "1.2.3：重构「Docker 应用发布到桌面」的落地方式。① 新增外网 URL 录入 —— 发布时可填写该应用的公网访问地址（https://…），作为「外部入口」另挂一个桌面图标（承载页内嵌显示）；留空则只用内网直连。② 删除同源网关形态 —— 原网关会改写上游 HTML/JS/CSS 的资源路径，而部分 SPA 应用的这个字段兼作路由基准，被改写后路由守卫跳空、页面白屏且地址栏丢前缀；现在桌面入口直连容器端口，全程零代理、零改写。③ 内外网自动分流 —— 桌面入口由 fnOS 原生接管，内网走本机地址，外网经 FN Connect 中继到同一端口，无需手工判断当前网络。④ 发布面板不再有形态选项，只保留端口与外网 URL 两项输入。⑤ 旧的同源网关桌面入口会被自动识别并重发为直连形态。",
-  "sha256": "8650e36245351e711c55b07c71311acb73a6bd8837fd97923e53ac30e874c215",
-  "size": 1650442,
-  "releaseDate": "2026-12-04T06:37:57Z",
+  "version": "1.2.4",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.4/fnstyle_1.2.4_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.4/fnstyle_1.2.4_all.fpk",
+  "changelog": "1.2.4：修复「桌面图标点了没反应」与「桌面图标变回刚装系统时的样子」两个实机故障。① 版本号来源修复 —— 桌面入口版本闸门原先依赖 ui/version.json，而该文件不在安装包清单内，设备上读不到，版本号恒为 0.0.0，导致每次发布都判定「入口版本过旧」而反复卸载重装；现改为由构建期把版本号注入程序内部，设备上必定可读。② 桌面布局保护 —— 发布流程在卸载同名旧应用前先快照桌面摆放，装完原样还原，避免设备把用户自行添加的桌面图标恢复成初始状态。③ 入口版本判据加固 —— 0.0.0 之类的占位版本不再被当作「入口落后」的依据，杜绝反复重装。",
+  "sha256": "6286ede880529cfe464b376e86bdfb97c2a12b959d97ee1de3cc7c96dec88c8c",
+  "size": 1654911,
+  "releaseDate": "2026-12-04T08:38:17Z",
   "publishedAt": "2026-12-04T06:44:02Z",
-  "md5": "570b83fa30140131245740d00084b801"
+  "md5": "9f19ea7dc6886131854fcfffe5c4fc3e"
 }

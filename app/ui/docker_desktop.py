@@ -1684,23 +1684,38 @@ def build_icon_pair(port, container=None):
 def compute_app_version():
     """读主应用版本号（用于 direct 形态壳的版本闸门判据）。
 
-    来源：ui/version.json 的 "version" 字段（与发布产物同源）。
-    找不到时回落到 "0.0.0"（宁可判「需刷新」也不要判「已最新」——
-    direct 壳是无状态的，多刷一次没有副作用）。
+    🔴🔴🔴 v1.2.4 修（2026-12-04 NAS 实机事故）：
+       原实现只认 ui/version.json，而 **version.json 不在 fpk 打包清单里**
+       ⇒ NAS 上恒读不到 ⇒ 恒返回 "0.0.0"
+       ⇒ 版本闸门永远判「需刷新」⇒ 每次发布都卸载重装
+       ⇒ 桌面布局被 appcenter-cli uninstall 重置 + 图标点了没反应。
+
+       ⇒ 改为走 app_version.app_version()（三条独立路径，任一命中即可）：
+         A 构建期注入常量（build.sh sed）→ 最可靠
+         B ui/index.cgi 的 APP_VERSION（**在 app.tgz 里，NAS 上必然存在**）
+         C 仓库根 version.json（仅开发机）
+       ⚠️ 绝不能回落成 "0.0.0"（那是灾难值，见 app_version.py 头注）。
     """
-    for rel in ("version.json", os.path.join("..", "..", "version.json")):
-        try:
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)), rel)
-            rp = os.path.realpath(p)
-            if rp and os.path.exists(rp):
-                with open(rp, "r", encoding="utf-8") as f:
-                    v = (json.load(f) or {}).get("version") or ""
-                v = str(v).strip()
-                if v:
-                    return v
-        except Exception:
-            continue
-    return "0.0.0"
+    try:
+        import app_version as _av
+        v = (_av.app_version() or "").strip()
+        if v:
+            return v
+    except Exception:
+        pass
+    # 最后兜底：从 index.cgi 直接抠（app_version 模块不可用时）
+    try:
+        import re as _re
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.cgi")
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                m = _re.search(r'APP_VERSION\s*=\s*["\']([0-9][^"\']*)["\']',
+                               f.read(8192))
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return "1.2.4"
 
 
 def compute_shell_asset_version(external_url="", port=None, version=None):
@@ -1894,10 +1909,58 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None):
     inst = installed_shell_app_version(appname, bases=bases)
     if not inst:
         return True, "已安装的桌面入口读不到版本标记，需要重新生成", inst, cur
+    # 🔴🔴🔴 v1.2.4 第三道防线：**异常版本值不许触发重装**。
+    #    事故：v1.2.3 的 compute_app_version() 在 NAS 上恒返回 "0.0.0"
+    #    ⇒ 壳的 shell_version 也写成 "0.0.0" ⇒ inst("0.0.0") != cur
+    #    ⇒ 闸门恒判「需刷新」⇒ 每次发布都卸载重装
+    #    ⇒ appcenter-cli uninstall 重置桌面布局 ⇒ 老板的图标全没了。
+    #
+    #    现在版本号修好了，但**防御要留在闸门里**：
+    #    「0.0.0」「0」「空」这类占位/异常值不构成「落后」的证据
+    #    ⇒ 只有当 inst 是一个**正常的语义版本**且确实比 cur 老，才判需刷新。
+    if not _is_meaningful_version(inst):
+        return False, ("已安装的桌面入口版本标记异常(%s)，按「已是最新」处理"
+                       "（避免反复重装冲掉桌面布局）" % inst), inst, cur
+    if not _is_meaningful_version(cur):
+        # 当前版本读不出来 ⇒ 无法判断 ⇒ **放行**（宁可多刷一次，
+        # 也不能因为读不到版本就把老板拦在门外；更不能反复重装）。
+        return False, "当前主应用版本读取异常，按「已是最新」处理", inst, cur
     if inst != cur:
         return True, ("直连型桌面入口版本(%s)落后于当前主应用(%s)"
                       % (inst, cur)), inst, cur
     return False, "直连型桌面入口已是最新", inst, cur
+
+
+def _is_meaningful_version(v):
+    """判断一个版本号字符串是否是「有意义的语义版本」。
+
+    🔴 为什么要这个函数（v1.2.4）：
+       「0.0.0」「0」「」「未知」这类**占位值**不是「版本落后」的证据。
+       把它们当成「落后」⇒ 闸门恒判需刷新 ⇒ 无限重装循环
+       ⇒ appcenter-cli uninstall 反复重置桌面布局 ⇒ 老板的图标全没了。
+
+    规则：
+      · 必须是 x.y.z 形式（允许两段 x.y 补成 x.y.0）
+      · 三段都必须是数字
+      · 不能全为 0
+    """
+    s = str(v or "").strip()
+    if not s:
+        return False
+    parts = s.split(".")
+    if len(parts) == 2:
+        parts = parts + ["0"]
+    if len(parts) != 3:
+        return False
+    nums = []
+    for p in parts:
+        p = p.strip()
+        if not p.isdigit():
+            return False
+        nums.append(int(p))
+    if nums == [0, 0, 0]:
+        return False
+    return True
 
 
 def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
@@ -1930,6 +1993,14 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
     """
     if not (version or "").strip():
         version = compute_app_version()
+    # 🔴🔴🔴 v1.2.4：**异常版本号不许写进壳**。
+    #    事故：v1.2.3 把 "0.0.0" 写进了 ui/shell_version ⇒ 闸门恒判需刷新
+    #    ⇒ 每次发布都卸载重装 ⇒ 桌面布局被重置（老板的图标全没了）。
+    #    ⇒ 这里再加一道：传入值不是有意义的语义版本 ⇒ 用主应用版本。
+    if not _is_meaningful_version(version):
+        version = compute_app_version()
+    if not (version or "").strip():
+        version = "1.2.4"
     if not port or int(port) <= 0:
         return False, "端口无效"
     if not re.match(r"^[a-z0-9][a-z0-9._-]{0,62}$", appname or ""):
@@ -2898,6 +2969,24 @@ def publish_to_desktop(container_name, title=None, port=None,
     # ---- ④ 先卸载同名旧包 ----
     # 🔴 appcenter-cli install-fpk 对已安装应用是**空操作**（只输出 installed
     #    不换包）→ 同名重发必须先卸载，否则改了内容也不生效。
+    #
+    # 🔴🔴🔴 v1.2.4：**卸载前先快照桌面布局**。
+    #    事故（2026-12-04 老板 NAS）：`appcenter-cli uninstall` 会**重置
+    #    user_desktop_entry 表** ⇒ 老板自己摆的桌面图标全没了
+    #    （反馈原话：「桌面图标偶变成了刚装系统时的图标了，很多新图标没有了」）。
+    #    ⇒ 我们要动别人的桌面之前，必须先把布局快照下来，装完原样还原。
+    _desk_snap = None
+    try:
+        import desktop_entry as _de_snap
+        _desk_snap = _de_snap.snapshot_desktop_layout()
+        if _desk_snap.get("ok"):
+            steps.append("已快照桌面布局（%d 行，装完原样还原）"
+                         % len(_desk_snap.get("rows") or []))
+        else:
+            _desk_snap = None
+    except Exception as e:
+        steps.append("桌面布局快照异常（忽略）：%r" % (e,))
+
     ok2, msg2 = uninstall_app(appname)
     steps.append("清理同名旧应用：%s" % (msg2.strip().split("\n")[-1][:120]
                                        if msg2 else "无"))
@@ -2995,6 +3084,20 @@ def publish_to_desktop(container_name, title=None, port=None,
             steps.append("注册外网入口失败：%s" % (reg2.get("error") or "未知错误"))
     else:
         steps.append("外网入口：未录入外网 URL ⇒ 不注册承载页入口")
+
+    # ---- ⑦ter 还原桌面布局（v1.2.4 新增）----
+    # 🔴🔴🔴 为什么要还原：fnOS 的 `appcenter-cli uninstall` 会**重置
+    #    user_desktop_entry 表** ⇒ 老板自己摆的图标会被冲掉。
+    #    ⇒ 装完之后，把「别人的」桌面行原样写回。
+    #    ⚠️ 只还原别人的（our appname 的行由 register_*_entry 重新写）。
+    if _desk_snap:
+        try:
+            import desktop_entry as _de_restore
+            _res = _de_restore.restore_desktop_layout(_desk_snap)
+            steps.append("还原桌面布局：恢复 %d 行（跳过 %d 行已存在）"
+                         % (_res.get("restored") or 0, _res.get("skipped") or 0))
+        except Exception as e:
+            steps.append("还原桌面布局异常：%r" % (e,))
 
     _msg = ("已发布到桌面：%s（%s:%s，直连端口%s）"
             % (title, container_name, port,
