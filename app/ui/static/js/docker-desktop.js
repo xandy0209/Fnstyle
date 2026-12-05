@@ -13,6 +13,17 @@
 (function () {
   'use strict';
 
+  /* 🔴🔴🔴 v1.2.8：外网 URL 说明文案的**唯一出处**。
+     ⚠️ 规则 1（默认值只改一处）：这两段文案以前在两个地方各写了一份
+        字面量（渲染处 + onExtUrlInput 里），改一处漏一处 ⇒ 说法自相矛盾。
+     ⇒ 抽成常量，两处共用。
+     语义变化（v1.2.8）：桌面**只留一个图标**，外网 URL 不再生成第二个图标，
+        而是承载页在运行时按**浏览器地址**自动分流时使用。 */
+  var EXT_HINT_BASE =
+    '桌面只生成**一个**图标：打开后按浏览器地址自动判断 —— ' +
+    '内网访问则直连容器端口，外网访问则用上面填的外网 URL。' +
+    '外网 URL 留空时，仅内网可用（外网访问会提示“外网访问未配置”）。';
+
   /* 相对路径：页面 URL 形如 /cgi/ThirdParty/fnstyle/index.cgi/ 或 /app/fnstyle/
      → 'api/xxx' 会正确落到 index.cgi 之下（与 app.js 的 api('config') 同源）。 */
   var loaded = false;
@@ -178,7 +189,11 @@
              URL 文本很长，放在 .di-action 这个 flex 容器里会让它的
              **内在尺寸**被撑爆 ⇒ 窄屏下整行反向溢出，「发布到桌面」
              按钮被挤出可视区（规则 80 同款坑）。
-             提到卡片层后独占一行、跨整卡宽度，控件行也能正常收缩。 */
+             提到卡片层后独占一行、跨整卡宽度，控件行也能正常收缩。
+
+             🔴🔴🔴 v1.2.8：语义变了 —— 外网 URL 不再生成**第二个图标**，
+             而是承载页在运行时按浏览器地址自动分流时使用（一个图标）。
+             ⚠️ 但「放在 .di-action 外面」的位置**不变**（同款 flex 撑爆坑）。 */
           (published ? '' :
             '<div class="di-ext-row">' +
               '<span class="di-ext-label">外网 URL</span>' +
@@ -188,10 +203,7 @@
                 'autocomplete="off" spellcheck="false">' +
             '</div>') +
           (published ? '' :
-            '<div class="di-ext-hint">' +
-            '桌面图标直连容器端口：内网走本机地址，外网由 FN Connect 自动中继到同一端口。' +
-            '填入外网 URL 后会额外生成一个「外部入口」窗口（内嵌该地址），仅 https 可用。' +
-            '</div>') +
+            '<div class="di-ext-hint">' + EXT_HINT_BASE + '</div>') +
         '</div>';
     }).join('') + hiddenHtml;
 
@@ -236,8 +248,7 @@
     if (!item) return;
     var hint = item.querySelector('.di-ext-hint');
     if (!hint) return;
-    var base = '桌面图标直连容器端口：内网走本机地址，外网由 FN Connect 自动中继到同一端口。' +
-      '填入外网 URL 后会额外生成一个「外部入口」窗口（内嵌该地址），仅 https 可用。';
+    var base = EXT_HINT_BASE;
     var r = checkExtUrl(inp.value);
     hint.classList.remove('ok', 'err');
     if (!r.msg) {
@@ -324,8 +335,8 @@
       return;
     }
     /* 🔴🔴🔴 v1.2.3：外网 URL（可选）。
-       · 留空 ⇒ 只用内网直连 + FN Connect 外网中继（fnOS 原生自动分流）
-       · 填 https://xxx ⇒ 额外生成「外部入口」承载页（iframe 内嵌该地址）
+       · 留空 ⇒ 只用内网直连（外网访问时承载页会明确提示「外网访问未配置」）
+       · 填 https://xxx ⇒ 承载页在**外网访问**时内嵌该地址（不再生成第二个图标）
        ⚠️ http:// 会被浏览器按混合内容拦截（桌面窗口顶层恒为 HTTPS）
           ⇒ 这里直接拦下并说清楚，不让老板发完才发现打不开。 */
     var extInput = item ? item.querySelector('.di-ext-url') : null;
@@ -349,7 +360,7 @@
     btn.disabled = true;
     btn.textContent = '发布中…';
     setStatus('正在发布「' + name + '」到桌面（直连端口' +
-      (extUrl ? '，含外网入口' : '') + '），请稍候…');
+      (extUrl ? '，内外网自动切换' : '，仅内网') + '），请稍候…');
 
     api('api/docker/publish', {
       method: 'POST',

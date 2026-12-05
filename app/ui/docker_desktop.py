@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import time
@@ -64,21 +65,21 @@ def register_desktop_entry(appname, title=None, mode=None, port=None):
         return False, {"error": "桌面图标登记异常：%r" % (e,)}
 
 
-def register_web_entry(appname, title=None, external_url=""):
-    """注册「外网 URL 承载页」的第二个桌面入口（委托给 desktop_entry 模块）。
+def unregister_web_entry(appname):
+    """🔴🔴🔴 v1.2.8：撤下旧的「外网 URL」第二个入口（.web）。
 
-    🔴🔴🔴 v1.2.3 新增。
-       主入口直连容器端口（内外网自动分流）；外网 URL 是另一条地址
-       ⇒ 必须另挂一个 entry（type=iframe → CGI 承载页 → iframe 内嵌外网 URL）。
+    老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断内外网」
+    ⇒ v1.2.3~1.2.7 挂的 .web 入口必须撤掉。
+
+    返回 (ok, result_dict)。
     """
     if _de is None:
         return False, {"error": "桌面图标登记模块不可用（缺 desktop_entry.py）"}
     try:
-        res = _de.register_web_entry(appname, title=title,
-                                     external_url=external_url)
-        return bool(res.get("success")), res
+        res = _de.unregister_web_entry(appname)
+        return bool(res.get("removed")), res
     except Exception as e:
-        return False, {"error": "外网入口登记异常：%r" % (e,)}
+        return False, {"error": "外网入口撤下异常：%r" % (e,)}
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -297,6 +298,116 @@ def resolve_publish_port(container_data, override=None, labels_hint=""):
 # 返回 (ok, normalized_url, message)
 
 _URL_ALLOWED_SCHEMES = ("http://", "https://")
+
+
+# ---------------------------------------------------------------------------
+# 内网地址白名单采集（v1.2.8 新增）
+# ---------------------------------------------------------------------------
+# 承载页靠 location.hostname 判断「内网 / 外网」，但 location.hostname
+# 有三种可能形态：
+#   ① 内网 IP 字面量（192.168.x.x / 10.x.x.x / 172.16~31.x.x）
+#      ⇒ 承载页的 isPrivateHost() 已覆盖 ✔
+#   ② 内网域名（nas.local / fnos-nas / 企业 mDNS 名）
+#      ⇒ **isPrivateHost() 覆盖不到** ✘ ⇒ 必须靠白名单
+#   ③ 公网域名 / 公网 IP ⇒ 一律外网 ✔
+#
+# 所以打包时把「这台 NAS 自己可能被用来访问的所有名字」都写进白名单：
+#   · /etc/hostname 里的主机名（fnOS 默认形如 fnos-nas）
+#   · 本机所有网卡 IPv4/IPv6 地址
+#   · hostname -f / 本机 FQDN
+#
+# ⚠️ 只在**打包那一刻**采集一次 ⇒ 白名单是静态的。
+#    若老板之后改了 NAS 名字/换 IP ⇒ 旧壳的白名单会过期
+#    ⇒ 此时靠 isPrivateHost() 兜底（IP 访问仍正常）；
+#      域名访问若漏判 ⇒ 会去内嵌外网 URL ⇒ 现象是「内网访问绕到外网」。
+#    ⇒ 补救路径：在 FnStyle 里点「更新入口」重发即可刷新白名单。
+def collect_lan_hosts():
+    """采集本机可被用作内网访问的地址集合（去重、只保留字符串）。"""
+    out = []
+
+    def _add(v):
+        v = str(v or "").strip()
+        if not v:
+            return
+        v = v.strip("[]").lower()
+        if not v or v in out:
+            return
+        # 只收像主机名/IP 的东西，别把乱七八糟的路径塞进来
+        if len(v) > 128 or any(c in v for c in " \t\r\n/\\"):
+            return
+        # ★ 必须是**像主机名或 IP** 的东西：
+        #   实测 `hostname -f` 在某些环境会返回 "192" 这类碎片
+        #   ⇒ 塞进白名单毫无意义，还会让承载页的匹配逻辑变脏。
+        _is_ip = bool(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", v))
+        # 主机名：至少含一个字母（排除 "192" 这种纯数字碎片）
+        _is_host = bool(re.match(r"^[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
+                                 r"(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)*$", v)
+                        ) and bool(re.search(r"[a-z]", v))
+        if not (_is_ip or _is_host):
+            return
+        out.append(v)
+
+    # ---- ① /etc/hostname ----
+    try:
+        with open("/etc/hostname", "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                _add(line.strip().split(" ")[0])
+                break
+    except Exception:
+        pass
+
+    # ---- ② hostname 命令（短名 + FQDN）----
+    for flag in ("-s", "-f"):
+        try:
+            p = subprocess.run(["hostname", flag], capture_output=True, text=True,
+                               timeout=3)
+            if p.returncode == 0:
+                _add((p.stdout or "").strip().split("\n")[0])
+        except Exception:
+            pass
+
+    # ---- ③ 本机所有 IP ----
+    # ⚠️ 不用手搓 fcntl.ioctl（结构体拼装极易出错，且不同平台差异大）
+    #    ⇒ 走 `ip -o addr` / `ifconfig` 命令行（NAS 上一定有 ip 或 ifconfig）。
+    _ips = set()
+    try:
+        p = subprocess.run(["ip", "-o", "-4", "addr", "show"],
+                           capture_output=True, text=True, timeout=5)
+        if p.returncode == 0:
+            for line in (p.stdout or "").splitlines():
+                # 形如：2: eth0    inet 192.168.1.10/24 brd ...
+                _m = re.search(r"\binet\s+(\d{1,3}(?:\.\d{1,3}){3})", line)
+                if _m:
+                    _ips.add(_m.group(1))
+    except Exception:
+        pass
+    if not _ips:
+        try:
+            p = subprocess.run(["ifconfig"], capture_output=True, text=True,
+                               timeout=5)
+            for line in (p.stdout or "").splitlines():
+                _m = re.search(r"\binet\s+(?:addr:)?(\d{1,3}(?:\.\d{1,3}){3})",
+                               line)
+                if _m:
+                    _ips.add(_m.group(1))
+        except Exception:
+            pass
+    for _ip in sorted(_ips):
+        _add(_ip)
+
+    # ---- ④ getaddrinfo 兜底（有些环境拿不到网卡枚举）----
+    try:
+        _hn = socket.gethostname()
+        _add(_hn)
+        for _r in socket.getaddrinfo(_hn, None, socket.AF_INET):
+            _add(_r[4][0])
+    except Exception:
+        pass
+
+    # ⚠️ 不枚举 .local/.lan/.home.arpa/.internal 这些**后缀** ——
+    #    它们是「后缀判定」，承载页的 isPrivateHost() 已覆盖。
+
+    return out
 
 
 def normalize_external_url(raw):
@@ -900,6 +1011,38 @@ esac
 
 # 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
 # 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
+# 🔴🔴🔴🔴🔴 v1.2.8：单图标 + 承载页自行判断内外网
+# ---------------------------------------------------------------------------
+# 老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断使用内网还是外网」
+#
+# 为什么不能沿用 v1.2.3 的「两个 entry」做法：
+#   一个 entry 的 uri 只能表达**一个**地址 ⇒ 内网直连地址与外网 URL 装不下两个
+#   ⇒ v1.2.3 只能另挂 .web 入口（第二个图标）⇒ 桌面上出现两个图标。
+#
+# v1.2.8 的正解：**只留 .main 一个图标**（openType=iframe，指向本承载页），
+#   由承载页在**运行时**按**浏览器地址**（location.hostname）自行判断：
+#     · 内网  ⇒ **顶层跳转**到 http://<host>:<port>/   （无 iframe ⇒ 无混合内容问题）
+#     · 外网  ⇒ **iframe 内嵌**老板录入的外网 URL（https）
+#
+# ★★★ 为什么内网必须「顶层跳转」而不是 iframe 内嵌（2026-12-05 实测）：
+#   fnOS 桌面顶层永远是 HTTPS，而容器端口是**明文 HTTP**
+#   ⇒ HTTPS 顶层 iframe 内嵌 HTTP 必被浏览器按「混合内容」拦截。
+#   实测（.workbuddy/tools/mixed_content_probe.py v2，无头 Chrome + 真实 HTTP 服务）：
+#     A1 http 顶层  + http iframe (LAN IP)      => CONTENT_MARK_FOUND  ✅
+#     A2 https 顶层 + https iframe (LAN IP)     => CONTENT_MARK_FOUND  ✅
+#     A3 https 顶层 + http  iframe (LAN IP)     => NO_CONTENT_DOCUMENT ❌ 被拦截
+#     A4 https 顶层 + http  iframe (127.0.0.1)  => NO_CONTENT_DOCUMENT ❌ 被拦截
+#   ⇒ 内网走**顶层跳转**（浏览器直接导航到 http://host:port/）⇒ 根本不产生 iframe
+#      ⇒ 没有混合内容 ⇒ 内网一定能打开。
+#
+# ★ 为什么判断依据是「浏览器地址」而不是服务端探测：
+#   承载页与 fnOS 桌面**同源**（/cgi/ThirdParty/<app>/index.cgi 与桌面同 host）
+#   ⇒ 前端 JS 直接读 location.hostname 即可，**无需任何后端探测**。
+#   且服务端探测无法区分「同一台 NAS 的内网/外网入口」（那是同一个服务）。
+#
+# ⚠️ 外网 URL 为空时（老板没填）：
+#   ⇒ 外网场景无路可走 ⇒ 承载页显示明确的提示，而不是白屏。
+
 SHELL_HTML = """<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -947,17 +1090,102 @@ SHELL_HTML = """<!doctype html>
   <a id="btnPop" class="btn primary" href="{target}" target="_blank" rel="noopener noreferrer" title="在浏览器新标签页打开"><span class="ico">&#8599;</span><span class="lbl">新标签页</span></a>
 </div>
 <iframe id="fw" src="about:blank" allow="clipboard-read; clipboard-write"></iframe>
+<div id="noweb" style="display:none;position:fixed;inset:0;z-index:2147483646;
+     align-items:center;justify-content:center;flex-direction:column;gap:10px;
+     background:#0b0b0f;color:#f2f2f5;font:400 14px/1.6 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;
+     text-align:center;padding:24px;box-sizing:border-box">
+  <div style="font-size:30px">&#9888;</div>
+  <div style="font-weight:600;font-size:15px">外网访问未配置</div>
+  <div style="opacity:.72;max-width:420px">当前是通过外网地址访问，但这个应用没有配置外网 URL。<br>
+    请在 FnStyle 的「Docker 应用」里发布时填写外网 URL，或在内网环境下使用。</div>
+</div>
 <script>
 (function(){{
-  var T = {target_js};
+  // 🔴 v1.2.8：内网直连端口（由打包时注入）
+  var PORT = {port_js};
+  // 外网 URL（老板录入；空串 = 未配置）
+  var EXT = {target_js};
+  // 内网地址判定用的主机名（由打包时注入；通常是容器/主机的固定域名或 IP）
+  var LAN_HOSTS = {lan_hosts_js};
+
   var fw = document.getElementById('fw');
   var bar = document.getElementById('bar');
+  var noweb = document.getElementById('noweb');
   var btnReload = document.getElementById('btnReload');
   var btnPop = document.getElementById('btnPop');
-  function load() {{ try {{ fw.src = T; }} catch(e) {{}} }}
+
+  // 外网 URL 可能为空 ⇒ 按钮的 href 要动态给
+  function popUrl() {{
+    if (isLan()) return lanUrl();
+    return EXT || (PORT ? lanUrl() : '#');
+  }}
+  function setPopHref() {{
+    try {{ btnPop.setAttribute('href', popUrl()); }} catch(e) {{}}
+  }}
+
+  /* ================================================================
+     ★★★ v1.2.8：判断「内网还是外网」——依据浏览器地址
+     ================================================================
+     判据（按优先级）：
+       ① location.hostname 命中 LAN_HOSTS 里的内网地址 ⇒ 内网
+       ② 否则看是否**私有网段 / 本机名** ⇒ 内网
+       ③ 其余 ⇒ 外网
+     ⚠️ 只看 location.hostname（浏览器地址栏里的主机名），
+        不看后端 —— 因为「内网/外网」对服务端来说是同一台机器。
+  */
+  function isPrivateHost(h) {{
+    if (!h) return false;
+    h = String(h).toLowerCase().replace(/^\\[|\\]$/g, '');
+    if (h === 'localhost' || h === '::1') return true;
+    // RFC1918 私有网段
+    var m = h.match(/^(\\d{{1,3}})\\.(\\d{{1,3}})\\.(\\d{{1,3}})\\.(\\d{{1,3}})$/);
+    if (m) {{
+      var a = +m[1], b = +m[2];
+      if (a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      return false;
+    }}
+    // fnOS 常见的内网主机名（.local / .lan / .home.arpa）
+    if (/\\.(local|lan|home\\.arpa|internal)$/.test(h)) return true;
+    return false;
+  }}
+
+  function isLan() {{
+    var h = location.hostname;
+    if (!h) return false;
+    var i;
+    for (i = 0; i < LAN_HOSTS.length; i++) {{
+      if (LAN_HOSTS[i] && String(LAN_HOSTS[i]).toLowerCase() === h.toLowerCase()) return true;
+    }}
+    return isPrivateHost(h);
+  }}
+
+  // 内网直连地址：用**当前浏览器访问的主机名** + 容器端口
+  // ⚠️ 用 location.hostname 而不是固定 IP ⇒ 内网用 IP 访问、用内网域名访问都通
+  function lanUrl() {{
+    return 'http://' + location.hostname + ':' + PORT + '/';
+  }}
+
+  function load() {{
+    if (isLan()) {{
+      // ★ 内网：**顶层跳转**（不能 iframe 内嵌明文 HTTP ⇒ 混合内容会被拦截）
+      try {{ location.replace(lanUrl()); }} catch(e) {{ location.href = lanUrl(); }}
+      return;
+    }}
+    // 外网：iframe 内嵌老板录入的外网 URL
+    if (!EXT) {{
+      noweb.style.display = 'flex';
+      fw.style.display = 'none';
+      setPopHref();
+      return;
+    }}
+    try {{ fw.src = EXT; }} catch(e) {{}}
+    setPopHref();
+  }}
 
   // 🔴 直接访问（非 iframe 嵌套）→ 整页跳到应用本体
-  if (window.top === window.self) {{ location.replace(T); return; }}
+  if (window.top === window.self) {{ load(); return; }}
   load();
 
   /* ================================================================
@@ -1061,7 +1289,7 @@ SHELL_HTML = """<!doctype html>
       b.addEventListener('click', function(e) {{
         e.preventDefault(); e.stopPropagation();
         if (title === '重新加载') {{ load(); }}
-        else {{ window.open(T, '_blank', 'noopener'); }}
+        else {{ window.open(popUrl(), '_blank', 'noopener'); }}
       }});
       return b;
     }}
@@ -1148,7 +1376,7 @@ SHELL_HTML = """<!doctype html>
   setTimeout(tick, 30);
 
   btnReload.addEventListener('click', function(e) {{ e.preventDefault(); load(); }});
-  btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(T, '_blank', 'noopener'); }});
+  btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(popUrl(), '_blank', 'noopener'); }});
 }})();
 </script>
 </body>
@@ -1156,27 +1384,31 @@ SHELL_HTML = """<!doctype html>
 """
 
 
-def cgi_redirect(appname, title, target):
-    """同源 CGI 承载页。
+def cgi_redirect(appname, title, target, port=None, lan_hosts=None):
+    """同源 CGI 承载页（v1.2.8：按浏览器地址自行判断内外网）。
 
     🔴🔴 2026-11-29 老板纠错：**承载页不许在 NAS 上留任何文件**。
        原实现每次访问都往 /vol1/1000/.nas-probe/ 写 cgi-hit-<app>.log
        （「只写一次不追加」也只是限制体积，文件本身仍是残留）
        ⇒ 直接删掉整个日志机制，承载页**纯输出 HTML**，零落盘。
        老板铁律：我在 NAS 上产生的一切文件/缓存，收尾必须全部删除。
+
+    v1.2.8：注入 port（内网直连端口）与 lan_hosts（内网地址白名单）。
     """
     body = SHELL_HTML.format(title=title, target=target, appname=appname,
                              target_js=json.dumps(target),
-                             title_js=json.dumps(title))
+                             title_js=json.dumps(title),
+                             port_js=json.dumps(int(port or 0) or 0),
+                             lan_hosts_js=json.dumps(list(lan_hosts or [])))
     return """#!/bin/bash
-# 桌面入口承载页：顶部标题栏（刷新 / 新标签页）+ iframe 内嵌 %s
+# 桌面入口承载页：按浏览器地址自动分流（内网直连 / 外网内嵌）
 # 🔴 不写任何日志/标记文件 —— 承载页访问不得在 NAS 上留下残留。
 printf 'Content-Type: text/html; charset=utf-8\\r\\n'
 printf 'Cache-Control: no-store\\r\\n\\r\\n'
 cat <<'HTMLEOF'
 %s
 HTMLEOF
-""" % (target, body)
+""" % (body,)
 
 
 def _add_file(tf, name, data, mode=0o644):
@@ -2009,7 +2241,7 @@ def _is_meaningful_version(v):
 def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                     icon_png=None, icon_64_png=None,
                     asset_version="", mode=MODE_DIRECT, entry_path="/",
-                    external_url=""):
+                    external_url="", lan_hosts=None):
     """生成壳应用 fpk。
 
     参数：
@@ -2024,14 +2256,19 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
       mode     发布形态（v1.2.3 起**只有 direct**）
       entry_path  访问路径（默认 "/"）
       external_url 外网 URL（v1.2.3 新增；空串表示未录入）
+      lan_hosts 内网地址白名单（v1.2.8 新增；供承载页判断内外网）
 
     返回 (ok, message)
 
+    🔴🔴🔴 v1.2.8：**单图标 + 承载页自行判断内外网**。
+      桌面只留 .main 一个图标（openType=iframe → 本承载页）：
+        内网 → 承载页**顶层跳转** http://<host>:<port>/（直连，无 iframe ⇒ 无混合内容）
+        外网 → 承载页 iframe 内嵌 external_url
+      v1.2.3 曾用 type=url + protocol/port 靠 fnDomain 分流，
+      但那样**装不下老板录入的外网 URL**（一个 uri 只能一个地址）⇒ 才有第二个图标。
     🔴🔴🔴 v1.2.3：**已删除同源网关形态**。
       现在只有一条链路：
-        桌面 entry（type=url + protocol/port/fnDomain）
-          → 内网直连本机容器端口；外网经 FN Connect 三级子域中继到同一端口
-      外网 URL 另存 ui/external_url，并生成承载页（iframe 内嵌该 URL）。
+        桌面 entry（type=iframe → 承载页 → 内网直连/外网内嵌）
       **全程零代理、零改写** ⇒ SPA 路由基准不可能被污染。
     """
     if not (version or "").strip():
@@ -2082,32 +2319,27 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                                                     version=version)
     asset_version = (asset_version or "").strip()
 
-    # 🔴🔴🔴 direct 形态：**直连容器端口，零网关、零改写**。
+    # 🔴🔴🔴🔴🔴 v1.2.8：单图标形态。
     #
-    # 入口形态与 QLink2Desktop 的 routeDirect 完全一致：
-    #   protocol + port + url  ⇒ 浏览器拼 `protocol://hostname:port/url`
-    #   内网直连本机 IP；外网经 FN Connect 中继时由网关给三级子域名。
-    #
-    # ⚠️ type 用 "url"（新标签页）而不是 "iframe"：
-    #    ① fnOS 原生标题栏是 CGI 承载页注入的，direct 形态没有承载页
-    #    ② 很多应用自己会做「全屏/独立窗口」适配，iframe 里反而别扭
-    #    （QLink2Desktop 的 local 形态同样默认 url 形态）
-    #
-    # ⚠️ 不写 gatewaySocket / gatewayPrefix：
-    #    写了 fnOS 就会走统一网关把请求转给 unix socket ⇒ 直连名不副实。
-    #
-    # ⚠️ 不写 asset_version / ?v=：
-    #    直连下浏览器直连容器，缓存由容器自己管，fnOS 侧管不着。
+    # ⚠️ v1.2.3 曾用 type="url" + protocol/port 直连（靠 fnDomain 做内外网分流）。
+    #    v1.2.8 改为 **type="iframe" 指向本承载页**：
+    #      · 桌面只有**一个**图标（不再另挂 .web 入口）
+    #      · 承载页按**浏览器地址**自行判断内外网：
+    #          内网 → 顶层跳转 http://<host>:<port>/（直连）
+    #          外网 → iframe 内嵌老板录入的外网 URL
+    #    ⚠️ 内网**必须**用顶层跳转而非 iframe 内嵌：fnOS 桌面顶层是 HTTPS，
+    #      容器端口是明文 HTTP ⇒ HTTPS 内嵌 HTTP 必被混合内容拦截（实测 A3/A4）。
+    #    ⚠️ gatewaySocket / gatewayPrefix 仍必须留空 ⇒ 走 CGI 承载页不走网关。
     _epath = (entry_path or "/").strip() or "/"
     if not _epath.startswith("/"):
         _epath = "/" + _epath
     item = {
         "title": title,
         "icon": "images/icon_{0}.png",
-        "type": "url",
-        "protocol": "http",
-        "port": str(int(port)),
-        "url": _epath,
+        "type": "iframe",
+        "protocol": "",
+        "port": "",
+        "url": "/cgi/ThirdParty/%s/index.cgi" % appname,
         "allUsers": True,
         "noDisplay": False,
     }
@@ -2134,20 +2366,29 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
         # 🔴 v1.2.3：外网 URL 落盘（供承载页读取 + 供刷新时回填 UI）
         _external = (external_url or "").strip()
         _add_file(tf, "ui/external_url", ("%s\n" % _external).encode("utf-8"))
-        if _external:
-            # 有外网 URL ⇒ 打包承载页（iframe 内嵌外网 URL + 原生标题栏注入）
-            #
-            # 🔴 实机核查（2026-12-04，NAS 探针）：
-            #   openlist(5244) / lunatv(3000) / pansouweb(8888) 三个容器的
-            #   响应头**均无 X-Frame-Options，也无 CSP frame-ancestors**
-            #   ⇒ 跨源 iframe 内嵌不会被拒。
-            body = SHELL_HTML.format(title=title, target=_external,
-                                     appname=appname,
-                                     target_js=json.dumps(_external),
-                                     title_js=json.dumps(title))
-            _add_file(tf, "ui/index.cgi",
-                      cgi_redirect(appname, title, _external).encode(), mode=0o755)
-            _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
+        # 🔴🔴🔴 v1.2.8：**承载页无条件打包**（不再「有外网 URL 才打」）。
+        #    原因：桌面只有 .main 一个图标，openType=iframe ⇒ 必须有承载页；
+        #          内网靠承载页做顶层跳转，外网靠它内嵌外网 URL。
+        #    ⇒ 即使老板没填外网 URL，也要有承载页（外网场景显示明确提示）。
+        #
+        # 🔴 实机核查（2026-12-04，NAS 探针）：
+        #   openlist(5244) / lunatv(3000) / pansouweb(8888) 三个容器的
+        #   响应头**均无 X-Frame-Options，也无 CSP frame-ancestors**
+        #   ⇒ 跨源 iframe 内嵌不会被拒。
+        #
+        # ⚠️ lan_hosts：内网地址白名单（打包时由调用方给）。
+        #    留空时承载页仍可按「私有网段 / .local / .lan」自动判断。
+        _lan_hosts = list(lan_hosts or [])
+        body = SHELL_HTML.format(title=title, target=_external,
+                                 appname=appname,
+                                 target_js=json.dumps(_external),
+                                 title_js=json.dumps(title),
+                                 port_js=json.dumps(int(port) or 0),
+                                 lan_hosts_js=json.dumps(_lan_hosts))
+        _add_file(tf, "ui/index.cgi",
+                  cgi_redirect(appname, title, _external, port=port,
+                               lan_hosts=_lan_hosts).encode(), mode=0o755)
+        _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
         # 🔴 ui/config 最后写（entries 刚被改写过）
         _add_file(tf, "ui/config",
                   json.dumps(ui_config, ensure_ascii=False, indent=2).encode())
@@ -2993,7 +3234,19 @@ def publish_to_desktop(container_name, title=None, port=None,
         if _warn:
             steps.append("⚠️ %s" % _warn)
     else:
-        steps.append("外网 URL：未录入（仅内网直连，外网走 FN Connect 中继）")
+        steps.append("外网 URL：未录入（仅内网直连；外网访问时承载页会提示"
+                     "「外网访问未配置」）")
+
+    # 🔴🔴🔴 v1.2.8：内网地址白名单（供承载页判断「内网还是外网」）。
+    #   为什么需要：承载页只读 location.hostname ⇒ 若老板用**内网域名**
+    #   （如 nas.192.168.1.10 / fnos-nas.local / 企业 mDNS 名）访问，
+    #   且该域名不是私有网段字面量 ⇒ 光靠 isPrivateHost() 会**漏判成外网**
+    #   ⇒ 承载页会去内嵌老板的外网 URL ⇒ 内网访问反而绕远路。
+    #   ⇒ 把 NAS 自身的主机名 + 本机所有 IP 都写进白名单。
+    _lan_hosts = collect_lan_hosts()
+    if _lan_hosts:
+        steps.append("内网地址白名单：%s" % ", ".join(_lan_hosts[:8])
+                     + (" …" if len(_lan_hosts) > 8 else ""))
 
     ok, msg = build_shell_fpk(appname, title, port, fpk_path, desc=desc,
                               version=version, icon_png=icon_big,
@@ -3001,7 +3254,8 @@ def publish_to_desktop(container_name, title=None, port=None,
                               asset_version=asset_version,
                               mode=_mode,
                               entry_path=_labels["path"] or "/",
-                              external_url=_ext_url)
+                              external_url=_ext_url,
+                              lan_hosts=_lan_hosts)
     steps.append("生成安装包：%s" % msg)
     if asset_version:
         steps.append("资产版本号：%s（静态资源 URL 追加 ?v=，强制回源）"
@@ -3128,24 +3382,22 @@ def publish_to_desktop(container_name, title=None, port=None,
     else:
         steps.append("注册桌面图标失败：%s" % (reg.get("error") or "未知错误"))
 
-    # ---- ⑦bis 注册「外网 URL」承载页入口（v1.2.3 新增）----
-    # 🔴 为什么必须**另挂一个 entry**：
-    #    主入口的 url 字段只能表达**一个**地址，而外网 URL 是另一条完全不同的
-    #    地址（自己的域名/公网入口）⇒ 一个 entry 装不下两个地址。
-    #    实机证据：trim.docs 就是同应用多 entry（entryName=trim.docs.preview）。
+    # ---- ⑦bis 撤下旧的「外网 URL」第二个入口（v1.2.8 新增）----
+    # 🔴🔴🔴 老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断内外网」
+    #    ⇒ v1.2.3~1.2.7 挂的 .web 入口（第二个图标）必须撤掉。
+    #    外网 URL 仍然有用 —— 它已写进壳的 ui/external_url，
+    #    由**承载页**在运行时按浏览器地址自行判断后使用。
     ok5, reg2 = (True, {"steps": []})
-    if _ext_url:
-        try:
-            ok5, reg2 = register_web_entry(appname, title=title,
-                                           external_url=_ext_url)
-        except Exception as e:
-            ok5, reg2 = False, {"error": "注册外网入口异常：%r" % (e,)}
-        if ok5:
-            steps.append("注册外网入口：%s" % "；".join(reg2.get("steps") or []))
-        else:
-            steps.append("注册外网入口失败：%s" % (reg2.get("error") or "未知错误"))
+    try:
+        ok5, reg2 = unregister_web_entry(appname)
+    except Exception as e:
+        ok5, reg2 = False, {"error": "撤下外网入口异常：%r" % (e,)}
+    if ok5:
+        steps.append("撤下旧的外网入口（桌面只保留一个图标）：%s"
+                     % "；".join(reg2.get("steps") or []))
     else:
-        steps.append("外网入口：未录入外网 URL ⇒ 不注册承载页入口")
+        steps.append("撤下旧的外网入口失败：%s"
+                     % (reg2.get("error") or "未知错误"))
 
     # ---- ⑦ter 还原桌面布局（v1.2.4 新增）----
     # 🔴🔴🔴 为什么要还原：fnOS 的 `appcenter-cli uninstall` 会**重置
@@ -3161,9 +3413,8 @@ def publish_to_desktop(container_name, title=None, port=None,
         except Exception as e:
             steps.append("还原桌面布局异常：%r" % (e,))
 
-    _msg = ("已发布到桌面：%s（%s:%s，直连端口%s）"
-            % (title, container_name, port,
-               "，含外网入口" if _ext_url else ""))
+    _msg = ("已发布到桌面：%s（%s:%s，内网直连/外网自动切换，单图标）"
+            % (title, container_name, port))
     return {
         "success": True,
         "appname": appname,
@@ -3174,7 +3425,9 @@ def publish_to_desktop(container_name, title=None, port=None,
         "modeSource": _mode_src,
         "externalUrl": _ext_url,
         "desktopRegistered": bool(ok4),
-        "webEntryRegistered": bool(ok5),
+        # 🔴 v1.2.8：不再注册第二个入口 ⇒ 恒为 False（保留字段兼容旧前端）
+        "webEntryRegistered": False,
+        "webEntryRemoved": bool(ok5),
         "message": _msg,
         "steps": steps,
     }

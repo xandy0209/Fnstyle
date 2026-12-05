@@ -1,11 +1,11 @@
 {
-  "version": "1.2.7",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.7/fnstyle_1.2.7_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.7/fnstyle_1.2.7_all.fpk",
-  "changelog": "1.2.7：修复「发布到桌面后整个 fnOS 桌面所有图标点击无响应」的严重问题。① 根因 —— 桌面入口登记表里「可打开文件类型」列被写入了 JSON 对象 {}，而系统侧该列的类型是字符串数组 ⇒ 读取接口 100% 失败 ⇒ 前端整体降级成无真实标识的占位图标 ⇒ 全桌面图标点击无响应。本次把该列统一纠正为 JSON 数组 []，并在发布、刷新、首次安装、升级四条路径上加入自动纠正逻辑。② 新增专项回归 —— 锁定该列的写入值必须始终是数组，并加入反向校验确保任何人改回对象时立刻报错，防止此类问题再次发生。",
-  "sha256": "29e1f08eb9fa56cbc09e2208c4034524a51fb84a4f3183a999cb1a5bcc2f42f8",
-  "size": 1661422,
-  "md5": "6981dc264dcc9a34fbdbd04bea270322",
-  "releaseDate": "2026-12-04T15:41:11Z",
-  "publishedAt": "2026-12-04T15:41:11Z"
+  "version": "1.2.8",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.8/fnstyle_1.2.8_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.8/fnstyle_1.2.8_all.fpk",
+  "changelog": "1.2.8：桌面发布改为「一个图标，打开后自行判断内外网」。① 桌面只保留一个图标 —— 外网地址不再额外生成第二个图标；发布时自动撤下历史遗留的外网入口。② 打开图标后按浏览器地址自动分流 —— 内网访问直接连容器端口，外网访问则使用你填写的那个外网 URL；外网地址留空时，内网照常可用，外网会明确提示「外网访问未配置」而不是白屏。③ 外网 URL 录入框保留，并说明改为「内外网自动切换」。④ 内网判断除私有网段外，还自动识别本机主机名与网卡地址，避免用内网域名访问时误判。",
+  "sha256": "5d4458b5ebb4a619078fa786e6186f66d3bb716b66e3853cc85491cc39cef248",
+  "size": 1667906,
+  "md5": "45aba5a41f273ddbbf7b505c3459435b",
+  "releaseDate": "2026-12-05T01:08:05Z",
+  "publishedAt": "2026-12-05T01:08:05Z"
 }

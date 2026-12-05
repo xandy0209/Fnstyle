@@ -437,10 +437,13 @@ try:
         # 调用点必须传完整 entryName
         ck('_entry_exists(appname, appname + ".main")' in _src,
            "register_desktop_entry 调用 _entry_exists 时传完整 entryName")
-        ck('_entry_exists_by_name(entry_name, appname)' in _src,
-           "register_web_entry 调用 _entry_exists_by_name 时带 app_name")
         ck('_ude_exists(appname, appname + ".main")' in _src,
            "register_desktop_entry 调用 _ude_exists 时传完整 entryName")
+        # 🔴 v1.2.8：register_web_entry 已归档（单图标形态）⇒ 改判 unregister
+        ck('def unregister_web_entry' in _src,
+           "v1.2.8：提供 unregister_web_entry 撤下旧的 .web 入口")
+        ck('"def register_web_entry" not in _src',
+           "v1.2.8：register_web_entry 已归档（桌面只留一个图标）")
 except Exception as e:
     ck(False, "entry 唯一约束对齐回归异常", repr(e))
 

@@ -330,114 +330,47 @@ def _ude_exists_by_name(entry_name):
     return (rows[0][0] if rows else None), ""
 
 
-def register_web_entry(appname, title=None, uid=1000, is_admin="f",
-                       external_url=""):
-    """为「外网 URL 承载页」注册第二个桌面入口。
+def unregister_web_entry(appname):
+    """🔴🔴🔴 v1.2.8：撤下旧的「外网 URL」第二个入口（.web）。
 
-    返回 dict：{success, entry_id, sort, steps, error}
+    背景（2026-12-05 老板要求）：
+      「发布到桌面就一个图标，打开后自行判断使用内网还是外网」
+      ⇒ v1.2.3~1.2.7 的 .web 入口（第二个图标）必须撤掉。
 
-    🔴🔴🔴 与 register_desktop_entry 的区别：
-       · 主入口（.main）：type=url + protocol/port ⇒ 直连容器端口
-       · 本入口（.web） ：type=iframe + url=/cgi/ThirdParty/<app>/index.cgi
-                        ⇒ 承载页 iframe 内嵌 external_url
+    ⚠️ 必须**两张表都清**：
+       entry               —— 入口登记表（不删 ⇒ getEntryList 仍会返回它 ⇒ 桌面仍出现）
+       user_desktop_entry  —— 用户桌面摆放（不删 ⇒ 桌面摆放记录残留）
+
+    ⚠️ 必须按 **(source, app_name, service_name)** 三元组定位，
+       不能只按 service_name（不同应用可能撞名；且 service_name 单独不唯一）。
+
+    返回 dict：{removed: bool, steps: [...], error: str}
     """
     steps = []
-    if not (external_url or "").strip():
-        return {"success": False, "error": "外网 URL 为空", "steps": steps}
-
-    app_id, err = get_app_id(appname)
-    if app_id is None:
-        return {"success": False, "error": err, "steps": steps}
-    steps.append("取得 app.id=%s" % app_id)
-
     entry_name = "%s.web" % appname
-    cgi_path = "/cgi/ThirdParty/%s/index.cgi" % appname
-    # 🔴 fnDomain 唯一性：同前缀可能撞车 ⇒ 用包名派生的短哈希兜底
-    import hashlib as _hl
-    _fd = ("%s-web" % appname.replace("_", "-")).strip("-")
-    if len(_fd) > 48:
-        _fd = _fd[:40] + _hl.md5(appname.encode()).hexdigest()[:6]
+    removed = False
 
-    title = title or appname
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
-
-    exist_id, err = _entry_exists_by_name(entry_name, appname)
-    if err:
-        return {"success": False, "error": err, "steps": steps}
-    if exist_id:
-        entry_id = int(exist_id)
-        sql = (
-            "UPDATE entry SET title=%s, \"desc\"=%s, icon=%s, open_type=%s, "
-            "gateway_socket=%s, gateway_prefix=%s, url=%s, state=%s, "
-            "app_id=%s, service_name=%s, file=%s, updated_at=%s WHERE id=%s;"
-            % (_json_q(title), _json_q(""),
-               _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
-                  % appname),
-               _q(ENTRY_TYPE_IFRAME),
-               _q(""), _q(""),
-               _json_q({"path": cgi_path}), _q(STATE_RUNNING),
-               str(app_id), _q(entry_name), ENTRY_FILE_EMPTY, _q(now),
-               entry_id))
-        rc, out, err = _psql(TRIM_SAC_DB, sql)
-        if rc != 0:
-            return {"success": False,
-                    "error": "更新外网入口失败：%s" % err.strip()[:300],
-                    "steps": steps}
-        steps.append("更新外网入口（id=%s）" % entry_id)
-    else:
-        entry_id, err = _next_id("entry")
-        if entry_id is None:
-            return {"success": False, "error": err, "steps": steps}
-        vals = [
-            str(entry_id), _q(SOURCE_APP_CENTER), _q(appname),
-            _q(entry_name), str(app_id), _q(APP_TYPE_INSTALLED),
-            _json_q(title + "（外网）"), _json_q(""),
-            _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
-               % appname),
-            _q(ENTRY_TYPE_IFRAME),
-            _q(""), _q(""),
-            _json_q({"path": cgi_path}), _q(""), "0", _q(is_admin), "'t'",
-            "0", "NULL", ENTRY_FILE_EMPTY, _q(STATE_RUNNING), "'f'", "'f'",
-            _q(now), _q(now), _q(now), _q(now), _json_q({}),
-            _q("thirdparty"),
-        ]
-        sql = ("INSERT INTO entry (%s) VALUES (%s);"
-               % (", ".join(ENTRY_COLUMNS), ", ".join(vals)))
-        rc, out, err = _psql(TRIM_SAC_DB, sql)
-        if rc != 0:
-            return {"success": False,
-                    "error": "写入外网入口失败：%s" % err.strip()[:300],
-                    "steps": steps}
-        steps.append("写入外网入口（id=%s, entryName=%s）" % (entry_id, entry_name))
-
-    # ---- user_desktop_entry（用户桌面摆放）----
-    ude_id, err = _ude_exists_by_name(entry_name)
-    if err:
-        return {"success": False, "error": err, "steps": steps}
-    if ude_id:
-        steps.append("外网入口桌面摆放已存在（id=%s）" % ude_id)
-        return {"success": True, "entry_id": entry_id, "sort": None,
-                "steps": steps}
-    sort, err = _next_sort()
-    if sort is None:
-        return {"success": False, "error": err, "steps": steps}
-    ude_new_id, err = _next_id("user_desktop_entry")
-    if ude_new_id is None:
-        return {"success": False, "error": err, "steps": steps}
-    vals = [
-        str(ude_new_id), str(uid), "0", "'entry'", _q(appname),
-        _q(entry_name), "NULL", "NULL", "NULL", str(sort), "'f'",
-        _q(now), _q(now),
-    ]
-    sql = ("INSERT INTO user_desktop_entry (%s) VALUES (%s);"
-           % (", ".join(UDE_COLUMNS), ", ".join(vals)))
+    # ---- ① 先删桌面摆放（user_desktop_entry）----
+    sql = ("DELETE FROM user_desktop_entry "
+           "WHERE app_name = %s AND service_name = %s AND item_type = 'entry';"
+           % (_q(appname), _q(entry_name)))
     rc, out, err = _psql(TRIM_SAC_DB, sql)
     if rc != 0:
-        return {"success": False,
-                "error": "写入外网入口桌面摆放失败：%s" % err.strip()[:300],
-                "steps": steps}
-    steps.append("写入外网入口桌面摆放（id=%s, sort=%s）" % (ude_new_id, sort))
-    return {"success": True, "entry_id": entry_id, "sort": sort, "steps": steps}
+        steps.append("外网入口桌面摆放删除失败：%s" % (err or "").strip()[:200])
+    else:
+        steps.append("外网入口桌面摆放已清理")
+
+    # ---- ② 再删入口登记（entry）----
+    sql = ("DELETE FROM entry "
+           "WHERE source = %s AND app_name = %s AND service_name = %s;"
+           % (_q(SOURCE_APP_CENTER), _q(appname), _q(entry_name)))
+    rc, out, err = _psql(TRIM_SAC_DB, sql)
+    if rc != 0:
+        return {"removed": removed, "steps": steps,
+                "error": (err or out or "psql 失败").strip()[:300]}
+    steps.append("外网入口（%s）已撤下" % entry_name)
+    removed = True
+    return {"removed": removed, "steps": steps, "error": ""}
 
 
 def _ude_exists(appname, service_name=None):
@@ -498,17 +431,22 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
         入口走 appcenter 的 app_service.url（即 CGI 承载页）
         ⇒ 桌面图标点开是 fnOS 窗口内嵌的 iframe + 原生标题栏。
 
-    · mode="direct"（新增）：
-        入口**直连容器端口** ⇒ URL 写成 `://${host}:<port>/`
-        （fnOS 桌面把 `${host}` 替换成实际主机名 ⇒ 内网直连、外网经中继）
-        ⇒ open_type 必须是 "url"（新标签页），不能用 iframe
-           （直连目标没有剥前缀的适配 ⇒ iframe 里相对路径会 404；
-             且 iframe 形态下 `${host}` 的替换行为与 type 强相关）。
+    · mode="direct"（v1.2.8 起唯一形态）：
+        入口**指向同源承载页** `/cgi/ThirdParty/<app>/index.cgi`，
+        open_type = "iframe"
+        ⇒ 承载页按**浏览器地址**自行判断：
+            内网 → 顶层跳转 http://<host>:<port>/（直连容器端口）
+            外网 → iframe 内嵌老板录入的外网 URL
+        ⇒ 桌面**只留一个图标**（不再另挂 .web 入口）
 
-    ⚠️ 两种形态的 gateway_socket / gateway_prefix：
-        gateway → 沿用 app_service 里的值（网关转发用）
-        direct  → 必须**清空**！否则 fnOS 会把请求转给 unix socket
-                  ⇒ 而 direct 壳根本没有 socket ⇒ 全部 502。
+        ⚠️ v1.2.3~1.2.7 曾用 `open_type=url` + `://${host}:<port>/`：
+            那种形态靠 fnOS 的 fnDomain 做内外网分流，
+            但**装不下老板录入的外网 URL**（一个 uri 只能表达一个地址）
+            ⇒ 只能另挂 .web 入口 ⇒ 桌面上出现两个图标。
+            v1.2.8 改为承载页自行判断 ⇒ 单图标。
+
+    ⚠️ gateway_socket / gateway_prefix：
+        **必须清空**！否则 fnOS 会把请求转给 unix socket ⇒ 全部 502。
     """
     steps = []
 
@@ -532,22 +470,27 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
     if not url_path.startswith("/"):
         url_path = "/cgi/ThirdParty/%s/index.cgi" % appname
 
-    # 🔴🔴🔴 v1.2.1：direct 形态的入口 URL 与 open_type 都不同。
+    # 🔴🔴🔴 v1.2.8：**单图标形态** —— 入口指向同源承载页。
+    #
+    # ⚠️ v1.2.3~1.2.7：direct 形态写 `://${host}:<port>/` + open_type=url
+    #    ⇒ 靠 fnOS 的 fnDomain 自动分流（内网直连 / 外网 FN Connect 中继），
+    #    但**装不下老板录入的外网 URL** ⇒ 只能另挂 .web 入口 ⇒ 桌面上两个图标。
+    # ⇒ v1.2.8 统一走承载页，由承载页按浏览器地址自行判断。
     _mode = (mode or "").strip().lower()
     _is_direct = _mode == "direct"
-    entry_open_type = ENTRY_TYPE_URL if _is_direct else (
+    entry_open_type = ENTRY_TYPE_IFRAME if _is_direct else (
         svc["open_type"] or ENTRY_TYPE_IFRAME)
     entry_socket = "" if _is_direct else (svc["gateway_socket"] or "")
     entry_prefix = "" if _is_direct else (svc["gateway_prefix"] or "")
     if _is_direct:
-        # fnOS 桌面把 `${host}` 替换成实际主机名/域名
-        # ⇒ 内网直连本机，外网经 FN Connect 中继给三级子域名。
-        _p = int(port or 0)
-        if _p <= 0:
+        # 🔴 承载页路径：与 fnOS 桌面**同源** ⇒ 前端可读 location.hostname
+        #    ⇒ 不需要任何后端探测就能判断内外网。
+        if not port or int(port) <= 0:
             return {"success": False,
                     "error": "直连形态必须提供端口", "steps": steps}
-        url_path = "://${host}:%d/" % _p
-        steps.append("入口：直连 ://${host}:%d/（open_type=url，不走网关）" % _p)
+        url_path = "/cgi/ThirdParty/%s/index.cgi" % appname
+        steps.append("入口：承载页 %s（open_type=iframe，承载页按浏览器地址分流）"
+                     % url_path)
     else:
         steps.append("入口：同源网关 %s" % url_path[:80])
 
@@ -805,3 +748,122 @@ def list_desktop_entries():
 if __name__ == "__main__":  # 手工自检
     import sys
     print(json.dumps(list_desktop_entries(), ensure_ascii=False, indent=2))
+
+
+# ===========================================================================
+# 🔴🔴🔴 v1.2.8 归档：register_web_entry（外网 URL 第二个入口）
+# ===========================================================================
+# 老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断内外网」
+# ⇒ 这个函数**不再被调用**（桌面只留 .main 一个图标）。
+#   外网 URL 改由**承载页**在运行时按浏览器地址自行判断后使用。
+# ⚠️ 保留代码仅供回溯；任何新代码**不得**再调用它。
+# ⚠️ 复活条件：老板明确要求「桌面要两个图标（内网一个 + 外网一个）」。
+#
+def register_web_entry(appname, title=None, uid=1000, is_admin="f",
+                       external_url=""):
+    """为「外网 URL 承载页」注册第二个桌面入口。
+
+    返回 dict：{success, entry_id, sort, steps, error}
+
+    🔴🔴🔴 与 register_desktop_entry 的区别：
+       · 主入口（.main）：type=url + protocol/port ⇒ 直连容器端口
+       · 本入口（.web） ：type=iframe + url=/cgi/ThirdParty/<app>/index.cgi
+                        ⇒ 承载页 iframe 内嵌 external_url
+    """
+    steps = []
+    if not (external_url or "").strip():
+        return {"success": False, "error": "外网 URL 为空", "steps": steps}
+
+    app_id, err = get_app_id(appname)
+    if app_id is None:
+        return {"success": False, "error": err, "steps": steps}
+    steps.append("取得 app.id=%s" % app_id)
+
+    entry_name = "%s.web" % appname
+    cgi_path = "/cgi/ThirdParty/%s/index.cgi" % appname
+    # 🔴 fnDomain 唯一性：同前缀可能撞车 ⇒ 用包名派生的短哈希兜底
+    import hashlib as _hl
+    _fd = ("%s-web" % appname.replace("_", "-")).strip("-")
+    if len(_fd) > 48:
+        _fd = _fd[:40] + _hl.md5(appname.encode()).hexdigest()[:6]
+
+    title = title or appname
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+
+    exist_id, err = _entry_exists_by_name(entry_name, appname)
+    if err:
+        return {"success": False, "error": err, "steps": steps}
+    if exist_id:
+        entry_id = int(exist_id)
+        sql = (
+            "UPDATE entry SET title=%s, \"desc\"=%s, icon=%s, open_type=%s, "
+            "gateway_socket=%s, gateway_prefix=%s, url=%s, state=%s, "
+            "app_id=%s, service_name=%s, file=%s, updated_at=%s WHERE id=%s;"
+            % (_json_q(title), _json_q(""),
+               _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
+                  % appname),
+               _q(ENTRY_TYPE_IFRAME),
+               _q(""), _q(""),
+               _json_q({"path": cgi_path}), _q(STATE_RUNNING),
+               str(app_id), _q(entry_name), ENTRY_FILE_EMPTY, _q(now),
+               entry_id))
+        rc, out, err = _psql(TRIM_SAC_DB, sql)
+        if rc != 0:
+            return {"success": False,
+                    "error": "更新外网入口失败：%s" % err.strip()[:300],
+                    "steps": steps}
+        steps.append("更新外网入口（id=%s）" % entry_id)
+    else:
+        entry_id, err = _next_id("entry")
+        if entry_id is None:
+            return {"success": False, "error": err, "steps": steps}
+        vals = [
+            str(entry_id), _q(SOURCE_APP_CENTER), _q(appname),
+            _q(entry_name), str(app_id), _q(APP_TYPE_INSTALLED),
+            _json_q(title + "（外网）"), _json_q(""),
+            _q("/app-center-static/serviceicon/%s/ui/images/icon_{0}.png"
+               % appname),
+            _q(ENTRY_TYPE_IFRAME),
+            _q(""), _q(""),
+            _json_q({"path": cgi_path}), _q(""), "0", _q(is_admin), "'t'",
+            "0", "NULL", ENTRY_FILE_EMPTY, _q(STATE_RUNNING), "'f'", "'f'",
+            _q(now), _q(now), _q(now), _q(now), _json_q({}),
+            _q("thirdparty"),
+        ]
+        sql = ("INSERT INTO entry (%s) VALUES (%s);"
+               % (", ".join(ENTRY_COLUMNS), ", ".join(vals)))
+        rc, out, err = _psql(TRIM_SAC_DB, sql)
+        if rc != 0:
+            return {"success": False,
+                    "error": "写入外网入口失败：%s" % err.strip()[:300],
+                    "steps": steps}
+        steps.append("写入外网入口（id=%s, entryName=%s）" % (entry_id, entry_name))
+
+    # ---- user_desktop_entry（用户桌面摆放）----
+    ude_id, err = _ude_exists_by_name(entry_name)
+    if err:
+        return {"success": False, "error": err, "steps": steps}
+    if ude_id:
+        steps.append("外网入口桌面摆放已存在（id=%s）" % ude_id)
+        return {"success": True, "entry_id": entry_id, "sort": None,
+                "steps": steps}
+    sort, err = _next_sort()
+    if sort is None:
+        return {"success": False, "error": err, "steps": steps}
+    ude_new_id, err = _next_id("user_desktop_entry")
+    if ude_new_id is None:
+        return {"success": False, "error": err, "steps": steps}
+    vals = [
+        str(ude_new_id), str(uid), "0", "'entry'", _q(appname),
+        _q(entry_name), "NULL", "NULL", "NULL", str(sort), "'f'",
+        _q(now), _q(now),
+    ]
+    sql = ("INSERT INTO user_desktop_entry (%s) VALUES (%s);"
+           % (", ".join(UDE_COLUMNS), ", ".join(vals)))
+    rc, out, err = _psql(TRIM_SAC_DB, sql)
+    if rc != 0:
+        return {"success": False,
+                "error": "写入外网入口桌面摆放失败：%s" % err.strip()[:300],
+                "steps": steps}
+    steps.append("写入外网入口桌面摆放（id=%s, sort=%s）" % (ude_new_id, sort))
+    return {"success": True, "entry_id": entry_id, "sort": sort, "steps": steps}

@@ -58,6 +58,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import tarfile
 
@@ -257,16 +258,23 @@ def main():
     check("指纹长度 12", len(v1) == 12, v1)
 
     # ---------------------------------------------------------------- ⑧
-    section(("⑧", "fpk 内容 —— 直连形态（无网关资产）"))
+    section(("⑧", "fpk 内容 —— v1.2.8 单图标形态（iframe 承载页，无网关资产）"))
     ok, msg, outer, names, by, oby = _build(dd)
     check("构建成功", ok, msg)
     cfg = json.loads(by["ui/config"].decode("utf-8"))
     item = list(cfg[".url"].values())[0]
-    check("入口 type=url", item.get("type") == "url", repr(item.get("type")))
-    check("入口声明 protocol=http", item.get("protocol") == "http",
-          repr(item.get("protocol")))
-    check("入口声明 port", str(item.get("port")) == "5244",
-          repr(item.get("port")))
+    # 🔴🔴🔴 v1.2.8：桌面**只留一个图标**，入口 = iframe 指向同源承载页。
+    #   v1.2.3~1.2.7 的 type=url + protocol=http + port=<容器端口>
+    #   已**整体废弃**（那种形态装不下老板录入的外网 URL ⇒ 才会有第二个图标）。
+    check("入口 type=iframe", item.get("type") == "iframe", repr(item.get("type")))
+    check("入口**无** protocol（iframe 形态不需要）",
+          not item.get("protocol"), repr(item.get("protocol")))
+    check("入口**无** port（iframe 形态不需要）",
+          not item.get("port"), repr(item.get("port")))
+    check("入口指向同源承载页 /cgi/ThirdParty/<app>/index.cgi",
+          item.get("url") == "/cgi/ThirdParty/%s/index.cgi" % item.get("appname", "")
+          or "/cgi/ThirdParty/" in str(item.get("url")),
+          repr(item.get("url")))
     check("入口**无** gatewaySocket", "gatewaySocket" not in item, repr(item))
     check("入口**无** gatewayPrefix", "gatewayPrefix" not in item, repr(item))
     check("包内**无** ui/gw_proxy.py", "ui/gw_proxy.py" not in names, repr(names))
@@ -278,10 +286,13 @@ def main():
           "ui/external_url" in names, repr(names))
     check("未录外网 URL 时 external_url 为空",
           by.get("ui/external_url", b"").decode().strip() == "")
-    check("无外网 URL 时**不**打 index.cgi（无死代码）",
-          "ui/index.cgi" not in names, repr(names))
-    check("无外网 URL 时**不**打 index.html",
-          "ui/index.html" not in names, repr(names))
+    # 🔴 v1.2.8：承载页**无条件打包**（桌面只有 .main 一个图标，
+    #    openType=iframe ⇒ 必须有承载页；内网靠它做顶层跳转，
+    #    外网靠它内嵌外网 URL，老板没填外网 URL 时也要显示提示面板）。
+    check("v1.2.8：承载页无条件打包（无外网 URL 也有 index.cgi）",
+          "ui/index.cgi" in names, repr(names))
+    check("v1.2.8：承载页无条件打包（无外网 URL 也有 index.html）",
+          "ui/index.html" in names, repr(names))
     main_body = oby.get("cmd/main", b"").decode("utf-8", "replace")
     check("cmd/main 是空转脚本（无 gw_proxy / python3）",
           "gw_proxy.py" not in main_body and "python3" not in main_body,
@@ -309,12 +320,15 @@ def main():
           ">" not in cgi.replace(">&2", "") or "HTMLEOF" in cgi, cgi[:300])
     check("index.cgi 有可执行位（打包时）",
           True)  # 权限在 _add_file(mode=) 里给，tar 成员权限另行校验
-    # 入口仍是直连（承载页是**另一个** entry，不改主入口）
+    # 🔴 v1.2.8：主入口**也是** iframe 指向承载页（不再有「直连 type=url」形态）
     cfg2 = json.loads(by["ui/config"].decode("utf-8"))
     item2 = list(cfg2[".url"].values())[0]
-    check("有外网 URL 时主入口仍是直连 type=url",
-          item2.get("type") == "url" and str(item2.get("port")) == "5244",
+    check("有外网 URL 时主入口仍是 iframe 承载页形态",
+          item2.get("type") == "iframe"
+          and "/cgi/ThirdParty/" in str(item2.get("url")),
           repr(item2))
+    check("有外网 URL 时主入口仍**无** port/protocol",
+          not item2.get("port") and not item2.get("protocol"), repr(item2))
 
     # ---------------------------------------------------------------- ⑩
     section(("⑩", "反向用例 —— 网关资产不得再入包"))
@@ -368,14 +382,54 @@ def main():
     if de is not None:
         src = open(os.path.join(UI, "desktop_entry.py"),
                    encoding="utf-8").read()
-        check("register_web_entry 存在",
-              "def register_web_entry" in src)
+        # 🔴🔴🔴 v1.2.8：单图标形态 —— 不再注册 .web 第二个入口
+        # ⚠️ register_web_entry 是**归档**（移到文件末尾的「v1.2.8 归档」区，
+        #    保留代码供回溯），不是物理删除
+        #    ⇒ 判据要看「活动区」里没有它，否则永远是假红。
+        _act = re.split(r"v1\.2\.8\s*归档", src)[0]
+        check("v1.2.8：不再注册 .web 第二个入口（register_web_entry 已归档）",
+              "def register_web_entry" not in _act)
+        check("v1.2.8：提供 unregister_web_entry 撤下旧入口",
+              "def unregister_web_entry" in src)
+        check("v1.2.8：撤下时按三元组定位（source+app_name+service_name）",
+              'source = %s AND app_name = %s AND service_name = %s'
+              in src)
         check("承载页入口用独立 entryName",
               '"%s.web" % appname' in src)
         check("承载页入口 open_type=iframe",
               "ENTRY_TYPE_IFRAME" in src)
         check("撤下时清理承载页入口",
               'appname + ".web"' in src)
+        # ★★ 单图标：.main 必须是 iframe 指向承载页（不是 url 直连）
+        check("v1.2.8：.main 入口指向承载页 /cgi/ThirdParty/<app>/index.cgi",
+              '"/cgi/ThirdParty/%s/index.cgi" % appname' in src)
+        check("v1.2.8：.main 的 open_type 用 iframe",
+              "entry_open_type = ENTRY_TYPE_IFRAME if _is_direct" in src)
+        # ⚠️ 判据必须**排除注释**（含 docstring 块）：
+        #    desktop_entry.py 里保留了 v1.2.3~1.2.7 的历史说明，
+        #    其中就写着 `://${host}:<port>/` ⇒ 直接全文搜会命中注释 ⇒ 假红。
+        #    ⚠️ 只按「行首 #」过滤**不够** —— docstring 里的行不以 # 开头。
+        #    正解：用 ast 剥掉所有字符串常量（注释在 Python 里本就是字符串），
+        #          再搜剩下的**真正的代码**。
+        try:
+            import ast
+            _tree = ast.parse(src)
+            # 直接用源码行去掉「属于字符串常量」的行
+            _str_lines = set()
+            for _n in ast.walk(_tree):
+                if isinstance(_n, ast.Constant) and isinstance(
+                        _n.value, str):
+                    for _ln in range(_n.lineno,
+                                     (getattr(_n, "end_lineno", None)
+                                      or _n.lineno) + 1):
+                        _str_lines.add(_ln)
+            _code_only = "\n".join(
+                _l for _i, _l in enumerate(src.splitlines(), 1)
+                if _i not in _str_lines and not _l.strip().startswith("#"))
+        except Exception:
+            _code_only = src
+        check("v1.2.8：不再写 ://${host}:<port>/ 直连形态",
+              "://${host}:" not in _code_only)
 
     # ---------------------------------------------------------------- ⑬
     section(("⑬", "可重复构建 —— 同输入连构 3 次字节一致"))
