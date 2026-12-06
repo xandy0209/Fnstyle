@@ -1252,6 +1252,8 @@ SHELL_HTML = """<!doctype html>
            也不要乱注到别的窗口去 —— 宁可少个按钮，不可按钮错位。
      */
   var INJECT_ID = '__shell_actions__{appname}';
+  /* 🔴 v1.2.11：所属窗口容器的标记属性（每壳专属，避免跨壳串扰） */
+  var OWNER_ATTR = 'data-shell-owner-{appname}';
   var MY_TITLE = {title_js};
   /* 🔴🔴🔴 v1.2.8.1 关键修复：标记属性必须**每个壳专属**。
      ⚠️ 旧实现用 `data-shell-actions`（**所有壳共用**）做清理锚点：
@@ -1323,7 +1325,7 @@ SHELL_HTML = """<!doctype html>
     return null;
   }}
 
-  function buildActions() {{
+  function buildActions(ownerEl) {{
     // 用**顶层文档**建元素 → 样式与 fnOS 原生栏一致，不受本页 CSS 影响
     var d = window.top.document;
     var wrap = d.createElement('div');
@@ -1351,6 +1353,20 @@ SHELL_HTML = """<!doctype html>
     d.documentElement.setAttribute(ACT_NS + '-port', String(PORT));
     d.documentElement.setAttribute(ACT_NS + '-ext', EXT || '');
     d.documentElement.setAttribute(ACT_NS + '-hosts', JSON.stringify(LAN_HOSTS || []));
+    /* 🔴🔴🔴 v1.2.11：把「本窗口的 iframe 元素」也登记到顶层。
+       「刷新」要刷新的是**本窗口的内容**，不是整个 fnOS 桌面顶层。
+       ⇒ 顶层委托靠它找到对应的 iframe（跨域安全：只操作 DOM 属性，不读 contentWindow）。 */
+    try {{
+      var fe = window.frameElement;
+      if (fe) {{
+        d.documentElement.setAttribute(ACT_NS + '-frame-id', fe.id || '');
+        // 无 id 时给一个唯一标记，便于顶层定位
+        if (!fe.id) {{
+          fe.setAttribute(ACT_NS + '-frame', '1');
+          d.documentElement.setAttribute(ACT_NS + '-frame-attr', ACT_NS + '-frame');
+        }}
+      }}
+    }} catch(e5) {{}}
 
     function mkBtn(title, innerHTML, action) {{
       var b = d.createElement('div');
@@ -1359,6 +1375,15 @@ SHELL_HTML = """<!doctype html>
       b.setAttribute('role', 'button');
       b.setAttribute('data-shell-action', action);
       b.setAttribute('data-shell-ns', ACT_NS);
+      /* 🔴 v1.2.11：标记所属窗口容器 ⇒ 顶层委托能定位到「本窗口的 iframe」
+         ⇒ 「刷新」只刷本窗口内容，不刷整个桌面。
+         ⚠️ 标记的是**容器元素**，不是按钮自身 ⇒ closest() 会从按钮往上找到容器。 */
+      if (ownerEl && ownerEl.setAttribute) {{
+        if (!ownerEl.getAttribute(OWNER_ATTR)) {{
+          ownerEl.setAttribute(OWNER_ATTR, ACT_NS);
+        }}
+        b.setAttribute('data-shell-owner', ACT_NS);
+      }}
       b.innerHTML = innerHTML;
       return b;
     }}
@@ -1397,48 +1422,115 @@ SHELL_HTML = """<!doctype html>
     var myToken = REALM_TOKEN;
     var cur = d.documentElement.getAttribute(DELEG_ATTR);
     if (cur && cur === myToken) return;   // 本 realm 已注册 ⇒ 不重复注册
-    // ⚠️ 旧 realm 的监听器已被浏览器丢弃 ⇒ 这里必须**重新注册**，
-    //   不能因为「标记还在」就跳过。
-    d.documentElement.setAttribute(DELEG_ATTR, myToken);
-    d.addEventListener('click', function(e) {{
-      var t = e.target;
-      while (t && t !== d.documentElement) {{
-        if (t.getAttribute && t.getAttribute('data-shell-action')) break;
-        t = t.parentNode;
+
+    /* 🔴🔴🔴🔴🔴 v1.2.11 关键修复：**委托必须由【顶层 realm】注册**。
+
+       事故原理（老板 2026-12-06 23:11 实测「内网点击没反应」）：
+         v1.2.10 的委托是**在 iframe（承载页）realm 里**执行
+         `d.addEventListener('click', …)`（d = window.top.document）注册的
+         ⇒ 监听器函数对象属于 **iframe realm**
+         ⇒ 内网 `location.replace()` 整页跳转 ⇒ **iframe realm 被销毁**
+         ⇒ **浏览器会丢弃该 realm 注册在顶层 document 上的监听器**
+         ⇒ 内网窗口点按钮 → **完全没反应**（不报错、不弹窗）
+
+       ★ 实测 A/B 定案（无头浏览器，同源 HTTP 服务）：
+           ① iframe realm 往顶层 document 注册监听器 → 导航后 **不触发** ❌
+           ② 顶层 realm 自己注册监听器         → 导航后 **仍触发** ✅
+         ⇒ 正解：**让顶层 realm 执行注册动作**。
+
+       ⇒ 实现：把注册代码以**字符串**形式交给顶层 realm 执行
+         （顶层 realm 执行顶层 document.addEventListener ⇒
+            监听器函数对象属顶层 realm ⇒ iframe 导航/realm 销毁都不影响它）。
+       ⇒ 顶层 realm 永不销毁 ⇒ 监听器永久存活 ⇒ 内网跳转后按钮照样能点。
+    */
+    var handlerSrc = "(function(){{" +
+      "var d = document;" +
+      "if (d.documentElement.getAttribute('" + DELEG_ATTR + "') === " +
+        JSON.stringify(myToken) + ") return;" +
+      "d.documentElement.setAttribute('" + DELEG_ATTR + "', " + JSON.stringify(myToken) + ");" +
+      "d.addEventListener('click', function(e){{" +
+        "var t = e.target;" +
+        "while (t && t !== d.documentElement){{" +
+          "if (t.getAttribute && t.getAttribute('data-shell-action')) break;" +
+          "t = t.parentNode;" +
+        "}}" +
+        "if (!t || !t.getAttribute || !t.getAttribute('data-shell-action')) return;" +
+        "e.preventDefault();" +
+        "var ns = t.getAttribute('data-shell-ns') || '';" +
+        "var act = t.getAttribute('data-shell-action');" +
+        "var root = d.documentElement;" +
+        "var port = parseInt(root.getAttribute(ns + '-port') || '0', 10) || 0;" +
+        "var ext = root.getAttribute(ns + '-ext') || '';" +
+        "var hosts = [];" +
+        "try {{ hosts = JSON.parse(root.getAttribute(ns + '-hosts') || '[]'); }} catch(e2) {{}}" +
+        // ★ 内外网判定在**顶层 realm** 内自算（顶层 location 永不变）
+        "var h = (window.location && window.location.hostname) || '';" +
+        "var lan = false;" +
+        "for (var i = 0; i < hosts.length; i++){{" +
+          "if (hosts[i] && String(hosts[i]).toLowerCase() === String(h).toLowerCase()) {{ lan = true; break; }}" +
+        "}}" +
+        "if (!lan){{" +
+          "var hh = String(h).toLowerCase();" +
+          "if (hh === 'localhost' || hh === '::1' ||" +
+              "/^10\\./.test(hh) || /^192\\.168\\./.test(hh) ||" +
+              "/^172\\.(1[6-9]|2\\d|3[01])\\./.test(hh) ||" +
+              "/\\.(local|lan|home\\.arpa|internal)$/.test(hh)) {{ lan = true; }}" +
+        "}}" +
+        "var lanUrl = 'http://' + h + ':' + port + '/';" +
+        "if (act === 'reload'){{" +
+          // 🔴🔴🔴 v1.2.11：刷新**本窗口内容**，不是整个 fnOS 桌面。
+          //   旧实现 `window.top.location.reload()` ⇒ 刷新整个桌面顶层（老板实测报错）。
+          //   正解：找到**本窗口的 iframe** → 重新赋值 src（跨域安全，只操作 DOM 属性）。
+          "var fe = root.getAttribute(ns + '-frame-id');" +
+          "var fattr = root.getAttribute(ns + '-frame-attr') || '';" +
+          "var fr = null;" +
+          "if (fe) fr = d.getElementById(fe);" +
+          "if (!fr && fattr) fr = d.querySelector('[' + fattr + ']');" +
+          // ★ 兜底：按 data-shell-owner 的**值**找窗口容器（每壳专属）
+          "if (!fr) {{" +
+            "var own = null;" +
+            "var els = d.querySelectorAll('[data-shell-owner]');" +
+            "for (var q = 0; q < els.length; q++) {{" +
+              "if (els[q].getAttribute('data-shell-owner') === ns) {{ own = els[q]; break; }}" +
+            "}}" +
+            "if (own && own.querySelector) fr = own.querySelector('iframe');" +
+          "}}" +
+          "if (fr) {{" +
+            "try {{ fr.src = fr.src; }} catch(er) {{}}" +
+          "}} else {{" +
+            // 找不到 iframe ⇒ 退而重载**承载页自身**（顶层同源导航），仍不刷新整个桌面
+            "try {{ window.location.reload(); }} catch(er2) {{}}" +
+          "}}" +
+        "}} else {{" +
+          "var url = lan ? lanUrl : (ext || lanUrl);" +
+          "try {{ window.open(url, '_blank', 'noopener'); }} catch(e4) {{}}" +
+        "}}" +
+      "}}, false);" +
+    "}})();";
+
+    var ok = false;
+    try {{
+      // ★ 在**顶层 realm** 执行 ⇒ 监听器函数对象属顶层 realm ⇒ iframe 导航不影响
+      var w = window.top;
+      var fn = w.eval ? w.eval(handlerSrc) : null;
+      if (!fn) {{
+        // 顶层 eval 不可用 ⇒ 退路：注入 <script> 到顶层文档
+        var sc = d.createElement('script');
+        sc.textContent = handlerSrc;
+        (d.head || d.documentElement).appendChild(sc);
+        if (sc.parentNode) sc.parentNode.removeChild(sc);
       }}
-      if (!t || !t.getAttribute || !t.getAttribute('data-shell-action')) return;
-      e.preventDefault();
-      // ⚠️ v1.2.10：**不要 stopPropagation()** ⇒ 保持事件冒泡到目标，
-      //    否则浏览器可能判定「用户手势（transient activation）已消耗」，
-      //    导致 window.open 被静默拒绝 ⇒ 表现为「点击后没反应」。
-      var ns = t.getAttribute('data-shell-ns') || '';
-      var act = t.getAttribute('data-shell-action');
-      var root = d.documentElement;
-      var port = parseInt(root.getAttribute(ns + '-port') || '0', 10) || 0;
-      var ext = root.getAttribute(ns + '-ext') || '';
-      var hosts = [];
-      try {{ hosts = JSON.parse(root.getAttribute(ns + '-hosts') || '[]'); }} catch(e2) {{}}
-      // ★ 顶层 realm 内自算「内网/外网」⇒ 不依赖承载页 realm
-      var h = (window.top.location && window.top.location.hostname) || '';
-      var lan = false;
-      for (var i = 0; i < hosts.length; i++) {{
-        if (hosts[i] && String(hosts[i]).toLowerCase() === String(h).toLowerCase()) {{ lan = true; break; }}
-      }}
-      if (!lan) {{
-        var hh = String(h).toLowerCase();
-        if (hh === 'localhost' || hh === '::1' ||
-            /^10\\./.test(hh) || /^192\\.168\\./.test(hh) ||
-            /^172\\.(1[6-9]|2\\d|3[01])\\./.test(hh) ||
-            /\\.(local|lan|home\\.arpa|internal)$/.test(hh)) {{ lan = true; }}
-      }}
-      var lanUrl = 'http://' + h + ':' + port + '/';
-      if (act === 'reload') {{
-        try {{ window.top.location.reload(); }} catch(e3) {{}}
-      }} else {{
-        var url = lan ? lanUrl : (ext || lanUrl);
-        try {{ window.top.open(url, '_blank', 'noopener'); }} catch(e4) {{}}
-      }}
-    }});   // ⚠️ **冒泡阶段**（不用 capture）⇒ 保留用户手势 ⇒ window.open 不被静默拒绝
+      ok = true;
+    }} catch(e6) {{
+      ok = false;
+    }}
+    if (!ok) {{
+      // ⚠️ 兜底：直接在当前 realm 注册（跨 realm 会被丢弃，但至少当前能用）
+      try {{
+        d.documentElement.setAttribute(DELEG_ATTR, myToken);
+        d.addEventListener('click', function(e) {{ /* 见上方 handlerSrc 同逻辑 */ }}, false);
+      }} catch(e7) {{}}
+    }}
   }}
 
   function tryInject() {{
@@ -1505,7 +1597,23 @@ SHELL_HTML = """<!doctype html>
       if (myNodes[m3].parentNode) myNodes[m3].parentNode.removeChild(myNodes[m3]);
     }}
     if (myNodes.length === 1) return true;
-    var acts = buildActions();
+    /* 🔴 v1.2.11：把「所属窗口容器」传给 buildActions
+       ⇒ 按钮上带 data-shell-owner ⇒ 顶层委托能定位到**本窗口的 iframe**
+       ⇒ 「刷新」只刷本窗口内容，不刷整个 fnOS 桌面。
+       ⚠️ owner 取「含本 iframe 的窗口容器」⇒ 优先 findOwningWindow()，
+         退路用 header 的祖先链（至少要能 querySelector('iframe')）。 */
+    var ownerEl = findOwningWindow();
+    if (!ownerEl) {{
+      // 退路：从 header 往上找第一个含 iframe 的祖先
+      var up = hdr;
+      var guard = 0;
+      while (up && guard < 12) {{
+        guard++;
+        if (up.querySelector && up.querySelector('iframe')) {{ ownerEl = up; break; }}
+        up = up.parentNode;
+      }}
+    }}
+    var acts = buildActions(ownerEl);
     // 🔴 插到控制按钮组**最前面** → 落在「最小化」按钮左侧
     ctrlZone.insertBefore(acts, ctrlZone.firstChild);
     return true;

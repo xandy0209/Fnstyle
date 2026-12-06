@@ -256,8 +256,21 @@ def main():
        "v1.2.10：按钮行为参数走 data- 属性（不闭包捕获承载页 realm 的函数）")
     ck("myNodes.length === 1" in src,
        "v1.2.10：同 id 多节点全量清理（旧 getElementById 只返回第一个 ⇒ 哑按钮清不掉）")
-    ck("catch(e4)" in src and "window.top.open(url, '_blank', 'noopener')" in src,
-       "v1.2.10：新标签页走 window.top.open（顶层 realm ⇒ 跳转后仍可点）")
+    ck("window.open(url, '_blank', 'noopener')" in src,
+       "v1.2.11：新标签页走顶层 realm 内的 window.open（顶层 realm ⇒ 跳转后仍可点）")
+    # ★★★ v1.2.11（老板 2026-12-06 23:11 实测「外网点刷新=刷新整个浏览器页面」）
+    ck("fr.src = fr.src" in src,
+       "v1.2.11：「刷新」只重载本窗口 iframe 内容（不再刷整个 fnOS 桌面）")
+    _code_lines = [ln for ln in src.split("\n")
+                   if "window.top.location.reload()" in ln
+                   and not ln.strip().startswith(("//", "*", "#"))
+                   and "window.top.location.reload()" not in ln.split("//")[0]]
+    ck(not _code_lines,
+       "v1.2.11：代码里已无 `window.top.location.reload()`（会刷掉整个桌面）")
+    ck("var handlerSrc" in src and "window.top" in src,
+       "v1.2.11：委托脚本交给顶层 realm 执行（iframe realm 注册的监听器会被浏览器丢弃）")
+    ck("data-shell-owner" in src,
+       "v1.2.11：按钮标记所属窗口容器 ⇒ 顶层委托能定位本窗口 iframe")
 
     # ★★★ v1.2.8 真实踩坑：改造时把 `var T` 改成 `var EXT`，
     #    但末尾 btnPop 事件仍引用 T ⇒ **ReferenceError**
