@@ -1222,6 +1222,26 @@ SHELL_HTML = """<!doctype html>
      */
   var INJECT_ID = '__shell_actions__{appname}';
   var MY_TITLE = {title_js};
+  /* 🔴🔴🔴 v1.2.8.1 关键修复：标记属性必须**每个壳专属**。
+     ⚠️ 旧实现用 `data-shell-actions`（**所有壳共用**）做清理锚点：
+          var strays = d.querySelectorAll('[data-shell-actions]');
+          if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) 删除
+        ⇒ **每个壳都会把「别的壳」的按钮当成「跑到别的窗口去的残留」删掉**
+        ⇒ 后打开的窗口删掉先打开窗口的按钮
+        ⇒ 而先打开的那个窗口 `settled=true` 不会重新注入
+        ⇒ **现象：只有最后打开的那个容器窗口有「刷新/新标签页」按钮**。
+     ⇒ 正解：标记属性带 appname（`data-shell-actions-<appname>`），
+        清理时**只查自己的** ⇒ 各窗口互不干扰。
+     ⚠️ 与 FnStyle 主应用的 `titlebar-actions.js` 同款做法：
+        主应用用 `data-fnstyle-actions`（专属）⇒ 不会碰壳的按钮。 */
+  var MARK_ATTR = 'data-shell-actions-{appname}';
+  /* 🔴🔴🔴 v1.2.8.1：realm 令牌（同主应用 titlebar-actions.js）。
+     iframe reload ⇒ 旧 realm 销毁，但顶层文档里的按钮节点还活着
+     ⇒ 只按 id 判「已存在就跳过」会让旧按钮**点击静默失效**
+     ⇒ 用令牌区分「本 realm 建的」与「上个 realm 建的」。 */
+  var REALM_TOKEN = 'r' + Date.now().toString(36) +
+                    Math.random().toString(36).slice(2, 8);
+  var REALM_ATTR = 'data-shell-realm';
 
   function doc() {{
     try {{ return window.top.document; }} catch(e) {{ return null; }}
@@ -1278,7 +1298,8 @@ SHELL_HTML = """<!doctype html>
     var wrap = d.createElement('div');
     wrap.id = INJECT_ID;
     wrap.className = 'flex items-center shrink-0';
-    wrap.setAttribute('data-shell-actions', '{appname}');
+    wrap.setAttribute(MARK_ATTR, '1');
+    wrap.setAttribute(REALM_ATTR, REALM_TOKEN);
 
     function mkBtn(title, innerHTML) {{
       var b = d.createElement('div');
@@ -1320,10 +1341,11 @@ SHELL_HTML = """<!doctype html>
     if (!ctrlZone) return false;
 
     // 🔴🔴 清理**跑到别的窗口**去的残留按钮（老板 2026-11-29 实测）。
-    //    旧实现取「全文档第一个 header」，会把按钮注入到别的窗口；
-    //    修正后本窗口不再有，但历史残留还在别的窗口里 ⇒ 必须主动清掉，
-    //    否则老板会看到「FnStyle 窗口里冒出一组 OpenList 的按钮」。
-    var strays = d.querySelectorAll('[data-shell-actions]');
+    //    ⚠️🔴🔴 v1.2.8.1：**只查自己的专属标记**（MARK_ATTR 带 appname）。
+    //       旧实现查 `[data-shell-actions]`（所有壳共用）
+    //       ⇒ 每个壳把别的壳的按钮当残留删掉
+    //       ⇒ 只有最后一个打开的窗口有按钮（老板 2026-12-06 实测反馈）。
+    var strays = d.querySelectorAll('[' + MARK_ATTR + ']');
     for (var j = 0; j < strays.length; j++) {{
       var st = strays[j];
       if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) {{
@@ -1331,7 +1353,21 @@ SHELL_HTML = """<!doctype html>
       }}
     }}
 
+    // 🔴🔴🔴 v1.2.8.1：跨 realm 判定（照抄 FnStyle 主应用 titlebar-actions.js 的做法）。
+    //   事故原理（主应用 2026-11-30 已踩过）：
+    //     iframe 一旦 reload，**旧文档的 realm 被销毁**，
+    //     但它在**顶层文档**里建的那组按钮还活着
+    //     （节点属顶层 realm，事件闭包属**已销毁的旧 realm**）。
+    //     新文档脚本若只判断「id 存在就跳过」⇒ 旧按钮**点击静默失效**
+    //     （老板体感：点一次刷新后，刷新/新标签页按钮就废了）。
+    //   ⇒ 用 realm 令牌区分「我建的」与「上个 realm 建的」，
+    //     后者一律重建。
     var old = d.getElementById(INJECT_ID);
+    var mine = (old && old.getAttribute(REALM_ATTR) === REALM_TOKEN);
+    if (old && !mine) {{
+      if (old.parentNode) old.parentNode.removeChild(old);
+      old = null;
+    }}
     if (old && old.parentNode === ctrlZone) return true;
     if (old) old.parentNode.removeChild(old);
     var acts = buildActions();

@@ -222,6 +222,25 @@ def main():
        "承载页注入 port 与 lan_hosts")
     ck("noweb" in src, "外网未配置时有提示面板（不白屏）")
 
+    # ★★★ v1.2.8.1：标题栏注入的**多窗口互不干扰**（老板 2026-12-06 实测反馈）
+    #   「为什么"刷新、新标签页"按钮只会在最后一个打开的容器窗口标题栏显示？」
+    #   根因：清理残留时用 `[data-shell-actions]`（**所有壳共用**）
+    #         ⇒ 每个壳把别的壳的按钮当残留删掉 ⇒ 只有最后打开的窗口有按钮。
+    #   正解：标记属性**每个壳专属** ⇒ `data-shell-actions-<appname>`。
+    ck("var MARK_ATTR = 'data-shell-actions-{appname}'" in src,
+       "v1.2.8.1：标记属性每个壳专属（避免互删）")
+    ck("d.querySelectorAll('[' + MARK_ATTR + ']')" in src,
+       "v1.2.8.1：残留清理只查自己的专属标记")
+    ck("'data-shell-actions'" not in src,
+       "v1.2.8.1：不再使用所有壳共用的 data-shell-actions 标记")
+    # ★★ realm 令牌：iframe reload 后旧节点存活但闭包属已销毁 realm
+    #    ⇒ 点击静默失效（主应用 titlebar-actions.js 早已同款修复，壳这边补上）
+    ck("var REALM_TOKEN" in src and "var REALM_ATTR" in src,
+       "v1.2.8.1：壳也带 realm 令牌（reload 后按钮不失效）")
+    ck("existing.getAttribute(REALM_ATTR) === REALM_TOKEN" in src
+       or "old.getAttribute(REALM_ATTR) === REALM_TOKEN" in src,
+       "v1.2.8.1：注入前按 realm 令牌判定是否需要重建")
+
     # ★★★ v1.2.8 真实踩坑：改造时把 `var T` 改成 `var EXT`，
     #    但末尾 btnPop 事件仍引用 T ⇒ **ReferenceError**
     #    ⇒ 整个 IIFE 抛异常 ⇒ 承载页 JS **一行都不执行**

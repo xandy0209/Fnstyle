@@ -1,11 +1,11 @@
 {
-  "version": "1.2.8",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.8/fnstyle_1.2.8_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.8/fnstyle_1.2.8_all.fpk",
-  "changelog": "1.2.8：桌面发布改为「一个图标，打开后自行判断内外网」。① 桌面只保留一个图标 —— 外网地址不再额外生成第二个图标；发布时自动撤下历史遗留的外网入口。② 打开图标后按浏览器地址自动分流 —— 内网访问直接连容器端口，外网访问则使用你填写的那个外网 URL；外网地址留空时，内网照常可用，外网会明确提示「外网访问未配置」而不是白屏。③ 外网 URL 录入框保留，并说明改为「内外网自动切换」。④ 内网判断除私有网段外，还自动识别本机主机名与网卡地址，避免用内网域名访问时误判。",
-  "sha256": "5d4458b5ebb4a619078fa786e6186f66d3bb716b66e3853cc85491cc39cef248",
-  "size": 1667906,
-  "md5": "45aba5a41f273ddbbf7b505c3459435b",
-  "releaseDate": "2026-12-05T01:08:05Z",
-  "publishedAt": "2026-12-05T01:09:54Z"
+  "version": "1.2.9",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.9/fnstyle_1.2.9_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.9/fnstyle_1.2.9_all.fpk",
+  "changelog": "1.2.9：修复「刷新 / 新标签页」按钮只在最后一个打开的容器窗口标题栏显示的问题。① 根因 —— 每个桌面入口在注入标题栏按钮前，会清理「跑到别的窗口去的残留按钮」，但清理锚点用的是所有入口共用的标记，导致后打开的窗口把先打开窗口的按钮当成残留删掉，而先打开的那个窗口不会重新注入，于是按钮永久消失，只剩最后一个打开的窗口有。② 修复 —— 清理锚点改为每个入口专属，各窗口互不干扰，两个及以上窗口同时打开时每个窗口都正常显示按钮。③ 顺带修复 —— 入口页面重新载入后，标题栏按钮会因旧页面环境已销毁而点击无响应；现改为按页面身份令牌判断并自动重建。",
+  "sha256": "72c7b037e2c70253baf42c4ead2ec88a35eb3aed8c11bd3295efe1a5b65cca16",
+  "size": 1668876,
+  "md5": "7c09d81c63b11ce97a8bdcd3d7db0b81",
+  "releaseDate": "2026-12-06T13:21:04Z",
+  "publishedAt": ""
 }

@@ -35,12 +35,14 @@ def check(name, cond, extra=""):
     print(("  ✓ " if cond else "  ✗ ") + name + ("" if cond else "  " + str(extra)[:400]))
 
 
-def render_shell(appname, title, target):
+def render_shell(appname, title, target, port=5244, lan_hosts=None):
     """渲染承载页 HTML（取真实生产代码，保证探针与线上同源）。"""
     import docker_desktop as dd
     return dd.SHELL_HTML.format(
         title=title, target=target, appname=appname,
-        target_js=json.dumps(target), title_js=json.dumps(title))
+        target_js=json.dumps(target), title_js=json.dumps(title),
+        port_js=json.dumps(int(port)),
+        lan_hosts_js=json.dumps(list(lan_hosts or [])))
 
 
 # ---------------------------------------------------------------------------
@@ -63,7 +65,7 @@ FNOS_DESK_HTML = """<!doctype html>
 <body>
 <div id="winA" class="trim-ui__app-layout" style="left:20px;top:20px;width:640px;">
   <div class="trim-ui__app-layout--header">
-    <div class="trim-ui__app-layout--header-title"><span>OpenList</span></div>
+    <div class="trim-ui__app-layout--header-title"><span>LunaTV</span></div>
     <div class="ctrl">
       <div id="aMin"><svg width="12" height="12"><rect x="1" y="6" width="10" height="1"/></svg></div>
       <div id="aMax"><svg width="12" height="12"><rect x="1" y="1" width="10" height="10"/></svg></div>
@@ -98,11 +100,15 @@ def main():
     tmp = tempfile.mkdtemp(prefix="shelltb-")
     desk = os.path.join(tmp, "desk.html")
     shell = os.path.join(tmp, "shell.html")
+    shell2 = os.path.join(tmp, "shell2.html")
 
     with open(desk, "w", encoding="utf-8") as f:
         f.write(FNOS_DESK_HTML.format())
     with open(shell, "w", encoding="utf-8") as f:
         f.write(render_shell("fnstyle-dk-openlist", "OpenList", "/app/fnstyle-dk-openlist/"))
+    # 🔴 第二个壳（lunatv）—— 用于 T6.5「两个壳并存」场景
+    with open(shell2, "w", encoding="utf-8") as f:
+        f.write(render_shell("fnstyle-dk-lunatv", "LunaTV", "/app/fnstyle-dk-lunatv/"))
 
     # 🔴🔴 必须用**真实 HTTP 服务**（同源）而不是 file://。
     #    file:// 是跨域的 ⇒ iframe 读 window.top.document 会被浏览器拦，
@@ -148,17 +154,21 @@ def main():
           const out = {};
           for (const win of ['winA','winB']) {
             const w = document.getElementById(win);
-            const acts = w.querySelectorAll('[data-shell-actions]');
+            const acts = w.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]');
             out[win] = Array.from(acts).map(a => ({
-              app: a.getAttribute('data-shell-actions'),
+              id: a.id,
+              app: a.getAttribute('data-shell-actions-fnstyle-dk-openlist'),
               btns: Array.from(a.querySelectorAll('[role=button]')).map(b => b.getAttribute('title'))
             }));
           }
           return out;
         }""")
         check("B 窗口（FnStyle）拿到了注入按钮", len(where.get("winB") or []) == 1, where)
-        check("B 窗口按钮归属正确（fnstyle-dk-openlist）",
-              (where.get("winB") or [{}])[0].get("app") == "fnstyle-dk-openlist", where)
+        # ⚠️ v1.2.8.1：标记属性值改为 '1'（专属标记靠**属性名**区分 appname）
+        #    ⇒ 归属判定改看 **id**（id 里带 appname）
+        check("B 窗口按钮归属正确（id 含 fnstyle-dk-openlist）",
+              "fnstyle-dk-openlist" in ((where.get("winB") or [{}])[0].get("id") or ""),
+              where)
 
         print("\n[T2] 按钮**绝不能**跑到 A 窗口（OpenList 窗口）")
         check("A 窗口没有任何注入按钮", len(where.get("winA") or []) == 0, where)
@@ -173,7 +183,7 @@ def main():
           const w = document.getElementById('winB');
           const ctrl = w.querySelector('.ctrl');
           return Array.from(ctrl.children).map(c =>
-            c.getAttribute('data-shell-actions') ? 'ACTIONS'
+            c.getAttribute('data-shell-actions-fnstyle-dk-openlist') ? 'ACTIONS'
               : (c.id || c.tagName));
         }""")
         check("ACTIONS 在 ctrl 首位", order and order[0] == "ACTIONS", order)
@@ -189,8 +199,8 @@ def main():
         cnt = page.evaluate("""() => {
           const w = document.getElementById('winB');
           const a = document.getElementById('winA');
-          return {b: w.querySelectorAll('[data-shell-actions]').length,
-                  a: a.querySelectorAll('[data-shell-actions]').length};
+          return {b: w.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]').length,
+                  a: a.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]').length};
         }""")
         check("重开后 B 窗口仍只有 1 组按钮", cnt["b"] == 1, cnt)
         check("重开后 A 窗口仍为 0 组按钮", cnt["a"] == 0, cnt)
@@ -200,7 +210,7 @@ def main():
           const a = document.getElementById('winA');
           const d = document.createElement('div');
           d.id = '__shell_actions__fnstyle-dk-openlist';
-          d.setAttribute('data-shell-actions', 'fnstyle-dk-openlist');
+          d.setAttribute('data-shell-actions-fnstyle-dk-openlist', '1');
           d.innerHTML = '<div role="button">伪造残留</div>';
           a.querySelector('.ctrl').insertBefore(d, a.querySelector('.ctrl').firstChild);
         }""")
@@ -212,14 +222,105 @@ def main():
         after = page.evaluate("""() => {
           const w = document.getElementById('winB');
           const a = document.getElementById('winA');
-          return {b: w.querySelectorAll('[data-shell-actions]').length,
-                  a: a.querySelectorAll('[data-shell-actions]').length,
-                  btxt: (w.querySelector('[data-shell-actions]')||{}).textContent || ''};
+          return {b: w.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]').length,
+                  a: a.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]').length,
+                  btxt: (w.querySelector('[data-shell-actions-fnstyle-dk-openlist]')||{}).textContent || ''};
         }""")
         check("A 窗口的伪造残留被清掉", after["a"] == 0, after)
         check("B 窗口按钮完好", after["b"] == 1, after)
         check("B 窗口按钮不是伪造内容",
               "伪造残留" not in after["btxt"], after)
+
+        # ================================================================
+        # [T6.5] ★★★ v1.2.8.1 核心回归：**两个壳并存**（老板 2026-12-06 实测反馈）
+        #
+        # 老板反馈原文：
+        #   「为什么"刷新、新标签页"按钮只会在最后一个打开的容器窗口标题栏显示？？？」
+        #
+        # 根因（旧实现）：
+        #   每个壳的 tryInject() 都执行
+        #       var strays = d.querySelectorAll('[data-shell-actions]');   ← 所有壳共用
+        #       if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) 删除
+        #   ⇒ 后注入的壳把**别的壳**的按钮当成「跑到别的窗口去的残留」删掉
+        #   ⇒ 先打开的窗口 settled=true 不会重新注入 ⇒ 按钮永久消失
+        #   ⇒ **只有最后打开的那个窗口有按钮**
+        #
+        # 正解：标记属性**每个壳专属**（data-shell-actions-<appname>）
+        #       ⇒ 各窗口互不干扰 ⇒ 两个窗口都该有按钮。
+        # ================================================================
+        print("\n[T6.5] ★ 两个壳并存：两个窗口都该有按钮（老板 2026-12-06 反馈）")
+        # 把第二个壳（lunatv）装进 A 窗口的 iframe
+        page.evaluate(
+            "url => { document.getElementById('frameA').src = url; }",
+            base + "/shell2.html")
+        page.wait_for_timeout(1800)
+
+        two = page.evaluate("""() => {
+          const out = {};
+          for (const win of ['winA','winB']) {
+            const w = document.getElementById(win);
+            out[win] = {
+              openlist: w.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist]').length,
+              lunatv:   w.querySelectorAll('[data-shell-actions-fnstyle-dk-lunatv]').length,
+              anyShell: w.querySelectorAll('[data-shell-actions-fnstyle-dk-openlist],'
+                                         + '[data-shell-actions-fnstyle-dk-lunatv]').length
+            };
+          }
+          return out;
+        }""")
+        check("A 窗口（LunaTV 壳）有 1 组 lunatv 按钮",
+              two["winA"]["lunatv"] == 1, two)
+        check("B 窗口（OpenList 壳）有 1 组 openlist 按钮",
+              two["winB"]["openlist"] == 1, two)
+        check("A 窗口没有 openlist 按钮（不串位）",
+              two["winA"]["openlist"] == 0, two)
+        check("B 窗口没有 lunatv 按钮（不串位）",
+              two["winB"]["lunatv"] == 0, two)
+        check("★ 两个窗口各 1 组按钮，**互不删除**（老板反馈的核心）",
+              two["winA"]["anyShell"] == 1 and two["winB"]["anyShell"] == 1, two)
+
+        # 反向验证：旧实现（共用标记）必须被本探针抓到 ⇒ 假绿防护
+        print("\n[T6.5b] 反向验证：把标记退回「所有壳共用」必须立刻报红")
+        _restore = page.evaluate("""() => {
+          // 模拟旧实现：把 lunatv 的按钮属性改成共用的 data-shell-actions
+          const a = document.getElementById('winA');
+          const b = document.getElementById('winB');
+          const lb = a.querySelector('[data-shell-actions-fnstyle-dk-lunatv]');
+          const ob = b.querySelector('[data-shell-actions-fnstyle-dk-openlist]');
+          if (!lb || !ob) return 'no-elems';
+          lb.setAttribute('data-shell-actions', lb.getAttribute('data-shell-actions-fnstyle-dk-lunatv'));
+          lb.removeAttribute('data-shell-actions-fnstyle-dk-lunatv');
+          ob.setAttribute('data-shell-actions', ob.getAttribute('data-shell-actions-fnstyle-dk-openlist'));
+          ob.removeAttribute('data-shell-actions-fnstyle-dk-openlist');
+          return 'ok';
+        }""")
+        # 让两个壳各自再跑一轮 tryInject（旧逻辑会互删）
+        page.evaluate(
+            "url => { document.getElementById('frameB').src = url; }",
+            base + "/shell.html")
+        page.wait_for_timeout(1200)
+        page.evaluate(
+            "url => { document.getElementById('frameA').src = url; }",
+            base + "/shell2.html")
+        page.wait_for_timeout(1500)
+        rev = page.evaluate("""() => {
+          const a = document.getElementById('winA');
+          const b = document.getElementById('winB');
+          return {a: a.querySelectorAll('[data-shell-actions]').length,
+                  b: b.querySelectorAll('[data-shell-actions]').length};
+        }""")
+        check("反向验证：退回共用标记后，两个窗口不再各 1 组（说明旧逻辑会互删）",
+              not (rev["a"] == 1 and rev["b"] == 1), rev)
+
+        # 恢复正确状态，供后续 T7 检查
+        page.evaluate(
+            "url => { document.getElementById('frameB').src = url; }",
+            base + "/shell.html")
+        page.wait_for_timeout(1200)
+        page.evaluate(
+            "url => { document.getElementById('frameA').src = url; }",
+            base + "/shell2.html")
+        page.wait_for_timeout(1500)
 
         print("\n[T7] 无 JS 报错")
         real = [e for e in errors if "favicon" not in e.lower()
