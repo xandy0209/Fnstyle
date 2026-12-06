@@ -1167,10 +1167,34 @@ SHELL_HTML = """<!doctype html>
     return 'http://' + location.hostname + ':' + PORT + '/';
   }}
 
+  /* 🔴🔴🔴 v1.2.10 关键修复：内网跳转**必须延后到注入完成之后**。
+
+     事故原理（老板 2026-12-06 实测：内网「有的有按钮、有的没有」）：
+       旧顺序是  load() → location.replace(lanUrl()) → 注册 setTimeout(tick,30)
+       `location.replace()` 是**异步导航**：当前脚本跑完、tick 已注册，
+       但**导航通常在 30ms 内就完成了 document 卸载**
+       ⇒ tick() 执行时承载页 document 已销毁 ⇒ **注入从未发生**
+       ⇒ 内网窗口**没有**「刷新/新标签页」按钮（竞态 ⇒ 时有时无）。
+
+     ⇒ 正解：内网**先注入、后跳转**（jumpLan() 可被延后调用），
+       跳转前的 tick() 成功注入即完成使命；跳转后按钮留在**顶层文档**里
+       （节点属顶层 realm ⇒ 不随 iframe 卸载而消失）⇒ 老板仍可点。
+  */
+  var lanJumpDone = false;
+  var pendingLanJump = false;   // v1.2.10：内网待跳转标记（注入成功后才跳）
+  function jumpLan() {{
+    if (lanJumpDone) return;
+    lanJumpDone = true;
+    try {{ location.replace(lanUrl()); }} catch(e) {{ location.href = lanUrl(); }}
+  }}
+
   function load() {{
     if (isLan()) {{
       // ★ 内网：**顶层跳转**（不能 iframe 内嵌明文 HTTP ⇒ 混合内容会被拦截）
-      try {{ location.replace(lanUrl()); }} catch(e) {{ location.href = lanUrl(); }}
+      //   ⚠️ v1.2.10：跳转延后，由 tick() 在**注入成功后**触发。
+      //      若注入始终失败（找不到本窗口标题栏），兜底条会接管，
+      //      此时再跳（避免停在空白承载页）。
+      pendingLanJump = true;
       return;
     }}
     // 外网：iframe 内嵌老板录入的外网 URL
@@ -1185,7 +1209,14 @@ SHELL_HTML = """<!doctype html>
   }}
 
   // 🔴 直接访问（非 iframe 嵌套）→ 整页跳到应用本体
-  if (window.top === window.self) {{ load(); return; }}
+  //    ⚠️ v1.2.10：顶层直接打开时**没有 fnOS 标题栏可注入**
+  //       ⇒ 不能等注入成功才跳（会永远不跳 ⇒ 停在承载页）
+  //       ⇒ 内网**立即跳转**；外网仍走 iframe 内嵌。
+  if (window.top === window.self) {{
+    if (isLan()) {{ jumpLan(); return; }}
+    load();
+    return;
+  }}
   load();
 
   /* ================================================================
@@ -1301,17 +1332,34 @@ SHELL_HTML = """<!doctype html>
     wrap.setAttribute(MARK_ATTR, '1');
     wrap.setAttribute(REALM_ATTR, REALM_TOKEN);
 
-    function mkBtn(title, innerHTML) {{
+    /* 🔴🔴🔴 v1.2.10：点击处理必须**不依赖承载页 realm**。
+
+       事故原理（老板 2026-12-06 实测「有的点击后没有反应」）：
+         按钮节点建在**顶层文档**（属顶层 realm），
+         但 `addEventListener` 的**闭包**捕获的是承载页 realm 的
+         `load` / `popUrl` / `isLan` ⇒ 内网跳转后**承载页 realm 被销毁**
+         ⇒ 闭包里的引用全部失效 ⇒ **点击静默无反应**（不报错、不弹窗）。
+       ⚠️ 这与规则 87 的 realm 令牌是**两个独立的坑**：
+           87 管「旧节点留在顶层」（节点realm 错），
+           本条管「事件闭包属已销毁 realm」（闭包realm 错）。
+
+       ⇒ 正解：把行为参数写进 **data- 属性**，
+         事件处理函数只依赖 `window.top`（顶层 realm，永不销毁），
+         且用**顶层 document 的事件委托**（挂在顶层 document 上）。
+    */
+    var ACT_NS = '__shellact_{appname}';
+    d.documentElement.setAttribute(ACT_NS + '-port', String(PORT));
+    d.documentElement.setAttribute(ACT_NS + '-ext', EXT || '');
+    d.documentElement.setAttribute(ACT_NS + '-hosts', JSON.stringify(LAN_HOSTS || []));
+
+    function mkBtn(title, innerHTML, action) {{
       var b = d.createElement('div');
       b.className = 'flex h-full items-center shrink-0 cursor-pointer px-[10px]';
       b.setAttribute('title', title);
       b.setAttribute('role', 'button');
+      b.setAttribute('data-shell-action', action);
+      b.setAttribute('data-shell-ns', ACT_NS);
       b.innerHTML = innerHTML;
-      b.addEventListener('click', function(e) {{
-        e.preventDefault(); e.stopPropagation();
-        if (title === '重新加载') {{ load(); }}
-        else {{ window.open(popUrl(), '_blank', 'noopener'); }}
-      }});
       return b;
     }}
 
@@ -1321,14 +1369,82 @@ SHELL_HTML = """<!doctype html>
     var s1 = '<span style="font-size:13px;line-height:1;white-space:nowrap">刷新</span>';
     var s2 = '<span style="font-size:13px;line-height:1;white-space:nowrap">新标签页</span>';
 
-    wrap.appendChild(mkBtn('重新加载', icoReload + s1));
-    wrap.appendChild(mkBtn('在浏览器新标签页打开', icoPop + s2));
+    wrap.appendChild(mkBtn('重新加载', icoReload + s1, 'reload'));
+    wrap.appendChild(mkBtn('在浏览器新标签页打开', icoPop + s2, 'pop'));
     return wrap;
+  }}
+
+  /* 🔴 v1.2.10：顶层事件委托（挂在**顶层 document**）。
+     ⇒ 事件处理只依赖顶层 realm ⇒ 承载页跳转销毁后**按钮依然可用**。
+
+     ⚠️⚠️⚠️ v1.2.10 关键坑：**realm 销毁时，浏览器会丢弃该 realm 注册的事件监听器**。
+       事故原理（老板 2026-12-06 实测「点击后没反应」）：
+         iframe reload ⇒ 旧承载页 realm 被销毁
+         ⇒ 旧 realm 注册在**顶层 document** 上的委托监听器**被浏览器丢弃**
+         ⇒ 新 realm 执行 ensureDelegation()，但看到 `data-shell-delegated=1`
+            （旧 realm 留下的标记还在 documentElement 上）⇒ **跳过注册**
+         ⇒ 顶层 document 上**再无任何委托** ⇒ 点按钮**完全没反应**
+         ⚠️ 且不报错、不弹窗，纯静默失败。
+       ⇒ 正解：标记必须**带 realm 令牌**（和 87 的 realm 令牌同款思路）：
+         令牌不匹配 ⇒ 说明当前 realm 没注册过 ⇒ **重新注册**。
+  */
+  function ensureDelegation() {{
+    var d = doc();
+    if (!d) return;
+    var DELEG_ATTR = 'data-shell-delegated';
+    // ★ 令牌 = **本 realm 身份**（realm 级常量，不是每次新生成）
+    //   ⇒ 同一 realm 重复调用不会重复注册；realm 换了（reload）就重新注册。
+    var myToken = REALM_TOKEN;
+    var cur = d.documentElement.getAttribute(DELEG_ATTR);
+    if (cur && cur === myToken) return;   // 本 realm 已注册 ⇒ 不重复注册
+    // ⚠️ 旧 realm 的监听器已被浏览器丢弃 ⇒ 这里必须**重新注册**，
+    //   不能因为「标记还在」就跳过。
+    d.documentElement.setAttribute(DELEG_ATTR, myToken);
+    d.addEventListener('click', function(e) {{
+      var t = e.target;
+      while (t && t !== d.documentElement) {{
+        if (t.getAttribute && t.getAttribute('data-shell-action')) break;
+        t = t.parentNode;
+      }}
+      if (!t || !t.getAttribute || !t.getAttribute('data-shell-action')) return;
+      e.preventDefault();
+      // ⚠️ v1.2.10：**不要 stopPropagation()** ⇒ 保持事件冒泡到目标，
+      //    否则浏览器可能判定「用户手势（transient activation）已消耗」，
+      //    导致 window.open 被静默拒绝 ⇒ 表现为「点击后没反应」。
+      var ns = t.getAttribute('data-shell-ns') || '';
+      var act = t.getAttribute('data-shell-action');
+      var root = d.documentElement;
+      var port = parseInt(root.getAttribute(ns + '-port') || '0', 10) || 0;
+      var ext = root.getAttribute(ns + '-ext') || '';
+      var hosts = [];
+      try {{ hosts = JSON.parse(root.getAttribute(ns + '-hosts') || '[]'); }} catch(e2) {{}}
+      // ★ 顶层 realm 内自算「内网/外网」⇒ 不依赖承载页 realm
+      var h = (window.top.location && window.top.location.hostname) || '';
+      var lan = false;
+      for (var i = 0; i < hosts.length; i++) {{
+        if (hosts[i] && String(hosts[i]).toLowerCase() === String(h).toLowerCase()) {{ lan = true; break; }}
+      }}
+      if (!lan) {{
+        var hh = String(h).toLowerCase();
+        if (hh === 'localhost' || hh === '::1' ||
+            /^10\\./.test(hh) || /^192\\.168\\./.test(hh) ||
+            /^172\\.(1[6-9]|2\\d|3[01])\\./.test(hh) ||
+            /\\.(local|lan|home\\.arpa|internal)$/.test(hh)) {{ lan = true; }}
+      }}
+      var lanUrl = 'http://' + h + ':' + port + '/';
+      if (act === 'reload') {{
+        try {{ window.top.location.reload(); }} catch(e3) {{}}
+      }} else {{
+        var url = lan ? lanUrl : (ext || lanUrl);
+        try {{ window.top.open(url, '_blank', 'noopener'); }} catch(e4) {{}}
+      }}
+    }});   // ⚠️ **冒泡阶段**（不用 capture）⇒ 保留用户手势 ⇒ window.open 不被静默拒绝
   }}
 
   function tryInject() {{
     var d = doc();
     if (!d) return false;
+    ensureDelegation();   // 🔴 v1.2.10：先确保顶层事件委托已挂上
     var hdr = findHeader();
     if (!hdr) return false;
     // 右区 = header 里含 svg 的那个子元素（即控制按钮组）
@@ -1345,11 +1461,19 @@ SHELL_HTML = """<!doctype html>
     //       旧实现查 `[data-shell-actions]`（所有壳共用）
     //       ⇒ 每个壳把别的壳的按钮当残留删掉
     //       ⇒ 只有最后一个打开的窗口有按钮（老板 2026-12-06 实测反馈）。
+    //    ⚠️🔴🔴🔴 v1.2.10：**同 id 多节点**必须全量清理。
+    //       旧实现用 `d.getElementById(INJECT_ID)` 取「现有的那一个」
+    //       ⇒ 同 id 存在多个时**只返回第一个** ⇒ 其余重复节点永远清不掉
+    //       ⇒ 哑按钮（旧 realm 建的、点击静默失效）留在标题栏上
+    //       ⇒ 老板点到的可能是哑的那个 ⇒ 「点击后没反应」。
     var strays = d.querySelectorAll('[' + MARK_ATTR + ']');
+    var myNodes = [];
     for (var j = 0; j < strays.length; j++) {{
       var st = strays[j];
       if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) {{
         if (st.parentNode) st.parentNode.removeChild(st);
+      }} else {{
+        myNodes.push(st);          // ← 记下**本窗口内**所有同 id 节点
       }}
     }}
 
@@ -1362,14 +1486,25 @@ SHELL_HTML = """<!doctype html>
     //     （老板体感：点一次刷新后，刷新/新标签页按钮就废了）。
     //   ⇒ 用 realm 令牌区分「我建的」与「上个 realm 建的」，
     //     后者一律重建。
-    var old = d.getElementById(INJECT_ID);
-    var mine = (old && old.getAttribute(REALM_ATTR) === REALM_TOKEN);
-    if (old && !mine) {{
-      if (old.parentNode) old.parentNode.removeChild(old);
-      old = null;
+    //   ⚠️ v1.2.10：**逐个**判定（不能只判第一个）⇒ 任意一个不是本 realm 的
+    //     就整组重建，杜绝「哑按钮 + 活按钮并存」。
+    var needRebuild = false;
+    for (var m = 0; m < myNodes.length; m++) {{
+      if (myNodes[m].getAttribute(REALM_ATTR) !== REALM_TOKEN) {{ needRebuild = true; break; }}
     }}
-    if (old && old.parentNode === ctrlZone) return true;
-    if (old) old.parentNode.removeChild(old);
+    if (needRebuild) {{
+      for (var m2 = 0; m2 < myNodes.length; m2++) {{
+        if (myNodes[m2].parentNode) myNodes[m2].parentNode.removeChild(myNodes[m2]);
+      }}
+      myNodes = [];
+    }}
+    // 本 realm 且已在正确位置 → 幂等返回（不重复叠加）
+    if (myNodes.length === 1) return true;
+    // 同 id 出现多个（即使都是本 realm）⇒ 只留一个，其余清掉
+    for (var m3 = 1; m3 < myNodes.length; m3++) {{
+      if (myNodes[m3].parentNode) myNodes[m3].parentNode.removeChild(myNodes[m3]);
+    }}
+    if (myNodes.length === 1) return true;
     var acts = buildActions();
     // 🔴 插到控制按钮组**最前面** → 落在「最小化」按钮左侧
     ctrlZone.insertBefore(acts, ctrlZone.firstChild);
@@ -1394,6 +1529,12 @@ SHELL_HTML = """<!doctype html>
       fw.style.top = '0';
       fw.style.height = '100%';
       settled = true;
+      // 🔴🔴🔴 v1.2.10：内网 —— **注入成功后才跳转**。
+      //    按钮节点建在顶层文档里 ⇒ iframe 卸载也不消失 ⇒ 老板仍可点。
+      if (pendingLanJump) {{
+        // ⚠️ 微延迟：让本次 DOM 变更先提交，避免导航把注入结果一起带走
+        setTimeout(jumpLan, 50);
+      }}
       return;
     }}
     if (tries < 40) {{
@@ -1411,7 +1552,13 @@ SHELL_HTML = """<!doctype html>
   }}
   setTimeout(tick, 30);
 
-  btnReload.addEventListener('click', function(e) {{ e.preventDefault(); load(); }});
+  btnReload.addEventListener('click', function(e) {{
+    e.preventDefault();
+    // 🔴 v1.2.10：内网已跳转到应用本体 ⇒「刷新」应刷新**应用本体**，
+    //    而不是再走一次 load()（那只会置位 pendingLanJump 而不跳）。
+    if (isLan()) {{ try {{ location.reload(); }} catch(e) {{ jumpLan(); }} }}
+    else {{ load(); }}
+  }});
   btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(popUrl(), '_blank', 'noopener'); }});
 }})();
 </script>

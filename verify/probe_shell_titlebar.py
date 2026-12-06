@@ -90,6 +90,26 @@ FNOS_DESK_HTML = """<!doctype html>
 """
 
 
+def render_shell_legacy(appname, title):
+    """渲染「真·老代码」的壳：标记属性是**所有壳共用**的 data-shell-actions。
+
+    ⚠️ v1.2.10：反向验证必须在**代码层面**退回共用标记才能复现老 bug。
+       改 DOM 属性名无效 —— 壳里跑的仍是修复后的代码。
+    """
+    import docker_desktop as dd
+    src = dd.SHELL_HTML.format(
+        title=title, target="/app/%s/" % appname, appname=appname,
+        target_js=json.dumps("/app/%s/" % appname), title_js=json.dumps(title),
+        port_js=json.dumps(5244), lan_hosts_js=json.dumps(["10.0.0.1"]))
+    # ① 专属标记 → 共用标记
+    src = src.replace("var MARK_ATTR = 'data-shell-actions-%s';" % appname,
+                      "var MARK_ATTR = 'data-shell-actions';")
+    # ② 清理时按 id 严格相等 ⇒ 跨壳互删
+    src = src.replace("if (st.id !== INJECT_ID || st.parentNode !== ctrlZone)",
+                      "if (st.parentNode !== ctrlZone)")
+    return src
+
+
 def main():
     try:
         from playwright.sync_api import sync_playwright
@@ -281,27 +301,23 @@ def main():
 
         # 反向验证：旧实现（共用标记）必须被本探针抓到 ⇒ 假绿防护
         print("\n[T6.5b] 反向验证：把标记退回「所有壳共用」必须立刻报红")
-        _restore = page.evaluate("""() => {
-          // 模拟旧实现：把 lunatv 的按钮属性改成共用的 data-shell-actions
-          const a = document.getElementById('winA');
-          const b = document.getElementById('winB');
-          const lb = a.querySelector('[data-shell-actions-fnstyle-dk-lunatv]');
-          const ob = b.querySelector('[data-shell-actions-fnstyle-dk-openlist]');
-          if (!lb || !ob) return 'no-elems';
-          lb.setAttribute('data-shell-actions', lb.getAttribute('data-shell-actions-fnstyle-dk-lunatv'));
-          lb.removeAttribute('data-shell-actions-fnstyle-dk-lunatv');
-          ob.setAttribute('data-shell-actions', ob.getAttribute('data-shell-actions-fnstyle-dk-openlist'));
-          ob.removeAttribute('data-shell-actions-fnstyle-dk-openlist');
-          return 'ok';
-        }""")
-        # 让两个壳各自再跑一轮 tryInject（旧逻辑会互删）
+        # ⚠️ v1.2.10：反向验证必须**在代码层面**退回共用标记。
+        #    旧做法：改 DOM 上的属性名 —— 但壳里跑的仍是**修复后的代码**
+        #    （MARK_ATTR 仍是专属的）⇒ 共用标记下根本不互删 ⇒ 反向验证失效（假绿）。
+        #    正解：渲染一个**真·老代码**的壳（把 MARK_ATTR 替换成共用的
+        #    `data-shell-actions`、把 querySelectorAll 改成查共用属性）
+        #    ⇒ 复现老板 2026-12-06 看到的「只有最后一个窗口有按钮」。
+        _legacy_html = render_shell_legacy("fnstyle-dk-openlist", "OpenList")
+        with open(os.path.join(tmp, "shell_legacy.html"), "w", encoding="utf-8") as f:
+            f.write(_legacy_html)
+        # 两个窗口都换成「老代码壳」⇒ 老逻辑必然互删
         page.evaluate(
             "url => { document.getElementById('frameB').src = url; }",
-            base + "/shell.html")
-        page.wait_for_timeout(1200)
+            base + "/shell_legacy.html")
+        page.wait_for_timeout(1500)
         page.evaluate(
             "url => { document.getElementById('frameA').src = url; }",
-            base + "/shell2.html")
+            base + "/shell_legacy.html")
         page.wait_for_timeout(1500)
         rev = page.evaluate("""() => {
           const a = document.getElementById('winA');
@@ -309,7 +325,8 @@ def main():
           return {a: a.querySelectorAll('[data-shell-actions]').length,
                   b: b.querySelectorAll('[data-shell-actions]').length};
         }""")
-        check("反向验证：退回共用标记后，两个窗口不再各 1 组（说明旧逻辑会互删）",
+        print("   老代码壳结果:", rev)
+        check("反向验证：真·老代码（共用标记）下两个窗口不再各 1 组（说明旧逻辑会互删）",
               not (rev["a"] == 1 and rev["b"] == 1), rev)
 
         # 恢复正确状态，供后续 T7 检查

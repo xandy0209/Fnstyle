@@ -238,8 +238,26 @@ def main():
     ck("var REALM_TOKEN" in src and "var REALM_ATTR" in src,
        "v1.2.8.1：壳也带 realm 令牌（reload 后按钮不失效）")
     ck("existing.getAttribute(REALM_ATTR) === REALM_TOKEN" in src
-       or "old.getAttribute(REALM_ATTR) === REALM_TOKEN" in src,
+       or "old.getAttribute(REALM_ATTR) === REALM_TOKEN" in src
+       or "myNodes[m].getAttribute(REALM_ATTR) !== REALM_TOKEN" in src,
        "v1.2.8.1：注入前按 realm 令牌判定是否需要重建")
+
+    # ★★★ v1.2.10（老板 2026-12-06 实测「内网有的没按钮 / 有的点击没反应」）
+    ck("function jumpLan()" in src and "pendingLanJump" in src,
+       "v1.2.10：内网跳转可延后（先注入后跳转 ⇒ 不再被 document 卸载带走）")
+    ck("setTimeout(jumpLan, 50)" in src,
+       "v1.2.10：注入成功后才触发内网跳转")
+    ck("function ensureDelegation()" in src
+       and "d.documentElement.getAttribute(DELEG_ATTR)" in src,
+       "v1.2.10：顶层事件委托存在（按钮点击不依赖承载页 realm）")
+    ck("cur === myToken" in src,
+       "v1.2.10：委托注册标记带 realm 令牌（realm 销毁后浏览器会丢弃监听器 ⇒ 必须能重注册）")
+    ck("data-shell-action" in src and "data-shell-ns" in src,
+       "v1.2.10：按钮行为参数走 data- 属性（不闭包捕获承载页 realm 的函数）")
+    ck("myNodes.length === 1" in src,
+       "v1.2.10：同 id 多节点全量清理（旧 getElementById 只返回第一个 ⇒ 哑按钮清不掉）")
+    ck("catch(e4)" in src and "window.top.open(url, '_blank', 'noopener')" in src,
+       "v1.2.10：新标签页走 window.top.open（顶层 realm ⇒ 跳转后仍可点）")
 
     # ★★★ v1.2.8 真实踩坑：改造时把 `var T` 改成 `var EXT`，
     #    但末尾 btnPop 事件仍引用 T ⇒ **ReferenceError**
