@@ -1,8 +1,8 @@
 {
-  "version": "1.2.16",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.16_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.16_all.fpk",
-  "changelog": "1.2.16：收窄 entry.open_type 自愈范围，修复 v1.2.15 初版的破坏性缺陷。① 根因 —— v1.2.15 的 repair_entry_open_type() 无参调用即整表刷，而 entry 表里同时住着三类应用：①直连型壳 fnstyle-dk-*（该刷成 url）②fnOS 官方应用 trim.* / privatebook / fnmedia-ext（open_type 是官方定的，绝不能动）③FnStyle 主应用 fnstyle（本就该是 iframe）⇒ 整表刷会把官方 9 个 open + 3 个 iframe 全刷成 url ⇒ 破坏 fnOS 桌面本身。② 修复 —— 默认范围收窄为 app_name LIKE 'fnstyle-dk-%'（只动直连型壳）；新增 DIRECT_SHELL_PREFIX 常量并与 docker_desktop.PKG_PREFIX 保持一致；指定 appname 时走精确匹配；保留 scope='all' 作为人工兜底通道。③ 实机依据 —— 老板 NAS 全表 21 个 entry：source=built-in 9 个 type=open、source=trim.app-center 12 个（url×4 / iframe×8），其中 iframe×8 = 官方第三方 3 个 + FnStyle 主应用 1 个 + 直连壳 4 个，只有最后这 4 个该改。④ 验证 —— verify_entry_open_type.py 扩到 40 项断言（新增 8 项范围收窄断言，含「默认不得整表刷」「前缀常量两处不漂移」），全量回归 45/45 通过。",
+  "version": "1.2.17",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.17/fnstyle_1.2.17_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.17/fnstyle_1.2.17_all.fpk",
+  "changelog": "1.2.17：补齐「appcenter 异步重建 entry 行」这个第五个致命缺口，桌面点图标不再顶掉整个桌面。① 根因（实机铁证，老板 NAS 2026-12-07 16:14~16:17）—— install-fpk 之后 appcenter 会自己给每个壳建一条 entry 行，open_type 一律是 iframe，且各壳落地时刻不同：pansouweb 16:14:53 / trackferry 16:15:17 / lunatv-core 16:15:43 / openlist 16:17:07，跨度 2 分 14 秒 ⇒ 我们在 publish ⑦ 写的 url 行被 appcenter 的 iframe 行覆盖 ⇒ 实机最终 trackferry（最后落地）= iframe，其余 3 个侥幸 = url ⇒ 桌面点图标依旧建 fnOS 应用窗口（iframe 内嵌）⇒ 承载页在 iframe 内打开 X-Frame-Options: DENY 的目标 ⇒ 只能跳出 iframe ⇒ 整个 fnOS 桌面被替换（老板原话「点开后直接在本浏览器打开外网url了」）。② 修复 —— 新增 _wait_and_fix_open_type(appname, timeout=180, interval=5)，在 register_desktop_entry 之后轮询等待并把本应用的 entry.open_type 刷回 url（新增 ⑦quater 接入点）；判定逻辑为「行存在且 open_type != url ⇒ 被覆盖 ⇒ 刷回」，幂等且不重复写。③ 安全边界 —— 只按 app_name + service_name 精确匹配本应用这一行，绝不整表刷、绝不碰 fnOS 官方应用与 FnStyle 主应用（沿用 v1.2.16 的 DIRECT_SHELL_PREFIX 收窄）。④ 验证 —— 新增 verify/verify_wait_fix_open_type.py 26 项断言全通过（含「行不存在不误判成功」「已是 url 幂等不重复写」「被覆盖必刷回」三态动态打桩 + 反向验证不得触发重装/卸载/其它进程 + 接入点在 register_desktop_entry 之后）。",
   "sha256": "421f3d6571092690da9aa839dd5740ca1a8e0df4ebcb3ec04749c1aba1e14b5c",
   "size": 1681611,
   "md5": "679f8609d0f632e60945c5420e1283b2",

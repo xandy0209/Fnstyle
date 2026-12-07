@@ -3982,6 +3982,43 @@ def publish_to_desktop(container_name, title=None, port=None,
     else:
         steps.append("注册桌面图标失败：%s" % (reg.get("error") or "未知错误"))
 
+    # ---- ⑦quater 兜底刷 entry.open_type（v1.2.17 新增，规则 92.13）----
+    # 🔴🔴🔴🔴🔴 **appcenter 会异步重建 entry 行并覆盖 open_type**。
+    #
+    # 【实机铁证（老板 NAS，2026-12-07 16:14~16:17）】
+    #   install-fpk 之后，appcenter **自己**给每个壳建了一条 entry 行，
+    #   open_type 一律是 **iframe**，且**落地时间各壳不同**：
+    #     fnstyle-dk-pansouweb  created_at=16:14:53
+    #     fnstyle-dk-trackferry created_at=16:15:17
+    #     fnstyle-dk-lunatv-core created_at=16:15:43
+    #     fnstyle-dk-openlist   created_at=16:17:07
+    #   ⇒ 跨度 **2 分 14 秒**（install_fpk 返回之后很久才陆续落地）
+    #   ⇒ 我们在 ⑦ 写的 url 行**被 appcenter 的 iframe 行覆盖**
+    #      （实机：4 个壳里 trackferry（最后落地）最终是 iframe，
+    #        其余 3 个因落地早于我们的写入侥幸是 url）
+    #   ⇒ **只写一次不够，必须在 appcenter 落地之后再刷一次。**
+    #
+    # 【为什么这是致命的】
+    #   open_type=iframe ⇒ 桌面点图标建 fnOS 应用窗口（iframe 内嵌）
+    #   ⇒ 承载页在 iframe 内打开 X-Frame-Options: DENY 的目标
+    #   ⇒ 只能跳出 iframe ⇒ **整个 fnOS 桌面被替换**（老板的原话症状）
+    #
+    # 【修法】轮询等待 appcenter 的行落地（用 updated_at/存在性判定），
+    #   一旦落地就 UPDATE 成 url；最多等 N 秒。
+    #   ⚠️ 只动**本应用这一行**（app_name + service_name 精确匹配）
+    #      ⇒ 绝不碰官方应用与主应用。
+    try:
+        import desktop_entry as _de_ot2
+        _ot_fixed = _wait_and_fix_open_type(appname, timeout=180, interval=5)
+        if _ot_fixed.get("fixed"):
+            steps.append("兜底刷 open_type=url：%s" % _ot_fixed.get("message"))
+        elif _ot_fixed.get("error"):
+            steps.append("⚠️ 兜底刷 open_type 失败：%s" % _ot_fixed["error"])
+        else:
+            steps.append("兜底刷 open_type：%s" % (_ot_fixed.get("message") or "无需处理"))
+    except Exception as e:
+        steps.append("⚠️ 兜底刷 open_type 异常（忽略）：%r" % (e,))
+
     # ---- ⑦bis 撤下旧的「外网 URL」第二个入口（v1.2.8 新增）----
     # 🔴🔴🔴 老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断内外网」
     #    ⇒ v1.2.3~1.2.7 挂的 .web 入口（第二个图标）必须撤掉。
@@ -4303,6 +4340,76 @@ def _cli_start_app(appname, timeout=120):
                  r"\bfailed\b", text, re.I):
         return False, text or "启动失败"
     return True, text or "已触发启动"
+
+
+def _wait_and_fix_open_type(appname, timeout=180, interval=5):
+    """等待 appcenter 的 entry 行落地后，把 open_type 刷成 url。
+
+    🔴🔴🔴🔴🔴 v1.2.17 新增（配套规则 92.13）—— **appcenter 异步重建 entry 行**
+    ⇒ 会把 open_type 覆盖成 iframe ⇒ 桌面点图标会顶掉整个桌面。
+
+    【实机铁证（老板 NAS，2026-12-07 16:14~16:17）】
+      install-fpk 之后 appcenter **自己**给每个壳建 entry 行，open_type=iframe，
+      且**各壳落地时间不同**（跨度 2 分 14 秒）：
+        pansouweb 16:14:53 / trackferry 16:15:17
+        lunatv-core 16:15:43 / openlist 16:17:07
+      ⇒ 我们在 publish ⑦ 写的 url 行**被 appcenter 的 iframe 行覆盖**。
+
+    【判定「行已落地」】
+      ⚠️ 不能只看「行存在」—— 我们自己写的那行也「存在」；
+      ⇒ 必须用 **app_id 匹配 appcenter.app 里的 app_id** 来判定
+      （appcenter 建的行 app_id 指向真实 app 表；我们写的行也用真实 app_id）
+      ⇒ 更稳的判据：**open_type != 'url' 且行存在** ⇒ 说明被 appcenter 覆盖了
+         ⇒ 直接 UPDATE 成 url 即可。
+      ⇒ 轮询直到「行存在且 open_type=url」或超时。
+
+    参数：appname（壳应用名）、timeout（最多等多少秒）、interval（轮询间隔）
+    返回：{fixed: bool, message: str, error: str}
+    """
+    try:
+        import desktop_entry as _de
+    except Exception as e:
+        return {"fixed": False, "message": "", "error": "模块不可用：%r" % (e,)}
+    service_name = (appname or "") + ".main"
+    if not appname:
+        return {"fixed": False, "message": "", "error": "appname 为空"}
+    deadline = time.time() + max(5, int(timeout or 180))
+    last = ""
+    waited = 0
+    while True:
+        try:
+            ot, err = _de.get_entry_open_type(appname, service_name)
+        except Exception as e:
+            return {"fixed": False, "message": "", "error": "读取失败：%r" % (e,)}
+        if err:
+            last = "读取失败：%s" % err[:120]
+        elif not ot:
+            last = "entry 行尚未落地"
+        elif ot == _de.ENTRY_TYPE_URL:
+            return {"fixed": True,
+                    "message": "entry.open_type 已是 url（等待 %ds）" % waited,
+                    "error": ""}
+        else:
+            # ⚠️ 行存在但不是 url ⇒ 被 appcenter 覆盖成 iframe ⇒ 刷回 url
+            try:
+                res = _de.repair_entry_open_type(appname=appname,
+                                                 service_name=service_name,
+                                                 want=_de.ENTRY_TYPE_URL)
+            except Exception as e:
+                return {"fixed": False, "message": "",
+                        "error": "刷 open_type 异常：%r" % (e,)}
+            if res.get("ok"):
+                return {"fixed": True,
+                        "message": "发现 appcenter 覆盖成 %s，已刷回 url（等待 %ds）"
+                                   % (ot, waited),
+                        "error": ""}
+            last = "刷 open_type 失败：%s" % (res.get("error") or "未知")[:120]
+        if time.time() >= deadline:
+            return {"fixed": False,
+                    "message": "等待 %ds 后仍未稳定（%s）" % (waited, last),
+                    "error": ""}
+        time.sleep(max(1, int(interval or 5)))
+        waited += max(1, int(interval or 5))
 
 
 def _check_service_registered(appname, timeout=90, interval=3, allow_start=True):
