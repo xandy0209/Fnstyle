@@ -182,8 +182,12 @@ def serve(shell_html):
     return httpd, port
 
 
-def run_chrome(url, timeout=25):
-    """跑无头 Chrome，把 DOM dump 出来。"""
+def run_chrome_ex(url, timeout=25):
+    """跑无头 Chrome，把 DOM dump 出来。
+
+    ★ v1.2.13：返回 (dom, why) —— **区分「超时」与「DOM 为空」**。
+      之前两者都返回 "" ⇒ 沙箱外网挂起导致 Chrome 超时被误报成「页面崩了」假红。
+    """
     prof = "/tmp/_v128_chrome_prof"
     cmd = [
         CHROME, "--headless=new", "--disable-gpu", "--no-sandbox",
@@ -194,9 +198,17 @@ def run_chrome(url, timeout=25):
     ]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return p.stdout or ""
+        dom = p.stdout or ""
+        if dom.strip():
+            return dom, "DOM %d 字节" % len(dom)
+        return "", "DOM 为空（Chrome rc=%d，无 stdout）" % p.returncode
     except subprocess.TimeoutExpired:
-        return ""
+        return "", "Chrome 超时 %ds（多半是页面里有外网请求被沙箱代理挂住）" % timeout
+
+
+def run_chrome(url, timeout=25):
+    """跑无头 Chrome，把 DOM dump 出来。"""
+    return run_chrome_ex(url, timeout)[0]
 
 
 def main():
@@ -424,7 +436,14 @@ def main():
         print("  ⚠️ 承载页渲染失败，跳过行为实测")
     else:
         ip = lan_ip()
-        httpd, port = serve(html)
+        # ★★★ v1.2.13：B1 场景也必须隔离外网。
+        #   承载页里 `<a href="外网URL" target="_blank">` 会被 Chrome **预取新窗口链接**
+        #   ⇒ 沙箱（HTTP_PROXY 挂起外网）下 Chrome 卡死到超时 ⇒ DOM 为空
+        #   ⇒ 正向断言 `not still_shell` 在 DOM 空时**恒真** ⇒ 假绿。
+        #   正解：把外网 URL 换成不可达本地死端口（逻辑分支不变，只隔离环境依赖）。
+        _ext_dead = "http://127.0.0.1:9/dead"
+        html_b1 = html.replace("https://mynas.dpdns.org/x", _ext_dead)
+        httpd, port = serve(html_b1)
         try:
             # -------------------------------------------------------
             # B1 内网场景：真实 LAN IP（192.168.x.x）⇒ isPrivateHost ⇒ true
@@ -433,16 +452,19 @@ def main():
             #             顶层 URL 变成直连地址 ⇒ 用 --dump-dom 看顶层内容
             # -------------------------------------------------------
             # 内网：顶层跳转 ⇒ 承载页**离开自身**（dump 到的顶层不再是承载页）
-            Handler.shell_html = html
-            dom = run_chrome("http://%s:%d/shell" % (ip, port))
+            Handler.shell_html = html_b1
+            dom, why1 = run_chrome_ex("http://%s:%d/shell" % (ip, port))
+            # ⚠️ 规则 51：否定断言前**先确认对象非空** ⇒ DOM 空时不能判「已跳走」。
+            ck(bool(dom.strip()),
+               "内网（LAN IP）：Chrome 能正常渲染承载页（DOM 非空）", why1)
             still_shell = ("id=\"fw\"" in dom) or ("noweb" in dom)
             ck(not still_shell,
                "内网（LAN IP）：承载页**离开自身**（发生顶层跳转，不留在承载页）",
                "顶层仍停在承载页" if still_shell else "顶层已跳走 ✅")
 
             # 内网（带诊断）：读 DIAG 里的 isLan / fwSrc
-            Handler.shell_html = instrument(html)
-            dom_i = run_chrome("http://%s:%d/shell" % (ip, port))
+            Handler.shell_html = instrument(html_b1)
+            dom_i, why1b = run_chrome_ex("http://%s:%d/shell" % (ip, port))
             d_i = read_diag(dom_i)
             ck("DIAG" not in d_i,
                "内网（LAN IP）：顶层已跳走 ⇒ 承载页自身不再有 DOM（决策=走直连）",
@@ -557,13 +579,21 @@ def main():
     #   把 isLan 永远判 false ⇒ 应走外网分支（不能因为改了还崩）。
     # ⚠️ html 是**已 format 渲染**的 ⇒ 里面的花括号是单层 `{`
     bad = html.replace("function isLan() {", "function isLan() { return false;")
+    # ★★★ v1.2.13：把外网 URL 换成**不可达的本地死端口**（127.0.0.1:9）。
+    #   根因：承载页里 `<a href="外网URL" target="_blank">` 会被 Chrome
+    #   **预取新窗口链接** ⇒ 在沙箱（HTTP_PROXY 代理挂起外网）下
+    #   Chrome 卡死到 --dump-dom 超时 ⇒ run_chrome 返回 "" ⇒ DOM 为空 ⇒ **假红**。
+    #   实测（v1.2.11 基线同样假红）：EXT 换本地死端口后 0.5s 出 27012 字节 DOM ✅。
+    #   ⚠️ 这只是**隔离环境依赖**，不改变被测逻辑：isLan=false 的分支照走。
+    for _u in ("https://mynas.dpdns.org/x", "https://mynas.dpdns.org/x/"):
+        bad = bad.replace(_u, "http://127.0.0.1:9/dead")
     if bad and bad != html:
         httpd3, port3 = serve(bad)
         try:
-            dom3 = run_chrome("http://%s:%d/shell" % (lan_ip(), port3))
+            dom3, why3 = run_chrome_ex("http://%s:%d/shell" % (lan_ip(), port3))
             ck(bool(dom3.strip()),
                "反向验证：强制 isLan=false 时页面仍可正常执行（不崩）",
-               "DOM 非空" if dom3.strip() else "DOM 为空")
+               why3)
         finally:
             httpd3.shutdown()
     else:
