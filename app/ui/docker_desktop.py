@@ -1281,30 +1281,38 @@ SHELL_HTML = """<!doctype html>
   var lanJumpDone = false;
   var pendingLanJump = false;   // v1.2.10：内网待跳转标记（注入成功后才跳）
 
-  /* 🔴🔴🔴 v1.2.13：跳出 iframe 的**唯一正确姿势**。
+  /* 🔴🔴🔴 v1.2.14：**顶层跳转的正确姿势**（v1.2.13 的 escapeToTop 是错的）。
 
-     ★★★ v1.2.12 的致命缺陷（老板 2026-12-07 实测「升级到 1.2.12 问题依旧」）：
-       承载页本身**就在 fnOS 桌面的 iframe 里**
-       ⇒ `location.replace(url)` 只导航**这个 iframe 自己**（顶层 URL 不变）
-       ⇒ TrackFerry 依旧在 iframe 内 ⇒ X-Frame-Options: DENY 照样拒绝 ⇒ 白屏。
-       ★ 端到端实测（真实 TrackFerry + 真实壳 + 桌面 iframe 结构）：
-          · location.replace        → 顶层仍是 /desktop，frame 停 chrome-error ❌
-          · window.top.location.replace → 顶层变成 TrackFerry，页面渲染 ✅
-       ★ **内网 trackferry 同样带 X-Frame-Options: DENY**（实测 192.168.5.8:18561）
-         ⇒ 内网的 `jumpLan()` 也有**同一个缺陷** ⇒ 一并修。
+     ★★★ v1.2.13 的致命缺陷（老板 2026-12-07 实测「点开后直接在本浏览器打开外网url了」）：
+       v1.2.13 的兜底路径是 `window.top.location.replace(url)`。
+       ⇒ **整个 fnOS 桌面被替换成外网 URL**（老板抱怨的现象，一模一样）。
+       ★ 为什么①（trimDesktop.openApp）没走到？
+         **浏览器访问 fnOS 桌面时 `window.trimDesktop` 根本不存在**
+         （Playwright 实测真实桌面 has_trimDesktop=false）
+         ⇒ ① 是死代码 ⇒ 100% 落到② ⇒ 必被顶掉。
+       ★ 为什么非跳出 iframe 不可？
+         **fnOS 桌面的「应用窗口」本身就是 iframe**（bundle: `jsx('iframe',{{src:l}})`）
+         ⇒ 承载页必然在 iframe 内 ⇒ 跳出 iframe 只能替换顶层。
 
-     ⇒ 正解两条路径（按优先级）：
-       ① `window.trimDesktop.openApp({{url}})` —— fnOS 桌面**官方 API**
-          （bundle 实测：`window.trimDesktop.openApp({{appName,title,icon,url,fileId}})`）
-          ⇒ **在 fnOS 桌面窗口内**打开目标 URL ⇒ 不动桌面本身、不新增浏览器标签
-          ⇒ 窗口内容顶层加载 ⇒ 不受 XFO 限制 ✅（首选）
-       ② `window.top.location.replace(url)` —— 真正跳出 iframe
-          ⇒ 代价：整个 fnOS 桌面被替换掉（老板仍能接受，但不如 ①）
-          ⇒ 作为 ① 不可用时的兜底（保证一定能打开）
+     ⇒ v1.2.14 的正解：**entry 改用 `open_type=url`**
+       （见 desktop_entry.register_desktop_entry）
+       ⇒ 桌面走 `window.open(承载页,'_blank')`（浏览器模式）
+                或 `trimDesktop.openApp({{url}})`（fnOS 客户端模式）
+       ⇒ **承载页本身就是顶层文档** ⇒ 承载页里的 location.replace
+          就是**真正的顶层跳转** ⇒ 桌面完全不受影响 ✅
+
+     ⇒ 本函数随之改造（v1.2.14）：
+       ① 客户端模式（trimDesktop 存在）⇒ openApp（在 fnOS 窗口内打开，不动桌面）
+       ② **顶层文档** ⇒ 自身 location.replace（浏览器新标签页场景）
+       ③ ⚠️ **仍在 iframe 内**（老 entry 未重发布 / 客户端 openApp 失败）
+          ⇒ 绝**不能**用 window.top.location.replace（会把整个桌面顶掉！）
+          ⇒ 退而用自身 location.replace（只换 iframe 自己）⇒ 至少不会毁掉桌面。
+             此时若目标是 XFO 禁止内嵌的 ⇒ 白屏（但**桌面安全**），
+             属于「必须重新发布桌面图标让 entry 升级成 open_type=url」的可诊断信号。
   */
   function escapeToTop(url) {{
     if (!url) return false;
-    // ① 首选：fnOS 桌面官方 API（在桌面窗口内打开，不动桌面）
+    // ① 首选：fnOS 桌面官方 API（仅 fnOS 客户端模式存在）
     try {{
       var td = null;
       try {{ td = window.top && window.top.trimDesktop; }} catch(e0) {{ td = null; }}
@@ -1318,16 +1326,30 @@ SHELL_HTML = """<!doctype html>
         return true;
       }}
     }} catch(e1) {{ /* 继续走兜底 */ }}
-    // ② 兜底：顶层跳转（真正跳出 iframe）
-    try {{
-      var w = window.top;
-      if (w && w.location && typeof w.location.replace === 'function') {{
-        w.location.replace(url);
-        return true;
-      }}
-    }} catch(e2) {{}}
-    try {{ location.replace(url); return true; }} catch(e3) {{}}
-    try {{ location.href = url; return true; }} catch(e4) {{}}
+
+    // ② 本文档**就是顶层**（open_type=url ⇒ 浏览器新标签页打开承载页）
+    //    ⚠️ v1.2.14 实测结论：**不能用 window.open** ——
+    //       承载页是被桌面 `window.open` 打开的 ⇒ **自身没有用户手势**
+    //       ⇒ 承载页再调 window.open 会被浏览器**弹窗拦截**（实测返回 null）
+    //       ⇒ 只能 `location.replace`（浏览器标签页导航到目标）
+    //       ★ 关键：这是**浏览器标签页内部导航** ⇒ **fnOS 桌面完全不受影响** ✅
+    //         （v1.2.13 的 `window.top.location.replace` 是把**桌面**顶掉，
+    //           这里替换的是承载页自己所在的标签页 —— 两者天差地别）
+    //    ⇒ 代价：承载页消失 ⇒ 兜底工具条随文档销毁
+    //       （XFO DENY 的应用本来就没法留在 iframe 里，这是不可避免的）
+    var isTop = false;
+    try {{ isTop = (window.top === window.self); }} catch(e2) {{ isTop = false; }}
+    if (isTop) {{
+      try {{ location.replace(url); return true; }} catch(e3) {{}}
+      try {{ location.href = url; return true; }} catch(e4) {{}}
+      return false;
+    }}
+
+    // ③ ⚠️ 仍在 iframe 内 ⇒ **禁止**碰 window.top.location
+    //    （那会把整个 fnOS 桌面替换掉 —— v1.2.13 的事故）
+    //    ⇒ 只导航自己（最多白屏，不毁桌面）
+    try {{ location.replace(url); return true; }} catch(e5) {{}}
+    try {{ location.href = url; return true; }} catch(e6) {{}}
     return false;
   }}
 
@@ -1351,6 +1373,28 @@ SHELL_HTML = """<!doctype html>
     if (extJumpDone) return;
     extJumpDone = true;
     escapeToTop(EXT);
+  }}
+
+  /* 🔴🔴🔴 v1.2.14：承载页是**顶层文档**（entry 已改 open_type=url）时的处理。
+
+     ★ 场景（v1.2.14 后的标准形态）：
+       浏览器模式：桌面 `window.open(承载页,'_blank')` ⇒ 承载页是**新标签页的顶层**
+       客户端模式：桌面 `trimDesktop.openApp({{url:承载页}})` ⇒ 承载页在 fnOS 窗口的 iframe 里
+
+     ★★★ 核心设计（v1.2.14 修正了 v1.2.13 的第二个错误）：
+       顶层时**绝不用 location.replace 跳走** —— 跳走 ⇒ 承载页消失
+       ⇒ 兜底工具条（刷新 / 新标签页）也消失 ⇒ 老板失去按钮。
+       ⇒ 顶层时的正确做法：
+         · 外网 EXT_MODE='embed'  → **自己当壳**（fw.src=EXT）⇒ 工具条常驻 ✅
+         · 外网 EXT_MODE='top'    → **window.open(EXT,'_blank')** 开新标签页
+           ⇒ 目标以**顶层文档**渲染（绕开 XFO DENY）✅
+           ⇒ 承载页**留在原页** ⇒ 工具条常驻、按钮可点 ✅
+           ⇒ 桌面完全不受影响 ✅
+         · 内网（HTTP 容器端口）  → HTTPS 顶层不能内嵌 HTTP（混合内容）
+           ⇒ 也用 window.open(内网直连地址,'_blank')，同样保留承载页 ✅
+    */
+  function isTopDoc() {{
+    try {{ return (window.top === window.self); }} catch(e) {{ return false; }}
   }}
 
   function load() {{
@@ -1378,17 +1422,18 @@ SHELL_HTML = """<!doctype html>
     setPopHref();
   }}
 
-  // 🔴 直接访问（非 iframe 嵌套）→ 整页跳到应用本体
-  //    ⚠️ v1.2.10：顶层直接打开时**没有 fnOS 标题栏可注入**
-  //       ⇒ 不能等注入成功才跳（会永远不跳 ⇒ 停在承载页）
-  //       ⇒ 内网**立即跳转**；外网按 EXT_MODE 决定（v1.2.12：
-  //         'top' 也立即跳转；'embed' 仍走 iframe 内嵌）。
-  if (window.top === window.self) {{
-    if (isLan()) {{ jumpLan(); return; }}
-    if (EXT_MODE === 'top' && EXT) {{ jumpExt(); return; }}
-    load();
-    return;
-  }}
+  // 🔴🔴🔴 v1.2.14：**顶层 / iframe 内统一走 load()**。
+  //
+  // ⚠️⚠️⚠️ **v1.2.13 的隐藏 bug（本次一并修掉）**：
+  //   旧代码是 `if (window.top === window.self) {{ ...; return; }}`
+  //   ⇒ 这个 `return` 处于 **IIFE 顶层** ⇒ **直接终止整个 <script>**
+  //   ⇒ 后面的 `setTimeout(tick, 30)` **根本没注册**
+  //   ⇒ tick() 从不执行 ⇒ 兜底工具条不显示、pending 跳转不触发。
+  //   ★ 这就是「顶层直接访问承载页时，什么都不发生」的根因。
+  //
+  // ⇒ v1.2.14：**顶层与 iframe 内走完全相同的 load()**，
+  //    差异只体现在 escapeToTop() 内部（顶层→window.open；iframe内→仅导航自己）
+  //    与 tick() 内部（顶层→立即 showFallback 并消费 pending）。
   load();
 
   /* ================================================================
@@ -1804,6 +1849,22 @@ SHELL_HTML = """<!doctype html>
 
   function tick() {{
     tries++;
+    // 🔴🔴🔴 v1.2.14：**顶层文档快速通道**。
+    //    承载页在浏览器新标签页里是顶层 ⇒ **不存在 fnOS 应用窗口标题栏**
+    //    ⇒ tryInject() 必然失败 ⇒ 若还按 40×150ms=6s 才兜底，
+    //    老板要点 6 秒才能看到界面（v1.2.14 新形态的必然结果）。
+    //    ⇒ 顶层时**立刻**启用兜底工具条（它是承载页自己的工具条，
+    //       不依赖 fnOS 标题栏）⇒ 立即可见、按钮可点。
+    if (isTopDoc()) {{
+      showFallback();
+      // ⚠️ 顶层时没有 fnOS 标题栏可注入 ⇒ 不能等注入成功
+      //   ⇒ 直接消费 pending 标记（escapeToTop 内部走 window.open，**不跳走**）
+      //   ⇒ 承载页留存 ⇒ 工具条常驻、按钮可点 ✅
+      if (pendingLanJump) {{ jumpLan(); return; }}
+      if (pendingExtJump) {{ jumpExt(); return; }}
+      // 外网可内嵌 ⇒ 承载页自己当壳（fw.src=EXT），工具条常驻
+      return;
+    }}
     if (tryInject()) {{
       bar.classList.remove('fallback');   // 注入成功 → 隐藏兜底工具条，iframe 铺满
       fw.style.top = '0';

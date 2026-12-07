@@ -476,9 +476,30 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
     #    ⇒ 靠 fnOS 的 fnDomain 自动分流（内网直连 / 外网 FN Connect 中继），
     #    但**装不下老板录入的外网 URL** ⇒ 只能另挂 .web 入口 ⇒ 桌面上两个图标。
     # ⇒ v1.2.8 统一走承载页，由承载页按浏览器地址自行判断。
+    #
+    # 🔴🔴🔴 v1.2.14：**open_type 由 iframe 改回 url**（老板 2026-12-07 实测逼出来的）。
+    #
+    # 【事故原理（v1.2.13 失败真因）】
+    #   老板反馈：「点开后直接在本浏览器打开外网url了」⇒ 整个 fnOS 桌面被替换。
+    #   从 fnOS 前端 bundle 实测到的完整判定链：
+    #     TXe():  iframe: e.type === E1.Iframe          ← open_type 决定 iframe 标志
+    #     H1():   if (e.url && (!e.iframe || i)) → openApp / window.open   ← 顶层加载
+    #             否则                          → 建 fnOS 应用窗口（= iframe 内嵌）
+    #     关键：fnOS 桌面的「应用窗口」**本身就是 iframe**（jsx('iframe',{src:l})）
+    #   ⇒ open_type=iframe 时承载页**必然在 iframe 内**
+    #   ⇒ 承载页要打开「X-Frame-Options: DENY 禁止内嵌」的 TrackFerry
+    #      就只能跳出 iframe ⇒ 只能 `window.top.location.replace`
+    #      ⇒ **整个 fnOS 桌面被替换**（老板看到的现象）
+    #   ⇒ **在 open_type=iframe 形态下，「不替换桌面」与「打开禁止内嵌的页面」不可兼得。**
+    #
+    # 【v1.2.14 正解】
+    #   open_type=url ⇒ 桌面走 `window.open(url,'_blank','noopener')`（浏览器模式）
+    #                   或 `trimDesktop.openApp({url})`（fnOS 客户端模式）
+    #   ⇒ 承载页成为**顶层文档**（浏览器新标签页）⇒ 承载页里的 location.replace
+    #      就是**真正的顶层跳转** ⇒ 桌面不受影响 ✅ 且 TrackFerry 顶层渲染 ✅
     _mode = (mode or "").strip().lower()
     _is_direct = _mode == "direct"
-    entry_open_type = ENTRY_TYPE_IFRAME if _is_direct else (
+    entry_open_type = ENTRY_TYPE_URL if _is_direct else (
         svc["open_type"] or ENTRY_TYPE_IFRAME)
     entry_socket = "" if _is_direct else (svc["gateway_socket"] or "")
     entry_prefix = "" if _is_direct else (svc["gateway_prefix"] or "")
@@ -489,8 +510,8 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
             return {"success": False,
                     "error": "直连形态必须提供端口", "steps": steps}
         url_path = "/cgi/ThirdParty/%s/index.cgi" % appname
-        steps.append("入口：承载页 %s（open_type=iframe，承载页按浏览器地址分流）"
-                     % url_path)
+        steps.append("入口：承载页 %s（open_type=url ⇒ 顶层加载，"
+                     "承载页按浏览器地址分流）" % url_path)
     else:
         steps.append("入口：同源网关 %s" % url_path[:80])
 

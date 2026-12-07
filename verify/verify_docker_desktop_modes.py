@@ -400,11 +400,54 @@ def main():
               "ENTRY_TYPE_IFRAME" in src)
         check("撤下时清理承载页入口",
               'appname + ".web"' in src)
-        # ★★ 单图标：.main 必须是 iframe 指向承载页（不是 url 直连）
+        # ★★ 单图标：.main 指向承载页；open_type 由 iframe **改回 url**（v1.2.14）
+        #    事故原理（老板 2026-12-07 实测「点开后直接在本浏览器打开外网url了」）：
+        #      fnOS 应用窗口本身是 iframe ⇒ open_type=iframe ⇒ 承载页必在 iframe 内
+        #      ⇒ 打开 XFO:DENY 的目标只能跳出 iframe ⇒ 整个桌面被顶掉
         check("v1.2.8：.main 入口指向承载页 /cgi/ThirdParty/<app>/index.cgi",
               '"/cgi/ThirdParty/%s/index.cgi" % appname' in src)
-        check("v1.2.8：.main 的 open_type 用 iframe",
-              "entry_open_type = ENTRY_TYPE_IFRAME if _is_direct" in src)
+        check("v1.2.14：.main 的 open_type 用 url",
+              "entry_open_type = ENTRY_TYPE_URL if _is_direct" in src)
+        # 反向断言：不得再出现 direct 形态用 iframe 的写法
+        check("v1.2.14：.main 的 open_type 不再用 iframe（反向验证）",
+              "entry_open_type = ENTRY_TYPE_IFRAME if _is_direct" not in src)
+        # ★★★ v1.2.14：承载页**绝不能**再碰 window.top.location
+        #     （那会把整个 fnOS 桌面替换掉 —— v1.2.13 事故）
+        # ⚠️⚠️ 判据必须**排除注释**：源码里大量注释在解释「为什么不能用
+        #    window.top.location.replace」⇒ 纯文本搜会误伤 ⇒ 假红。
+        #    正解：剥掉所有字符串常量（Python 里注释就是字符串）后，
+        #          搜 `location.replace` 的**属性链**是否出现 top/window.top。
+        _shell_src = ""
+        try:
+            with open(os.path.join(os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__))), "app", "ui",
+                    "docker_desktop.py"), encoding="utf-8") as f:
+                _shell_src = f.read()
+        except Exception:
+            pass
+        _code_only = ""
+        try:
+            import ast as _ast
+            _tree = _ast.parse(_shell_src)
+            for _node in _tree.body:
+                if isinstance(_node, _ast.Assign) and any(
+                        getattr(t, "id", "") == "SHELL_HTML"
+                        for t in _node.targets):
+                    _code_only = _node.value.value
+        except Exception:
+            _code_only = ""
+        # ⚠️ 还要剥掉 **JS 注释** —— 源码里大量注释在解释「为什么不能用
+        #    window.top.location.replace」⇒ 只剥 Python 字符串不够。
+        _js = _code_only
+        _js = re.sub(r"/\*.*?\*/", " ", _js, flags=re.S)   # 块注释
+        _js = re.sub(r"(?m)^\s*//.*$", " ", _js)            # 行注释
+        _js = re.sub(r"(?m)//[^\n\"']*$", " ", _js)        # 行尾注释
+        _bad_top = re.search(r"window\.top\.location", _js)
+        _bad_w = re.search(r"\bw\.location\.(replace|assign)\s*\(", _js)
+        check("v1.2.14：承载页不再使用 window.top.location.replace",
+              (not _bad_top) and (not _bad_w),
+              "命中: window.top.location=%s / w.location=%s"
+              % (bool(_bad_top), bool(_bad_w)))
         # ⚠️ 判据必须**排除注释**（含 docstring 块）：
         #    desktop_entry.py 里保留了 v1.2.3~1.2.7 的历史说明，
         #    其中就写着 `://${host}:<port>/` ⇒ 直接全文搜会命中注释 ⇒ 假红。

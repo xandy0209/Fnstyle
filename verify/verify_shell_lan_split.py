@@ -553,8 +553,19 @@ def main():
     dsrc = open(os.path.join(UI, "desktop_entry.py"), encoding="utf-8").read()
     ck('"/cgi/ThirdParty/%s/index.cgi" % appname' in dsrc,
        ".main 入口指向承载页")
-    ck("entry_open_type = ENTRY_TYPE_IFRAME if _is_direct" in dsrc,
-       ".main 的 open_type=iframe")
+    # 🔴🔴🔴 v1.2.14：.main 的 open_type 由 iframe **改回 url**。
+    #    事故原理（老板 2026-12-07 实测「点开后直接在本浏览器打开外网url了」）：
+    #      fnOS 桌面的「应用窗口」**本身就是 iframe**（bundle: jsx('iframe',{src:l})）
+    #      ⇒ open_type=iframe ⇒ 承载页必在 iframe 内
+    #      ⇒ 打开 X-Frame-Options: DENY 的目标只能跳出 iframe
+    #      ⇒ 只能 window.top.location.replace ⇒ **整个桌面被顶掉**
+    #    ⇒ open_type=url ⇒ 桌面走 window.open/openApp ⇒ 承载页是顶层文档
+    #      ⇒ 承载页内 location.replace 只影响自己那个标签页 ⇒ 桌面安全 ✅
+    ck("entry_open_type = ENTRY_TYPE_URL if _is_direct" in dsrc,
+       ".main 的 open_type=url（v1.2.14）")
+    # 反向断言：不得再出现「direct 形态用 iframe」的写法
+    ck("entry_open_type = ENTRY_TYPE_IFRAME if _is_direct" not in dsrc,
+       ".main 的 open_type 不再用 iframe（反向验证）")
     ck("def unregister_web_entry" in dsrc, "提供撤下 .web 入口的函数")
     # ⚠️ register_web_entry 是**归档**（移到文件末尾的「v1.2.8 归档」区），
     #    不是物理删除 ⇒ 判据要看「活动区」里没有它。
