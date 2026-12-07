@@ -273,6 +273,93 @@ def _entry_exists(appname, service_name=None):
     return (rows[0][0] if rows else None), ""
 
 
+def repair_entry_open_type(appname=None, service_name=None, want=None):
+    """把 trim_sac.entry 里 **open_type 不是 url** 的行刷成 url。
+
+    🔴🔴🔴 v1.2.15 新增（配套规则 92.12）—— 这是 v1.2.14 的**第三个致命缺口**的补丁。
+
+    【事故（老板 NAS 实机，2026-12-07）】
+      v1.2.14 把 entry.open_type 从 `iframe` 改成 `url`（正解方向没错），
+      但升级自动闭环 `refresh_published_shells()` 的闸门**只比壳版本标记**
+      ⇒ 老板自己重发过壳（壳 ui/shell_version 已是 1.2.14）时闸门判「已是最新」
+      ⇒ **skipped，不重发** ⇒ entry 的 open_type **永远刷不成 url**
+      ⇒ 桌面点图标仍旧建 iframe 应用窗口 ⇒ 承载页在 iframe 内打开
+         XFO DENY 的 TrackFerry ⇒ 只能跳出 iframe ⇒ **整个桌面被顶掉**
+      ⇒ **v1.2.13 的老症状一点没改善**。
+
+    ⇒ 正解（本函数）：**直接 UPDATE entry 的 open_type**，
+       **不卸载重装壳**（重装会经 appcenter-cli uninstall 重置桌面布局
+       ⇒ 老板的图标全没了 —— 这是 v1.2.4 踩过的坑，绝不能重演）。
+
+    参数：
+      appname      —— 指定应用名；None ⇒ 全表刷（升级自愈路径）
+      service_name —— 指定 entryName；None ⇒ 只按 app_name 匹配
+      want         —— 目标 open_type（默认 "url"）
+
+    返回 dict：{ok, repaired, error}
+    """
+    target = want or ENTRY_TYPE_URL
+    where = ["open_type IS DISTINCT FROM %s" % _q(target)]
+    args = [_q(target)]
+    if appname:
+        where.append("app_name = %s" % _q(appname))
+        if service_name:
+            where.append("service_name = %s" % _q(service_name))
+    sql = ("UPDATE entry SET open_type=%s, updated_at=NOW() WHERE %s;"
+           % (_q(target), " AND ".join(where)))
+    rc, out, err = _psql(TRIM_SAC_DB, sql)
+    if rc != 0:
+        return {"ok": False, "repaired": 0,
+                "error": (err or out or "psql 失败").strip()[:300]}
+    # psql 的 UPDATE 不返回受影响行数 ⇒ 补查一次确认
+    cnt_sql = "SELECT COUNT(*) FROM entry WHERE %s;" % " AND ".join(where)
+    rows, e2 = _rows(TRIM_SAC_DB, cnt_sql)
+    if e2:
+        return {"ok": True, "repaired": -1, "error": ""}
+    try:
+        left = int(rows[0][0]) if rows else 0
+    except Exception:
+        left = -1
+    return {"ok": True, "repaired": left, "error": ""}
+
+
+def get_entry_open_type(appname, service_name=None):
+    """读 entry 表里该应用登记行的 **open_type**。
+
+    🔴🔴🔴 v1.2.15 新增（配套规则 92.12）：
+       v1.2.14 把 entry 的 open_type 从 `iframe` 改成 `url`，
+       但**升级自动闭环只比「壳版本标记」**（ui/shell_version）
+       ⇒ 老板自己重发过壳（壳版本已是 1.2.14）时闸门判「已是最新」
+       ⇒ **不重发 ⇒ entry 的 open_type 永远刷不成 url**
+       ⇒ 桌面点图标仍旧会把整个桌面顶掉（v1.2.13 的老症状）。
+
+       ⇒ 必须多一道校验：**壳版本对，但 entry 的 open_type 不对 ⇒ 仍需刷新**。
+
+    返回 (open_type: str, err: str)
+      · open_type 非空 ⇒ 读到了
+      · open_type == "" 且 err == "" ⇒ **查不到该行**（首次发布 / 权限不足）
+      · err 非空 ⇒ 查询出错
+    """
+    if not appname:
+        return "", "appname 为空"
+    if service_name:
+        sql = ("SELECT open_type FROM entry WHERE source = %s AND app_name = %s "
+               "AND service_name = %s LIMIT 1;"
+               % (_q(SOURCE_APP_CENTER), _q(appname), _q(service_name)))
+    else:
+        sql = ("SELECT open_type FROM entry WHERE source = %s AND app_name = %s "
+               "ORDER BY id LIMIT 1;" % (_q(SOURCE_APP_CENTER), _q(appname)))
+    try:
+        rows, err = _rows(TRIM_SAC_DB, sql)
+    except Exception as e:
+        return "", "查询 open_type 异常：%r" % (e,)
+    if err:
+        return "", err
+    if not rows:
+        return "", ""
+    return (rows[0][0] or ""), ""
+
+
 # ---------------------------------------------------------------------------
 # 🔴🔴🔴 v1.2.3：承载页入口（外网 URL 专用）
 # ---------------------------------------------------------------------------

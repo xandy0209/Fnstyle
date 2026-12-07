@@ -2741,6 +2741,42 @@ def shell_needs_refresh(appname, current_version=None, mode=None, bases=None,
     if inst != cur:
         return True, ("直连型桌面入口版本(%s)落后于当前主应用(%s)"
                       % (inst, cur)), inst, cur
+    # 🔴🔴🔴🔴🔴 v1.2.15 新增（配套规则 92.12）：**第二道闸门 —— 校验 entry.open_type**
+    #
+    # 【事故（老板 NAS 实机，2026-12-07 v1.2.14 升级后）】
+    #   老板升到 v1.2.14，4 个壳的 ui/shell_version **全是 1.2.14**
+    #   ⇒ 上面这道「壳版本 == 主应用版本」的闸门判「已是最新」⇒ **skipped，不重发**
+    #   ⇒ entry 的 open_type **仍然是 iframe**（老板自己重发壳时写进去的）
+    #   ⇒ 桌面点图标依旧走「建 fnOS 应用窗口（iframe 内嵌）」分支
+    #   ⇒ 承载页在 iframe 内要打开 XFO DENY 的 TrackFerry ⇒ 只能跳出 iframe
+    #   ⇒ **整个桌面被顶掉**（= v1.2.13 的老症状，一点没改善）
+    #
+    # ⇒ 光比「壳版本」**不够**：还要比「entry 的 open_type」。
+    # ⚠️ 只在 repair_broken=True（批量刷新）时启用这道校验：
+    #    交互式发布路径必须保持「不偷偷重装」的语义（防无限重装循环）。
+    if repair_broken:
+        try:
+            import desktop_entry as _de_ot
+            _want_ot = getattr(_de_ot, "ENTRY_TYPE_URL", "url")
+            ot, ot_err = _de_ot.get_entry_open_type(appname,
+                                                     (appname + ".main"))
+            if ot_err:
+                # 查不到 ⇒ **放行**（不能因为查不到就判失败，
+                # 也不能凭这条就拦老板的首次发布）
+                return False, ("直连型桌面入口已是最新；"
+                               "entry.open_type 读取失败(%s)，按「已是最新」处理"
+                               % ot_err[:80]), inst, cur
+            if ot and ot != _want_ot:
+                # ⚠️ open_type 不是 url ⇒ 桌面会走 iframe 内嵌 ⇒ 必炸
+                #    ⇒ 判「需刷新」⇒ 重发壳时 register_desktop_entry()
+                #       会把 open_type 刷成 url
+                return True, ("桌面入口登记的 open_type=%s（应为 %s），"
+                              "点图标会走 iframe 内嵌导致整个桌面被顶掉，"
+                              "需要重新生成" % (ot, _want_ot)), inst, cur
+        except Exception as e:
+            return False, ("直连型桌面入口已是最新；"
+                           "entry.open_type 校验异常(%r)，按「已是最新」处理"
+                           % (e,)), inst, cur
     return False, "直连型桌面入口已是最新", inst, cur
 
 
@@ -4088,6 +4124,23 @@ def refresh_published_shells(dry_run=False, only=None):
                   % (_fix.get("error") or "未知错误"))
     except Exception as e:
         print("[docker_desktop] ⚠️ 自愈 entry.file 脏数据异常（忽略）：%r" % (e,))
+    # 🔴🔴🔴🔴🔴 v1.2.15：**自愈 entry.open_type**（规则 92.12）。
+    #    事故（老板 NAS 实机 2026-12-07）：v1.2.14 把 open_type 改成 url，
+    #    但升级闭环只比「壳版本标记」⇒ 老板自己重发过壳时闸门判「已是最新」
+    #    ⇒ 不重发 ⇒ open_type 永远停在 iframe ⇒ **桌面被顶掉的老症状依旧**。
+    #    ⇒ **直接 UPDATE open_type，不卸载重装壳**
+    #       （重装会经 appcenter-cli uninstall 重置桌面布局 ⇒ 老板图标全没）。
+    try:
+        import desktop_entry as _de_ot
+        _ot = _de_ot.repair_entry_open_type()
+        if not _ot.get("ok"):
+            print("[docker_desktop] ⚠️ 自愈 entry.open_type 失败：%s"
+                  % (_ot.get("error") or "未知错误"))
+        elif _ot.get("repaired", 0) > 0:
+            print("[docker_desktop] ✅ 已把 %s 行 entry.open_type 刷成 url"
+                  % _ot.get("repaired"))
+    except Exception as e:
+        print("[docker_desktop] ⚠️ 自愈 entry.open_type 异常（忽略）：%r" % (e,))
     if only:
         want = set(only)
         shells = [s for s in shells if s["pkgName"] in want]

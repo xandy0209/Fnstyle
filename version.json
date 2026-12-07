@@ -1,8 +1,8 @@
 {
-  "version": "1.2.14",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.14/fnstyle_1.2.14_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.14/fnstyle_1.2.14_all.fpk",
-  "changelog": "1.2.14：修复「1.2.13 点开后直接在本浏览器打开外网 URL、整个 fnOS 桌面被替换」问题。① 根因 —— 从 fnOS 前端 bundle 实测出完整判定链：桌面「应用窗口」本身就是 iframe，承载页必在 iframe 内，跳出 iframe 只能 window.top.location.replace ⇒ 整个桌面被顶掉；且浏览器访问桌面时 window.trimDesktop 根本不存在，1.2.13 的首选路径是死代码。② 修复 —— 桌面入口 open_type 由 iframe 改回 url（承载页地址 uri/url 两列双写），桌面改走 window.open/openApp 顶层加载，承载页成为顶层文档，location.replace 只影响本标签页，桌面不再被替换；承载页彻底移除 window.top.location.replace 调用，并修掉顶层访问时因 IIFE 提前 return 导致脚本整体不执行的历史缺陷。③ 验证 —— 新增真实 SHELL_HTML + 模拟桌面 iframe 结构 + 真实 X-Frame-Options: DENY 目标的三形态对照探针，复现 1.2.13 桌面被顶掉的坏现象并确认 1.2.14 桌面不受影响、目标以顶层文档渲染、刷新/新标签页按钮可用，全量回归 44 项全通过。",
+  "version": "1.2.15",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.15/fnstyle_1.2.15_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.15/fnstyle_1.2.15_all.fpk",
+  "changelog": "1.2.15：修复「1.2.14 升级后桌面点图标依旧把整个桌面顶掉」问题。① 根因 —— 1.2.14 已把桌面入口 open_type 改成 url，但升级自动闭环只比「壳版本标记」，老板自己重发过壳（壳版本已是当前版本）时闸门恒判「已是最新」⇒ 不重发 ⇒ entry.open_type 永远停在 iframe ⇒ 桌面依旧建 iframe 应用窗口 ⇒ 承载页在 iframe 内打开 X-Frame-Options: DENY 的 TrackFerry ⇒ 只能跳出 iframe ⇒ 整个桌面被替换（与 1.2.13 症状完全一致）。② 修复 —— 新增 entry.open_type 自愈：直接 UPDATE trim_sac.entry 的 open_type 为 url（判据用 IS DISTINCT FROM，幂等且不误伤已是 url 的行），不卸载重装壳（重装会经 appcenter-cli uninstall 重置桌面布局、老板图标全没）；版本闸门新增第二道校验（仅在批量刷新路径启用，交互式发布语义不变）；post_upgrade.sh 升级自愈同步调用该修复。③ 附带 —— 修正 app/ui/index.cgi 里遗漏的版本号常量（1.2.13 ⇒ 1.2.15），版本号 6 处现已完全一致。④ 验证 —— 新增 verify/verify_entry_open_type.py（32 项断言，含反向验证：不得为刷 open_type 而重装壳），全量回归无回归。",
   "sha256": "8906abaf34933cf536aa4f615fdc4175c3e4d69850e8ed7faa71d529160cd0d0",
   "size": 1678295,
   "md5": "fbd73649735732e1a13901a8fff4ed4c",

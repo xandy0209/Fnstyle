@@ -106,6 +106,19 @@ try:
         res.get('ok'), res.get('repaired'), res.get('error') or ''))
 except Exception as e:
     print('entry.file 自愈异常（忽略）：%r' % (e,))
+# 🔴🔴🔴 v1.2.15：entry.open_type 自愈（规则 92.12）
+#   v1.2.14 的第三个致命缺口：升级自动闭环只比「壳版本标记」，
+#   老板自己重发过壳（壳版本已是当前版本）时闸门判「已是最新」⇒ 不重发
+#   ⇒ entry.open_type 永远刷不成 url ⇒ 桌面点图标依旧把整个桌面顶掉。
+#   ⇒ 这里**直接 UPDATE open_type**，**不卸载重装壳**
+#      （重装会经 appcenter-cli uninstall 重置桌面布局 ⇒ 老板图标全没）。
+try:
+    import desktop_entry as de2
+    res2 = de2.repair_entry_open_type()
+    print('entry.open_type 自愈：ok=%s 残留=%s err=%s' % (
+        res2.get('ok'), res2.get('repaired'), res2.get('error') or ''))
+except Exception as e:
+    print('entry.open_type 自愈异常（忽略）：%r' % (e,))
 " ) 2>&1 | while IFS= read -r _line; do log "$_line"; done
 else
     log "跳过 entry.file 自愈：缺 desktop_entry.py 或 python3"
