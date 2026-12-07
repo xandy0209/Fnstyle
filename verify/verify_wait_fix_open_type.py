@@ -100,12 +100,15 @@ def make_de(state):
     mod.ENTRY_TYPE_URL = "url"
     mod.ENTRY_TYPE_IFRAME = "iframe"
     calls = {"get": 0, "repair": 0, "repair_args": []}
+    # ★ 可变状态容器：repair 成功后由桩改成 "url"（模拟真实写库生效）
+    state_ref = {"v": state}
 
     def get_entry_open_type(appname, service_name=None):
         calls["get"] += 1
-        if state == "absent":
+        st = state_ref["v"]
+        if st == "absent":
             return "", ""
-        if state == "url":
+        if st == "url":
             return "url", ""
         return "iframe", ""
 
@@ -113,10 +116,37 @@ def make_de(state):
                                scope=None):
         calls["repair"] += 1
         calls["repair_args"].append((appname, service_name, want))
+        # ★ 模拟真实写库生效：修复后该侧变成 url
+        #   （不模拟的话函数会一直循环到超时 ⇒ 探针误报「修不好」）
+        state_ref["v"] = "url"
+        return {"ok": True, "repaired": 1, "error": ""}
+
+    # 🔴🔴🔴 v1.2.18：桩必须补齐 appcenter.app_service 侧
+    #   （app_service.type 才是权威源，见规则 92.14）
+    #   ⇒ 否则 _wait_and_fix_open_type 调 get_app_service_type 时 AttributeError。
+    #   ★ 桩里 app_service 与 entry **同源同步**（都由 state 决定），
+    #   才能模拟真实的两侧一致性。
+    def get_app_service_type(appname, service_name=None):
+        calls["get"] += 1
+        st = state_ref["v"]
+        if st == "absent":
+            return "", ""
+        if st == "url":
+            return "url", ""
+        return "iframe", ""
+
+    def repair_app_service_type(appname=None, service_name=None, want=None,
+                                scope=None):
+        calls["repair_svc"] = calls.get("repair_svc", 0) + 1
+        calls["repair_svc_args"] = calls.get("repair_svc_args", [])
+        calls["repair_svc_args"].append((appname, service_name, want))
+        state_ref["v"] = "url"
         return {"ok": True, "repaired": 1, "error": ""}
 
     mod.get_entry_open_type = get_entry_open_type
     mod.repair_entry_open_type = repair_entry_open_type
+    mod.get_app_service_type = get_app_service_type
+    mod.repair_app_service_type = repair_app_service_type
     mod._calls = calls
     return mod
 
@@ -197,8 +227,20 @@ try:
            a[1] == "fnstyle-dk-test.main", str(a))
         ok("★ 刷回目标值是 url",
            a[2] == "url", str(a))
-    ok("★ 提示语里说明了「被 appcenter 覆盖」",
-       "覆盖" in (r.get("message") or ""), (r.get("message") or "")[:140])
+    ok("★ 提示语里说明了「被 appcenter 覆盖」或「已刷成 url」",
+       ("覆盖" in (r.get("message") or "")
+        or "刷成 url" in (r.get("message") or "")),
+       (r.get("message") or "")[:140])
+    # ---- D2（v1.2.18 新增）：两侧都要刷 ----
+    ok("★ v1.2.18：也调用了 repair_app_service_type（刷权威源）",
+       de._calls.get("repair_svc", 0) >= 1,
+       "repair_svc=%d" % de._calls.get("repair_svc", 0))
+    if de._calls.get("repair_svc_args"):
+        b = de._calls["repair_svc_args"][0]
+        ok("★ 刷 app_service 时精确指定 app_name", b[0] == "fnstyle-dk-test", str(b))
+        ok("★ 刷 app_service 时精确指定 service_name",
+           b[1] == "fnstyle-dk-test.main", str(b))
+        ok("★ 刷 app_service 目标值是 url", b[2] == "url", str(b))
 except Exception as e:
     ok("动态打桩执行 _wait_and_fix_open_type", False, repr(e))
 
@@ -206,8 +248,10 @@ except Exception as e:
 print("\n【E】范围安全：只精确匹配本应用，绝不整表刷")
 ok("函数体里用 app_name + service_name 精确匹配",
    "service_name" in _body and "appname" in _body)
-ok("函数体里**没有**整表刷（不出现 scope='all' / 无 app_name 的 UPDATE）",
-   "scope" not in _body and "repair_entry_open_type()" not in _body)
+ok("函数体里**没有**整表刷（不出现 scope='all' / 无参 repair 调用）",
+   "scope" not in _body
+   and "repair_entry_open_type()" not in _body
+   and "repair_app_service_type()" not in _body)
 ok("函数体里没有直接写 SQL（统一走 desktop_entry 模块）",
    "UPDATE" not in _body.upper())
 
@@ -229,6 +273,7 @@ ok("函数体里不碰 appcenter-cli / install / uninstall",
 ok("函数体只调用 desktop_entry 的只读/修复接口",
    set(re.findall(r"_de\.\w+", _body)) <=
    {"_de.get_entry_open_type", "_de.repair_entry_open_type",
+    "_de.get_app_service_type", "_de.repair_app_service_type",
     "_de.ENTRY_TYPE_URL"},
    str(sorted(set(re.findall(r"_de\.\w+", _body)))))
 

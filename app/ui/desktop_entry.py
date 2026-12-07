@@ -359,6 +359,92 @@ def repair_entry_open_type(appname=None, service_name=None, want=None,
     return {"ok": True, "repaired": left, "error": ""}
 
 
+def repair_app_service_type(appname=None, service_name=None, want=None,
+                            scope=None):
+    """把 appcenter.app_service 里 **type 不是 url** 的行刷成 url。
+
+    🔴🔴🔴🔴🔴 v1.2.18 新增（配套规则 92.14）—— **app_service.type 才是权威源**。
+
+    【v1.2.17 的致命缺口（老板 NAS 实机 2026-12-07 17:46 铁证）】
+      v1.2.17 只刷了 `trim_sac.entry.open_type`，**没刷 appcenter.app_service.type**
+      ⇒ 两侧不一致：
+          appcenter.app_service.type = 'iframe'   ← 权威源（appcenter 自己写的）
+          trim_sac.entry.open_type  = 'url'       ← 我们写的
+      ⇒ 只要 appcenter 因任何动作**再同步一次**（它会把 app_service 的字段
+        同步到 entry 行）⇒ entry.open_type **被覆盖回 iframe**
+      ⇒ 实机 17:46:03 一次性把 5 行（含主应用）全刷成 iframe
+        （updated_at 完全同时 ⇒ 一次整表同步，不是逐行 UPDATE）
+      ⇒ 桌面点图标重新走 iframe 内嵌 ⇒ **老症状复发**。
+
+    【为什么必须同时刷两侧（因果链）】
+      appcenter.app_service.type
+            │（appcenter 同步/回写）
+            ▼
+      trim_sac.entry.open_type
+            │
+            ▼
+      fnOS 桌面判定链 TXe(): iframe = (type === 'iframe')
+            │
+            ▼
+      open_type=iframe ⇒ 建 fnOS 应用窗口（本身就是 iframe）
+            ⇒ 承载页在 iframe 内 ⇒ XFO DENY 的应用必须跳出 ⇒ 桌面被顶掉
+
+    ⇒ **只刷 entry 是治标（会被回写），必须同时刷 app_service.type 才治本。**
+
+    ⚠️⚠️ **默认只作用于直连型壳（service_name LIKE 'fnstyle-dk-%'）**。
+       绝不整表刷 —— app_service 里还有 fnOS 官方应用（trim.* / privatebook /
+       fnmedia-ext，type 是官方定的）和 FnStyle 主应用（本来就该是 iframe）。
+
+    参数：
+      appname      —— 指定应用名；None ⇒ 走 scope 规则
+      service_name —— 指定 service_name；None ⇒ 只按 app_name 匹配
+      want         —— 目标 type（默认 "url"）
+      scope        —— "direct"（默认）| "all"（整表，**危险**，人工兜底）
+
+    返回 dict：{ok, repaired, error}
+    """
+    target = want or ENTRY_TYPE_URL
+    where = ["type IS DISTINCT FROM %s" % _q(target)]
+    if appname:
+        where.append("service_name = %s" % _q(service_name or (appname + ".main")))
+    elif (scope or "direct") != "all":
+        where.append("service_name LIKE %s" % _q(DIRECT_SHELL_PREFIX + "%"))
+    sql = ("UPDATE app_service SET type=%s, updated_at=NOW() WHERE %s;"
+           % (_q(target), " AND ".join(where)))
+    rc, out, err = _psql(APPCENTER_DB, sql)
+    if rc != 0:
+        return {"ok": False, "repaired": 0,
+                "error": (err or out or "psql 失败").strip()[:300]}
+    cnt_sql = "SELECT COUNT(*) FROM app_service WHERE %s;" % " AND ".join(where)
+    rows, e2 = _rows(APPCENTER_DB, cnt_sql)
+    if e2:
+        return {"ok": True, "repaired": -1, "error": ""}
+    try:
+        left = int(rows[0][0]) if rows else 0
+    except Exception:
+        left = -1
+    return {"ok": True, "repaired": left, "error": ""}
+
+
+def get_app_service_type(appname, service_name=None):
+    """读 appcenter.app_service 里该服务行的 type。
+
+    返回 (type: str, err: str)
+      · type 非空 ⇒ 读到了
+      · type == "" 且 err == "" ⇒ 查不到该行
+    """
+    if not appname:
+        return "", "appname 为空"
+    sn = service_name or (appname + ".main")
+    sql = ("SELECT type FROM app_service WHERE service_name = %s LIMIT 1;" % _q(sn))
+    rows, err = _rows(APPCENTER_DB, sql)
+    if err:
+        return "", err
+    if not rows:
+        return "", ""
+    return (rows[0][0] or ""), ""
+
+
 def get_entry_open_type(appname, service_name=None):
     """读 entry 表里该应用登记行的 **open_type**。
 
@@ -696,6 +782,27 @@ def register_desktop_entry(appname, title=None, uid=1000, is_admin="f",
                     "error": "写入 entry 失败：%s" % err.strip()[:300],
                     "steps": steps}
         steps.append("写入 entry（id=%s）" % entry_id)
+
+    # ---- ①bis 同步 appcenter.app_service.type（v1.2.18 新增）----
+    # 🔴🔴🔴🔴🔴 **app_service.type 才是权威源**（规则 92.14）。
+    #   实机铁证（老板 NAS，2026-12-07 17:46:03）：5 行 updated_at 完全同时
+    #   ⇒ appcenter 一次**整表同步**把 entry.open_type 全刷成 iframe
+    #   ⇒ 根因就是 app_service.type 仍是 iframe（两侧不一致）
+    #   ⇒ **只刷 entry 是治标**：appcenter 下次同步照样覆盖回去
+    #   ⇒ 发布时必须**同时**把 app_service.type 刷成 url。
+    #   ⚠️ 只在 direct 形态刷（gateway 形态的 type 由 appcenter 官方语义决定）。
+    if _is_direct:
+        try:
+            _svc_res = repair_app_service_type(
+                appname=appname, service_name=appname + ".main",
+                want=ENTRY_TYPE_URL)
+            if _svc_res.get("ok"):
+                steps.append("同步 app_service.type=url（权威源）")
+            else:
+                steps.append("⚠️ 同步 app_service.type 失败：%s"
+                             % (_svc_res.get("error") or "未知错误"))
+        except Exception as e:
+            steps.append("⚠️ 同步 app_service.type 异常（忽略）：%r" % (e,))
 
     # ---- ② user_desktop_entry 表 ----
     ude_id, err = _ude_exists(appname, appname + ".main")

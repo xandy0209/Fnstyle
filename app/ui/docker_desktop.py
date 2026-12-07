@@ -33,6 +33,7 @@ import re
 import shutil
 import socket
 import subprocess
+import gzip
 import tarfile
 import time
 
@@ -1949,6 +1950,32 @@ HTMLEOF
 """ % (body,)
 
 
+def _open_tar_gz(path_or_fileobj):
+    """打开一个**字节可复现**的 .tar.gz。
+
+    🔴🔴🔴🔴🔴 v1.2.18：修复「同输入连构 N 次 sha256 不一致」的 flaky 根因。
+
+    【事故原理】
+      `tarfile.open(mode="w:gz")` 用的 gzip.GzipFile 会把**当前时间**写进
+      gzip 头部的 MTIME 字段 ⇒ 同一份输入在**不同秒**构建出来的字节不同
+      ⇒ sha256 不同 ⇒ 探针「三次构建 sha256 一致」**偶发失败**
+      （机器快时 3 次落在同一秒内 ⇒ 通过；跑批变慢/跨秒 ⇒ 失败）
+      ⇒ 这是**环境相关的假红**，不是代码逻辑错误，但同样会误导判断。
+
+    ⇒ 正解：自己构造 gzip 头，MTIME 固定为 0（或固定常量），
+      并关闭写入时的文件名/注释 ⇒ 同样的输入永远产出同样的字节。
+
+    参数：路径（str）或文件对象（fileobj）
+    返回：(tarfile.TarFile, 需要在退出前 close 的 gzip 对象)
+    """
+    gz = gzip.GzipFile(filename="", mode="wb",
+                       fileobj=path_or_fileobj if hasattr(path_or_fileobj, "write")
+                       else None,
+                       mtime=0, compresslevel=9)
+    tf = tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT)
+    return tf, gz
+
+
 def _add_file(tf, name, data, mode=0o644):
     ti = tarfile.TarInfo(name)
     ti.size = len(data)
@@ -2927,7 +2954,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
     asset_version = ""
 
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tf:
+    tf, _gz = _open_tar_gz(buf)
+    try:
         _add_dir(tf, "ui")
         _add_dir(tf, "ui/images")
         _add_file(tf, "ui/images/icon_256.png", icon256)
@@ -2975,6 +3003,12 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
         _add_dir(tf, "config")
         _add_file(tf, "config/privilege", b'{"defaults": {"run-as": "root"}}\n')
         _add_file(tf, "config/resource", b"{}\n")
+    finally:
+        # ★ 必须按顺序关闭：先 tar（写完 trailer），再 gzip（写完 footer）
+        try:
+            tf.close()
+        finally:
+            _gz.close()
     app_tgz = buf.getvalue()
     checksum = hashlib.md5(app_tgz).hexdigest()
 
@@ -3029,7 +3063,9 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                           "exit 0\n")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    with tarfile.open(out_path, "w:gz", format=tarfile.GNU_FORMAT) as tf:
+    _fout = open(out_path, "wb")
+    tf, _gz = _open_tar_gz(_fout)
+    try:
         _add_file(tf, "app.tgz", app_tgz)
         _add_dir(tf, "cmd")
         for name in CMD_SCRIPTS:
@@ -3048,6 +3084,16 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
         _add_file(tf, "manifest", manifest)
         _add_dir(tf, "wizard")
         _add_file(tf, "wizard/config", b"[]\n")
+
+    finally:
+        # ★ 关闭顺序：先 tar（写完 trailer），再 gzip（写完 footer），最后文件
+        try:
+            tf.close()
+        finally:
+            try:
+                _gz.close()
+            finally:
+                _fout.close()
 
     return True, "已生成 %s（%d 字节，checksum=%s）" % (
         out_path, os.path.getsize(out_path), checksum)
@@ -4169,6 +4215,8 @@ def refresh_published_shells(dry_run=False, only=None):
     #       （重装会经 appcenter-cli uninstall 重置桌面布局 ⇒ 老板图标全没）。
     try:
         import desktop_entry as _de_ot
+        # 🔴🔴🔴🔴🔴 v1.2.18：**两侧都要刷**（app_service.type 才是权威源）。
+        #    只刷 entry ⇒ appcenter 下次同步会覆盖回去（实机 17:46 铁证）。
         _ot = _de_ot.repair_entry_open_type()
         if not _ot.get("ok"):
             print("[docker_desktop] ⚠️ 自愈 entry.open_type 失败：%s"
@@ -4176,6 +4224,13 @@ def refresh_published_shells(dry_run=False, only=None):
         elif _ot.get("repaired", 0) > 0:
             print("[docker_desktop] ✅ 已把 %s 行 entry.open_type 刷成 url"
                   % _ot.get("repaired"))
+        _svct = _de_ot.repair_app_service_type()
+        if not _svct.get("ok"):
+            print("[docker_desktop] ⚠️ 自愈 app_service.type 失败：%s"
+                  % (_svct.get("error") or "未知错误"))
+        elif _svct.get("repaired", 0) > 0:
+            print("[docker_desktop] ✅ 已把 %s 行 app_service.type 刷成 url"
+                  % _svct.get("repaired"))
     except Exception as e:
         print("[docker_desktop] ⚠️ 自愈 entry.open_type 异常（忽略）：%r" % (e,))
     if only:
@@ -4363,6 +4418,18 @@ def _wait_and_fix_open_type(appname, timeout=180, interval=5):
          ⇒ 直接 UPDATE 成 url 即可。
       ⇒ 轮询直到「行存在且 open_type=url」或超时。
 
+    ⚠️⚠️⚠️ v1.2.18 修正（**v1.2.17 只刷 entry 是治标，不治本**）：
+      实机铁证（老板 NAS，2026-12-07 17:46:03）：
+        5 行（4 个壳 + 主应用）的 updated_at **完全同时**（相差 10~20ms）
+        ⇒ 一次**整表同步**把 entry.open_type 全部覆盖成 iframe
+        ⇒ 17:02 我刷成 url 的成果被清零 ⇒ 老症状复发
+      根因：**appcenter.app_service.type 才是权威源**，
+            v1.2.17 只刷了 trim_sac.entry.open_type，**没刷 app_service.type**
+            ⇒ 两侧不一致 ⇒ appcenter 下次同步就把 entry 覆盖回去
+      ⇒ 本函数现在**两侧都刷**：
+            ① appcenter.app_service.type = 'url'   ← 治本（权威源）
+            ② trim_sac.entry.open_type    = 'url'   ← 治标（桌面实际读它）
+
     参数：appname（壳应用名）、timeout（最多等多少秒）、interval（轮询间隔）
     返回：{fixed: bool, message: str, error: str}
     """
@@ -4377,20 +4444,52 @@ def _wait_and_fix_open_type(appname, timeout=180, interval=5):
     last = ""
     waited = 0
     while True:
+        # ── ① 权威源：appcenter.app_service.type ────────────────────────────
+        try:
+            svc_type, svc_err = _de.get_app_service_type(appname, service_name)
+        except Exception as e:
+            return {"fixed": False, "message": "",
+                    "error": "读取 app_service.type 失败：%r" % (e,)}
+        # ── ② 桌面实际读的：trim_sac.entry.open_type ────────────────────────
         try:
             ot, err = _de.get_entry_open_type(appname, service_name)
         except Exception as e:
             return {"fixed": False, "message": "", "error": "读取失败：%r" % (e,)}
-        if err:
-            last = "读取失败：%s" % err[:120]
-        elif not ot:
-            last = "entry 行尚未落地"
-        elif ot == _de.ENTRY_TYPE_URL:
-            return {"fixed": True,
-                    "message": "entry.open_type 已是 url（等待 %ds）" % waited,
-                    "error": ""}
+
+        svc_bad = bool(svc_type) and svc_type != _de.ENTRY_TYPE_URL
+        ent_bad = bool(ot) and ot != _de.ENTRY_TYPE_URL
+
+        if svc_err:
+            last = "app_service.type 读取失败：%s" % svc_err[:120]
+        elif not svc_type and not ot:
+            # 🔴🔴🔴 v1.2.18 修正：**空值 = 行尚未落地**，不是「已是 url」！
+            #   上一版把空串当成「值等于 url」⇒ 行还没建出来就误判成功
+            #   ⇒ 桌面图标还没登记就说「修好了」⇒ **假成功**。
+            last = "app_service / entry 行尚未落地"
+        elif ent_bad:
+            last = "entry.open_type 被覆盖成 %s" % ot
+        elif svc_bad:
+            last = "app_service.type 被覆盖成 %s" % svc_type
         else:
-            # ⚠️ 行存在但不是 url ⇒ 被 appcenter 覆盖成 iframe ⇒ 刷回 url
+            # ★ 两侧都是 url ⇒ 稳定
+            return {"fixed": True,
+                    "message": "app_service.type 与 entry.open_type 均已是 url"
+                               "（等待 %ds）" % waited,
+                    "error": ""}
+
+        # ── 修：两侧都刷（顺序：先权威源，后 entry）────────────────────────
+        if svc_bad:
+            try:
+                res_svc = _de.repair_app_service_type(
+                    appname=appname, service_name=service_name,
+                    want=_de.ENTRY_TYPE_URL)
+            except Exception as e:
+                return {"fixed": False, "message": "",
+                        "error": "刷 app_service.type 异常：%r" % (e,)}
+            if not res_svc.get("ok"):
+                last = ("刷 app_service.type 失败：%s"
+                        % (res_svc.get("error") or "未知"))[:120]
+        if ent_bad:
             try:
                 res = _de.repair_entry_open_type(appname=appname,
                                                  service_name=service_name,
@@ -4398,18 +4497,38 @@ def _wait_and_fix_open_type(appname, timeout=180, interval=5):
             except Exception as e:
                 return {"fixed": False, "message": "",
                         "error": "刷 open_type 异常：%r" % (e,)}
-            if res.get("ok"):
-                return {"fixed": True,
-                        "message": "发现 appcenter 覆盖成 %s，已刷回 url（等待 %ds）"
-                                   % (ot, waited),
-                        "error": ""}
-            last = "刷 open_type 失败：%s" % (res.get("error") or "未知")[:120]
+            if not res.get("ok"):
+                last = "刷 open_type 失败：%s" % (res.get("error") or "未知")[:120]
+        elif svc_bad:
+            # ★ 只发现 app_service 坏了 ⇒ entry 也要一并刷（保持两侧一致）
+            try:
+                _de.repair_entry_open_type(appname=appname,
+                                           service_name=service_name,
+                                           want=_de.ENTRY_TYPE_URL)
+            except Exception:
+                pass
+
         if time.time() >= deadline:
             return {"fixed": False,
                     "message": "等待 %ds 后仍未稳定（%s）" % (waited, last),
                     "error": ""}
         time.sleep(max(1, int(interval or 5)))
         waited += max(1, int(interval or 5))
+
+        # ★★★ 修完**必须重新读一次**确认真的写进去了（自证）。
+        #   否则「刷了但没生效」会一直循环到超时 ⇒ 假失败；
+        #   而「行都没读到」也可能被误判 ⇒ 必须靠重新读来收敛。
+        if svc_bad or ent_bad:
+            try:
+                _svc2, _e2 = _de.get_app_service_type(appname, service_name)
+                _ot2, _ = _de.get_entry_open_type(appname, service_name)
+                if _svc2 == _de.ENTRY_TYPE_URL and _ot2 == _de.ENTRY_TYPE_URL:
+                    return {"fixed": True,
+                            "message": "已把 app_service.type 与 entry.open_type "
+                                       "刷成 url（等待 %ds）" % waited,
+                            "error": ""}
+            except Exception:
+                pass
 
 
 def _check_service_registered(appname, timeout=90, interval=3, allow_start=True):

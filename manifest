@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.17
+version             = 1.2.18
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.17：补齐「appcenter 异步重建 entry 行」这个第五个致命缺口，桌面点图标不再顶掉整个桌面。① 根因（实机铁证，老板 NAS 2026-12-07 16:14~16:17）—— install-fpk 之后 appcenter 会**自己**给每个壳建一条 entry 行，open_type 一律是 iframe，且各壳落地时刻不同：pansouweb 16:14:53 / trackferry 16:15:17 / lunatv-core 16:15:43 / openlist 16:17:07，跨度 2 分 14 秒 ⇒ 我们在 publish ⑦ 写的 url 行被 appcenter 的 iframe 行覆盖 ⇒ 实机最终 trackferry（最后落地）= iframe，其余 3 个侥幸 = url ⇒ 桌面点图标依旧建 fnOS 应用窗口（iframe 内嵌）⇒ 承载页在 iframe 内打开 X-Frame-Options: DENY 的目标 ⇒ 只能跳出 iframe ⇒ 整个 fnOS 桌面被替换（老板原话「点开后直接在本浏览器打开外网url了」）。② 修复 —— 新增 _wait_and_fix_open_type(appname, timeout=180, interval=5)，在 register_desktop_entry 之后轮询等待并把本应用的 entry.open_type 刷回 url（新增 ⑦quater 接入点）；判定逻辑为「行存在且 open_type != url ⇒ 被覆盖 ⇒ 刷回」，幂等且不重复写。③ 安全边界 —— 只按 app_name + service_name 精确匹配本应用这一行，绝不整表刷、绝不碰 fnOS 官方应用与 FnStyle 主应用（沿用 v1.2.16 的 DIRECT_SHELL_PREFIX 收窄）。④ 验证 —— 新增 verify/verify_wait_fix_open_type.py 26 项断言全通过（含「行不存在不误判成功」「已是 url 幂等不重复写」「被覆盖必刷回」三态动态打桩 + 反向验证不得触发重装/卸载/其它进程 + 接入点在 register_desktop_entry 之后）。
-checksum              = 1e83d8c0c0493bb7afbfe4aa8c876357
+changelog          = 1.2.18：修掉「只刷 entry、没刷 app_service」的治标不治本缺陷，桌面点图标不再被 appcenter 覆盖回 iframe 内嵌。① 根因（实机铁证，老板 NAS 2026-12-07 17:46:03）—— v1.2.17 只把 trim_sac.entry.open_type 刷成 url，却没刷 appcenter.app_service.type，两侧不一致（app_service.type=iframe 是权威源，entry.open_type=url 是我们写的）；appcenter 下次同步就把 entry.open_type 整表覆盖回 iframe，实测 5 行（4 个壳 + 主应用）updated_at 完全同时（相差 10~20ms）⇒ 一次整表同步 ⇒ 老症状复发。② 修复 —— 新增 desktop_entry.repair_app_service_type() 与 get_app_service_type()，_wait_and_fix_open_type() 改为两侧同刷（先权威源 app_service.type，再 entry.open_type），修完重新读一次自证；register_desktop_entry 发布时同步写 app_service.type；refresh_published_shells 自愈与 cmd/post_upgrade.sh 升级路径同样刷两侧。③ 安全边界 —— 仍只按 service_name LIKE 'fnstyle-dk-%' 精确匹配直连壳，绝不整表刷、绝不碰 fnOS 官方应用与 FnStyle 主应用。④ 验证 —— 新增 verify/verify_app_service_type.py（30 项）与 verify/verify_shell_topdoc_behavior.py（17 项）全通过；全量回归 48/48 通过。
+checksum              = 1235d3cdb1ea68e32fe6b9a0affe0508

@@ -117,6 +117,12 @@ try:
     res2 = de2.repair_entry_open_type()
     print('entry.open_type 自愈：ok=%s 残留=%s err=%s' % (
         res2.get('ok'), res2.get('repaired'), res2.get('error') or ''))
+    # 🔴🔴🔴 v1.2.18：**app_service.type 才是权威源**（规则 92.14）。
+    #   只刷 entry ⇒ appcenter 下次同步会把 open_type 覆盖回 iframe
+    #   （老板 NAS 实机 2026-12-07 17:46:03 五行 updated_at 同时被刷成 iframe）。
+    res3 = de2.repair_app_service_type()
+    print('app_service.type 自愈：ok=%s 残留=%s err=%s' % (
+        res3.get('ok'), res3.get('repaired'), res3.get('error') or ''))
 except Exception as e:
     print('entry.open_type 自愈异常（忽略）：%r' % (e,))
 " ) 2>&1 | while IFS= read -r _line; do log "$_line"; done
