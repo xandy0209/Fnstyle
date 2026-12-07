@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.12
+version             = 1.2.13
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.12：修复「Docker 应用发布到桌面后，部分应用图标点不开」问题。① 根因 —— 外网访问时，承载页会把老板录入的外网 URL 再套一层 iframe；而外网应用若在响应头声明了 X-Frame-Options: DENY 或 CSP frame-ancestors 'none'，浏览器就会拒绝把它放进 iframe，窗口永远停在空白。实测 TrackFerry（music.mynas.dpdns.org:5418）正好带这两条响应头，而 OpenList / PanSou / LunaTV 都不带 —— 所以只有 TrackFerry 打不开。② 修复 —— 发布时由服务端探测该外网 URL 是否允许被内嵌；若禁止内嵌，则该应用的桌面入口改为「顶层跳转」打开（与内网直连同一条路径），并同样遵循先注入标题栏按钮、后跳转的顺序，保证「刷新 / 新标签页」按钮照常可用。③ 探测失败时按「允许内嵌」处理，不影响任何原本正常的应用。
-checksum              = 46d4ff5a0819b56165f229038737c047
+changelog          = 1.2.13：修复「1.2.12 升级后 TrackFerry 桌面图标仍打不开」问题。① 根因 —— 1.2.12 把 location.replace 当成「顶层跳转」，但桌面承载页本身就在 fnOS 桌面的 iframe 里，location.replace 只导航这个 iframe 自己，顶层 URL 并未改变，TrackFerry 依旧被套在 iframe 里 ⇒ X-Frame-Options: DENY 照样拒绝 ⇒ 窗口依旧白屏。② 修复 —— 新增 escapeToTop()：优先调用 fnOS 桌面官方 API window.trimDesktop.openApp 在桌面窗口内打开目标 URL，不可用时回退 window.top.location.replace 真正跳出 iframe；内网直连同样改用该函数（实测内网 192.168.5.8:18561 也带 X-Frame-Options: DENY，此前一并失效）。③ 验证 —— 用真实 TrackFerry 与真实承载页在「桌面 iframe」结构下做三场景对照：1.2.12 旧实现仍被拒，1.2.13 两种路径均成功渲染 TrackFerry 登录页。
+checksum              = 21ad2fcb5a831b952c247c6c6a12da32

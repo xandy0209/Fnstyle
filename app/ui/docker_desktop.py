@@ -1280,18 +1280,69 @@ SHELL_HTML = """<!doctype html>
   */
   var lanJumpDone = false;
   var pendingLanJump = false;   // v1.2.10：内网待跳转标记（注入成功后才跳）
+
+  /* 🔴🔴🔴 v1.2.13：跳出 iframe 的**唯一正确姿势**。
+
+     ★★★ v1.2.12 的致命缺陷（老板 2026-12-07 实测「升级到 1.2.12 问题依旧」）：
+       承载页本身**就在 fnOS 桌面的 iframe 里**
+       ⇒ `location.replace(url)` 只导航**这个 iframe 自己**（顶层 URL 不变）
+       ⇒ TrackFerry 依旧在 iframe 内 ⇒ X-Frame-Options: DENY 照样拒绝 ⇒ 白屏。
+       ★ 端到端实测（真实 TrackFerry + 真实壳 + 桌面 iframe 结构）：
+          · location.replace        → 顶层仍是 /desktop，frame 停 chrome-error ❌
+          · window.top.location.replace → 顶层变成 TrackFerry，页面渲染 ✅
+       ★ **内网 trackferry 同样带 X-Frame-Options: DENY**（实测 192.168.5.8:18561）
+         ⇒ 内网的 `jumpLan()` 也有**同一个缺陷** ⇒ 一并修。
+
+     ⇒ 正解两条路径（按优先级）：
+       ① `window.trimDesktop.openApp({{url}})` —— fnOS 桌面**官方 API**
+          （bundle 实测：`window.trimDesktop.openApp({{appName,title,icon,url,fileId}})`）
+          ⇒ **在 fnOS 桌面窗口内**打开目标 URL ⇒ 不动桌面本身、不新增浏览器标签
+          ⇒ 窗口内容顶层加载 ⇒ 不受 XFO 限制 ✅（首选）
+       ② `window.top.location.replace(url)` —— 真正跳出 iframe
+          ⇒ 代价：整个 fnOS 桌面被替换掉（老板仍能接受，但不如 ①）
+          ⇒ 作为 ① 不可用时的兜底（保证一定能打开）
+  */
+  function escapeToTop(url) {{
+    if (!url) return false;
+    // ① 首选：fnOS 桌面官方 API（在桌面窗口内打开，不动桌面）
+    try {{
+      var td = null;
+      try {{ td = window.top && window.top.trimDesktop; }} catch(e0) {{ td = null; }}
+      if (td && typeof td.openApp === 'function') {{
+        td.openApp({{
+          appName: '{appname}',
+          title: {title_js},
+          icon: '',
+          url: url
+        }});
+        return true;
+      }}
+    }} catch(e1) {{ /* 继续走兜底 */ }}
+    // ② 兜底：顶层跳转（真正跳出 iframe）
+    try {{
+      var w = window.top;
+      if (w && w.location && typeof w.location.replace === 'function') {{
+        w.location.replace(url);
+        return true;
+      }}
+    }} catch(e2) {{}}
+    try {{ location.replace(url); return true; }} catch(e3) {{}}
+    try {{ location.href = url; return true; }} catch(e4) {{}}
+    return false;
+  }}
+
   function jumpLan() {{
     if (lanJumpDone) return;
     lanJumpDone = true;
-    try {{ location.replace(lanUrl()); }} catch(e) {{ location.href = lanUrl(); }}
+    escapeToTop(lanUrl());
   }}
 
   /* 🔴🔴🔴 v1.2.12：外网「禁止内嵌」时走**顶层跳转**。
      事故原理（老板 2026-12-07 实测：trackferry 桌面图标打不开）：
        外网应用响应头带 X-Frame-Options: DENY / CSP frame-ancestors 'none'
        ⇒ 任何 iframe 套它都会被浏览器拒绝 ⇒ 承载页的 fw.src = EXT 永远白屏。
-       ⇒ 外网也改成**顶层跳转**（与内网同一条路径）⇒ 直接导航到应用本体。
-     ⚠️ 用 location.replace（不留下历史记录），与内网一致。
+     ⚠️ v1.2.12 只把 `location.replace` 当成「顶层跳转」⇒ **实际只换了 iframe 自己** ⇒ 白屏依旧
+     ⇒ v1.2.13 改为 escapeToTop()（跳出 iframe）。
      ⚠️ 同样**先注入、后跳转**：按钮注入完成再导航，避免 v1.2.10 的竞态。
   */
   var extJumpDone = false;
@@ -1299,7 +1350,7 @@ SHELL_HTML = """<!doctype html>
   function jumpExt() {{
     if (extJumpDone) return;
     extJumpDone = true;
-    try {{ location.replace(EXT); }} catch(e) {{ location.href = EXT; }}
+    escapeToTop(EXT);
   }}
 
   function load() {{

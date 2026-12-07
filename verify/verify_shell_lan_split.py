@@ -283,6 +283,40 @@ def main():
     _src_no_top = src.replace("EXT_MODE === 'top'", "false")
     ck("EXT_MODE === 'top'" not in _src_no_top,
        "v1.2.12（反向验证）：去掉 EXT_MODE 判断后顶层跳转分支消失")
+
+    # ★★★ v1.2.13（老板 2026-12-07 实测「升级到 1.2.12 问题依旧」）
+    #   根因：承载页本身**就在 fnOS 桌面的 iframe 里**
+    #         ⇒ location.replace(url) 只导航**这个 iframe 自己**（顶层 URL 不变）
+    #         ⇒ TrackFerry 依旧被套在 iframe 里 ⇒ X-Frame-Options: DENY 照样拒绝。
+    #   正解：escapeToTop() —— ① window.trimDesktop.openApp（fnOS 官方 API，窗口内打开）
+    #                              ② window.top.location.replace（真正跳出 iframe）
+    ck("function escapeToTop(" in src,
+       "v1.2.13：新增 escapeToTop()（跳出 iframe 的唯一正确姿势）")
+    ck("trimDesktop" in src and "openApp" in src,
+       "v1.2.13：优先用 fnOS 官方 API window.trimDesktop.openApp（在桌面窗口内打开）")
+    ck("window.top.location.replace" in src or "w.location.replace" in src,
+       "v1.2.13：兜底用 window.top.location.replace（真正跳出 iframe）")
+    ck("escapeToTop(lanUrl())" in src,
+       "v1.2.13：内网直连也改用 escapeToTop（内网 trackferry 同样带 XFO DENY）")
+    ck("escapeToTop(EXT)" in src,
+       "v1.2.13：外网禁止内嵌时改用 escapeToTop")
+    # ★★★ 关键反向验证：**不得**只靠 location.replace 跳外网
+    #   （这正是 v1.2.12 的致命缺陷 ⇒ 老板升级后问题依旧）
+    _jump_ext_body = ""
+    _m = re.search(r"function jumpExt\(\)\s*\{(.*?)\n  \}", src, re.S)
+    if _m:
+        _jump_ext_body = _m.group(1)
+    ck("escapeToTop" in _jump_ext_body,
+       "v1.2.13（关键）：jumpExt 必须走 escapeToTop，不能只用 location.replace")
+    ck("location.replace(EXT)" not in _jump_ext_body,
+       "v1.2.13（关键反向验证）：jumpExt 内不得残留 location.replace(EXT)"
+       "（那只会导航 iframe 自己 ⇒ v1.2.12 白屏的根因）")
+    _m2 = re.search(r"function jumpLan\(\)\s*\{(.*?)\n  \}", src, re.S)
+    _jump_lan_body = _m2.group(1) if _m2 else ""
+    ck("escapeToTop" in _jump_lan_body,
+       "v1.2.13：jumpLan 必须走 escapeToTop")
+    ck("location.replace(lanUrl())" not in _jump_lan_body,
+       "v1.2.13（反向验证）：jumpLan 内不得残留 location.replace(lanUrl())")
     # ★★★ v1.2.11（老板 2026-12-06 23:11 实测「外网点刷新=刷新整个浏览器页面」）
     ck("fr.src = fr.src" in src,
        "v1.2.11：「刷新」只重载本窗口 iframe 内容（不再刷整个 fnOS 桌面）")
