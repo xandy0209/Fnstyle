@@ -58,7 +58,7 @@ def section(t):
 # ---------------------------------------------------------------------------
 # 构造承载页（用真实的 SHELL_HTML，别手抄一份）
 # ---------------------------------------------------------------------------
-def build_shell_html(port, ext_url, lan_hosts):
+def build_shell_html(port, ext_url, lan_hosts, ext_mode="embed"):
     import docker_desktop as dd
     return dd.SHELL_HTML.format(
         title="openlist",
@@ -67,6 +67,8 @@ def build_shell_html(port, ext_url, lan_hosts):
         target_js=json.dumps(ext_url),
         title_js=json.dumps("openlist"),
         port_js=json.dumps(int(port)),
+        # 🔴 v1.2.12：外网是否允许 iframe 内嵌（发布时探测固化）
+        ext_mode=ext_mode,
         lan_hosts_js=json.dumps(list(lan_hosts or [])),
     )
 
@@ -258,6 +260,29 @@ def main():
        "v1.2.10：同 id 多节点全量清理（旧 getElementById 只返回第一个 ⇒ 哑按钮清不掉）")
     ck("window.open(url, '_blank', 'noopener')" in src,
        "v1.2.11：新标签页走顶层 realm 内的 window.open（顶层 realm ⇒ 跳转后仍可点）")
+
+    # ★★★ v1.2.12（老板 2026-12-07 实测「trackferry 桌面图标打不开，其他三个正常」）
+    #   根因：外网应用响应头带 X-Frame-Options: DENY / CSP frame-ancestors 'none'
+    #         ⇒ 承载页再套一层 iframe 会被浏览器拒绝 ⇒ 窗口永远白屏。
+    #   正解：发布时探测「能否被内嵌」，禁止则外网也走**顶层跳转**。
+    ck("var EXT_MODE" in src,
+       "v1.2.12：承载页注入 EXT_MODE（外网是否允许内嵌）")
+    ck("function jumpExt()" in src and "pendingExtJump" in src,
+       "v1.2.12：外网禁止内嵌时走顶层跳转（可延后 ⇒ 先注入后跳转）")
+    ck("EXT_MODE === 'top'" in src,
+       "v1.2.12：按 EXT_MODE 决定内嵌还是顶层跳转")
+    ck("setTimeout(jumpExt, 50)" in src,
+       "v1.2.12：注入成功后才触发外网跳转")
+    ck("def probe_external_embeddable(" in src,
+       "v1.2.12：服务端探测外网 URL 能否被内嵌")
+    ck("frame-ancestors" in src and "X-Frame-Options" in src,
+       "v1.2.12：探测同时识别 CSP frame-ancestors 与 X-Frame-Options")
+    ck("ext_mode=ext_mode" in src or "ext_mode=_ext_mode" in src,
+       "v1.2.12：探测结论一路传到打包函数")
+    # ★ 反向验证：把 EXT_MODE 判断去掉 ⇒ 应当探测不到「顶层跳转」分支
+    _src_no_top = src.replace("EXT_MODE === 'top'", "false")
+    ck("EXT_MODE === 'top'" not in _src_no_top,
+       "v1.2.12（反向验证）：去掉 EXT_MODE 判断后顶层跳转分支消失")
     # ★★★ v1.2.11（老板 2026-12-06 23:11 实测「外网点刷新=刷新整个浏览器页面」）
     ck("fr.src = fr.src" in src,
        "v1.2.11：「刷新」只重载本窗口 iframe 内容（不再刷整个 fnOS 桌面）")

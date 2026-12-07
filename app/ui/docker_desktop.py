@@ -458,6 +458,99 @@ def external_url_warning(url):
 
 
 # ---------------------------------------------------------------------------
+# 🔴🔴🔴 v1.2.12：外网 URL「能否被 iframe 内嵌」探测
+#
+# 事故原理（2026-12-07 老板实测：trackferry 桌面图标打不开，其他三个正常）：
+#   外网窗口是 fnOS 桌面里的一个 iframe，承载页把老板录入的外网 URL
+#   **再套一层 iframe**（fw.src = EXT）。
+#   ⇒ 浏览器要加载「被 iframe 套住的 iframe」⇒ 外层框的 **ancestor** 链
+#     里已经有 fnOS 桌面这一层 ⇒ 外网应用若声明了
+#        X-Frame-Options: DENY
+#        或 CSP frame-ancestors 'none' / 'self'
+#     就会**拒绝被内嵌**。
+#   ⇒ 实测 trackferry 的响应头正好带这两条 ⇒ Chrome 控制台报
+#      "violates ... frame-ancestors 'none'. The request has been blocked."
+#   ⇒ 外层 iframe 永远停在 about:blank ⇒ 老板看到「打不开」。
+#
+# ★ 为什么**不能**在前端探测：
+#   被 CSP/XFO 拒绝的 iframe **一样会触发 onload**，且 contentDocument /
+#   contentWindow.location 表现与正常跨源 iframe 完全一致
+#   （实测四者完全相同：len=0 / cd=null / href=cross-origin）
+#   ⇒ 前端**无法**区分「被拒」与「正常跨源」⇒ 只能服务端探测。
+#
+# ★ 为什么探测结果必须**在发布时**固化进壳：
+#   壳是打包产物，发布后不重发就改不了；且探测结果对同一个 URL 是稳定的。
+# ---------------------------------------------------------------------------
+def probe_external_embeddable(url, timeout=12):
+    """探测外网 URL 是否允许被跨源 iframe 内嵌。
+
+    返回 (embeddable: bool, reason: str)：
+      embeddable=True  ⇒ 没发现禁止内嵌的响应头，可安全内嵌
+      embeddable=False ⇒ 明确禁止内嵌（reason 说明被哪条策略拦）
+    ★ 探测**失败**（超时/网络不通/DNS 解析不了）一律当作 embeddable=True
+      —— 保守放行，绝不因为探测不了就让老板的应用打不开。
+    """
+    s = str(url or "").strip()
+    if not s:
+        return True, ""
+    low = s.lower()
+    try:
+        import ssl as _ssl
+        import urllib.request as _ur
+
+        headers = {
+            "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/140.0.0.0 Safari/537.36"),
+            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+            # ★ 禁压缩：gzip/deflate 解码会让 header 读取复杂化；
+            #   NAS 侧这些应用返回体本来就很小。
+            "Accept-Encoding": "identity",
+            "Connection": "close",
+        }
+        req = _ur.Request(s, headers=headers, method="GET")
+        ctx = None
+        if low.startswith("https://"):
+            ctx = _ssl.create_default_context()
+            # ⚠️ 外网应用常是自签证书 ⇒ 不能因证书问题误判为「不可内嵌」
+            ctx.check_hostname = False
+            ctx.verify_mode = _ssl.CERT_NONE
+        with _ur.urlopen(req, timeout=timeout, context=ctx) as resp:
+            hdrs = {}
+            try:
+                for k, v in resp.getheaders():
+                    hdrs[k.lower()] = v
+            except Exception:
+                pass
+    except Exception:
+        # 探测失败 ⇒ 保守按「可内嵌」处理（理由写进 reason 供 UI 提示）
+        return True, "探测未成功（按可内嵌处理）"
+
+    reasons = []
+    xfo = str(hdrs.get("x-frame-options") or "").strip().upper()
+    if xfo == "DENY":
+        reasons.append("X-Frame-Options: DENY")
+    elif xfo == "SAMEORIGIN":
+        reasons.append("X-Frame-Options: SAMEORIGIN（只允许同源内嵌）")
+    elif xfo:
+        # ALLOW-FROM 等老式指令：现代浏览器已忽略 ⇒ 不算禁止
+        pass
+
+    csp = str(hdrs.get("content-security-policy") or "")
+    m = re.search(r"frame-ancestors([^;]*)", csp, re.I)
+    if m:
+        fa = m.group(1).strip().lower()
+        if "'none'" in fa:
+            reasons.append("CSP frame-ancestors 'none'")
+        elif "'self'" in fa and len(fa) <= 16:
+            reasons.append("CSP frame-ancestors 'self'（只允许同源内嵌）")
+
+    if reasons:
+        return False, " + ".join(reasons)
+    return True, ""
+
+
+# ---------------------------------------------------------------------------
 # Docker 容器列表
 # ---------------------------------------------------------------------------
 def _run(cmd, timeout=20):
@@ -1105,6 +1198,11 @@ SHELL_HTML = """<!doctype html>
   var PORT = {port_js};
   // 外网 URL（老板录入；空串 = 未配置）
   var EXT = {target_js};
+  // 🔴🔴🔴 v1.2.12：外网是否允许被 iframe 内嵌（**发布时由服务端探测并固化**）。
+  //   'embed' = 允许内嵌（默认，保持 v1.2.8~v1.2.11 行为）
+  //   'top'   = **禁止内嵌**（响应头带 X-Frame-Options: DENY 或
+  //             CSP frame-ancestors 'none'）⇒ 必须顶层跳转，否则永远白屏。
+  var EXT_MODE = '{ext_mode}';
   // 内网地址判定用的主机名（由打包时注入；通常是容器/主机的固定域名或 IP）
   var LAN_HOSTS = {lan_hosts_js};
 
@@ -1188,6 +1286,22 @@ SHELL_HTML = """<!doctype html>
     try {{ location.replace(lanUrl()); }} catch(e) {{ location.href = lanUrl(); }}
   }}
 
+  /* 🔴🔴🔴 v1.2.12：外网「禁止内嵌」时走**顶层跳转**。
+     事故原理（老板 2026-12-07 实测：trackferry 桌面图标打不开）：
+       外网应用响应头带 X-Frame-Options: DENY / CSP frame-ancestors 'none'
+       ⇒ 任何 iframe 套它都会被浏览器拒绝 ⇒ 承载页的 fw.src = EXT 永远白屏。
+       ⇒ 外网也改成**顶层跳转**（与内网同一条路径）⇒ 直接导航到应用本体。
+     ⚠️ 用 location.replace（不留下历史记录），与内网一致。
+     ⚠️ 同样**先注入、后跳转**：按钮注入完成再导航，避免 v1.2.10 的竞态。
+  */
+  var extJumpDone = false;
+  var pendingExtJump = false;   // v1.2.12：外网待跳转标记
+  function jumpExt() {{
+    if (extJumpDone) return;
+    extJumpDone = true;
+    try {{ location.replace(EXT); }} catch(e) {{ location.href = EXT; }}
+  }}
+
   function load() {{
     if (isLan()) {{
       // ★ 内网：**顶层跳转**（不能 iframe 内嵌明文 HTTP ⇒ 混合内容会被拦截）
@@ -1204,6 +1318,11 @@ SHELL_HTML = """<!doctype html>
       setPopHref();
       return;
     }}
+    // 🔴 v1.2.12：外网应用**禁止被内嵌** ⇒ 顶层跳转，否则 iframe 永远白屏
+    if (EXT_MODE === 'top') {{
+      pendingExtJump = true;
+      return;
+    }}
     try {{ fw.src = EXT; }} catch(e) {{}}
     setPopHref();
   }}
@@ -1211,9 +1330,11 @@ SHELL_HTML = """<!doctype html>
   // 🔴 直接访问（非 iframe 嵌套）→ 整页跳到应用本体
   //    ⚠️ v1.2.10：顶层直接打开时**没有 fnOS 标题栏可注入**
   //       ⇒ 不能等注入成功才跳（会永远不跳 ⇒ 停在承载页）
-  //       ⇒ 内网**立即跳转**；外网仍走 iframe 内嵌。
+  //       ⇒ 内网**立即跳转**；外网按 EXT_MODE 决定（v1.2.12：
+  //         'top' 也立即跳转；'embed' 仍走 iframe 内嵌）。
   if (window.top === window.self) {{
     if (isLan()) {{ jumpLan(); return; }}
+    if (EXT_MODE === 'top' && EXT) {{ jumpExt(); return; }}
     load();
     return;
   }}
@@ -1643,6 +1764,10 @@ SHELL_HTML = """<!doctype html>
         // ⚠️ 微延迟：让本次 DOM 变更先提交，避免导航把注入结果一起带走
         setTimeout(jumpLan, 50);
       }}
+      // 🔴🔴🔴 v1.2.12：外网「禁止内嵌」—— 同样**注入成功后才跳转**。
+      if (pendingExtJump) {{
+        setTimeout(jumpExt, 50);
+      }}
       return;
     }}
     if (tries < 40) {{
@@ -1650,6 +1775,10 @@ SHELL_HTML = """<!doctype html>
     }} else {{
       // 40 × 150ms = 6s 仍未找到标题栏 → 启用兜底工具条
       showFallback();
+      // 🔴🔴 v1.2.12：兜底工具条接管后，**该跳的还是要跳**
+      //    （否则外网禁止内嵌的应用会停在空承载页）。
+      if (pendingLanJump) {{ setTimeout(jumpLan, 50); }}
+      if (pendingExtJump) {{ setTimeout(jumpExt, 50); }}
       // 🔴🔴 2026-11-29 修正：超时后**继续低频重试**。
       //    原实现超时就永久放弃 —— 「首次打开」时 fnOS 窗口还没建好，
       //    标题栏往往 6s 后才出现 ⇒ 首次永远降级、重开却正常，
@@ -1664,7 +1793,10 @@ SHELL_HTML = """<!doctype html>
     e.preventDefault();
     // 🔴 v1.2.10：内网已跳转到应用本体 ⇒「刷新」应刷新**应用本体**，
     //    而不是再走一次 load()（那只会置位 pendingLanJump 而不跳）。
-    if (isLan()) {{ try {{ location.reload(); }} catch(e) {{ jumpLan(); }} }}
+    // 🔴 v1.2.12：外网禁止内嵌时同样已跳走 ⇒ 同样直接刷新应用本体。
+    if (isLan() || (EXT_MODE === 'top' && EXT)) {{
+      try {{ location.reload(); }} catch(e) {{ if (isLan()) jumpLan(); else jumpExt(); }}
+    }}
     else {{ load(); }}
   }});
   btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(popUrl(), '_blank', 'noopener'); }});
@@ -1675,7 +1807,8 @@ SHELL_HTML = """<!doctype html>
 """
 
 
-def cgi_redirect(appname, title, target, port=None, lan_hosts=None):
+def cgi_redirect(appname, title, target, port=None, lan_hosts=None,
+                 ext_mode="embed"):
     """同源 CGI 承载页（v1.2.8：按浏览器地址自行判断内外网）。
 
     🔴🔴 2026-11-29 老板纠错：**承载页不许在 NAS 上留任何文件**。
@@ -1685,11 +1818,13 @@ def cgi_redirect(appname, title, target, port=None, lan_hosts=None):
        老板铁律：我在 NAS 上产生的一切文件/缓存，收尾必须全部删除。
 
     v1.2.8：注入 port（内网直连端口）与 lan_hosts（内网地址白名单）。
+    v1.2.12：注入 ext_mode（外网是否允许 iframe 内嵌）。
     """
     body = SHELL_HTML.format(title=title, target=target, appname=appname,
                              target_js=json.dumps(target),
                              title_js=json.dumps(title),
                              port_js=json.dumps(int(port or 0) or 0),
+                             ext_mode=(ext_mode or "embed"),
                              lan_hosts_js=json.dumps(list(lan_hosts or [])))
     return """#!/bin/bash
 # 桌面入口承载页：按浏览器地址自动分流（内网直连 / 外网内嵌）
@@ -2532,7 +2667,7 @@ def _is_meaningful_version(v):
 def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                     icon_png=None, icon_64_png=None,
                     asset_version="", mode=MODE_DIRECT, entry_path="/",
-                    external_url="", lan_hosts=None):
+                    external_url="", lan_hosts=None, ext_mode="embed"):
     """生成壳应用 fpk。
 
     参数：
@@ -2548,6 +2683,8 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
       entry_path  访问路径（默认 "/"）
       external_url 外网 URL（v1.2.3 新增；空串表示未录入）
       lan_hosts 内网地址白名单（v1.2.8 新增；供承载页判断内外网）
+      ext_mode 外网是否允许 iframe 内嵌（v1.2.12 新增）：
+               'embed' = 允许内嵌（默认）；'top' = 禁止内嵌 ⇒ 顶层跳转
 
     返回 (ok, message)
 
@@ -2670,15 +2807,19 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
         # ⚠️ lan_hosts：内网地址白名单（打包时由调用方给）。
         #    留空时承载页仍可按「私有网段 / .local / .lan」自动判断。
         _lan_hosts = list(lan_hosts or [])
+        # 🔴 v1.2.12：外网是否允许 iframe 内嵌（发布时探测并固化）
+        _ext_mode = "top" if (ext_mode == "top") else "embed"
         body = SHELL_HTML.format(title=title, target=_external,
                                  appname=appname,
                                  target_js=json.dumps(_external),
                                  title_js=json.dumps(title),
                                  port_js=json.dumps(int(port) or 0),
+                                 ext_mode=_ext_mode,
                                  lan_hosts_js=json.dumps(_lan_hosts))
         _add_file(tf, "ui/index.cgi",
                   cgi_redirect(appname, title, _external, port=port,
-                               lan_hosts=_lan_hosts).encode(), mode=0o755)
+                               lan_hosts=_lan_hosts,
+                               ext_mode=_ext_mode).encode(), mode=0o755)
         _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
         # 🔴 ui/config 最后写（entries 刚被改写过）
         _add_file(tf, "ui/config",
@@ -3528,6 +3669,25 @@ def publish_to_desktop(container_name, title=None, port=None,
         steps.append("外网 URL：未录入（仅内网直连；外网访问时承载页会提示"
                      "「外网访问未配置」）")
 
+    # 🔴🔴🔴 v1.2.12：探测外网 URL **能否被 iframe 内嵌**。
+    #   事故（2026-12-07 老板实测：trackferry 桌面图标打不开，其他三个正常）：
+    #     外网窗口是 fnOS 桌面里的 iframe，承载页把外网 URL **再套一层 iframe**
+    #     ⇒ 外层框的 ancestor 链已有桌面这一层 ⇒ 外网应用若声明
+    #       X-Frame-Options: DENY / CSP frame-ancestors 'none'
+    #     就会拒绝被内嵌 ⇒ iframe 永远停在 about:blank ⇒ 打不开。
+    #   实测：trackferry 两个头都有；openlist / pansou / tv 都没有 ⇒ 只有它坏。
+    #   ⇒ 探测到禁止内嵌 ⇒ 壳切成「顶层跳转」模式（与内网同一条路径）。
+    _ext_mode = "embed"
+    if _ext_url:
+        _embed_ok, _embed_reason = probe_external_embeddable(_ext_url)
+        if _embed_ok:
+            steps.append("外网 URL 内嵌检查：允许被 iframe 内嵌")
+        else:
+            _ext_mode = "top"
+            steps.append("外网 URL 内嵌检查：⚠️ 禁止被 iframe 内嵌（%s）"
+                         % _embed_reason)
+            steps.append("→ 该应用将改为**顶层跳转**打开（否则窗口会一直白屏）")
+
     # 🔴🔴🔴 v1.2.8：内网地址白名单（供承载页判断「内网还是外网」）。
     #   为什么需要：承载页只读 location.hostname ⇒ 若老板用**内网域名**
     #   （如 nas.192.168.1.10 / fnos-nas.local / 企业 mDNS 名）访问，
@@ -3546,7 +3706,8 @@ def publish_to_desktop(container_name, title=None, port=None,
                               mode=_mode,
                               entry_path=_labels["path"] or "/",
                               external_url=_ext_url,
-                              lan_hosts=_lan_hosts)
+                              lan_hosts=_lan_hosts,
+                              ext_mode=_ext_mode)
     steps.append("生成安装包：%s" % msg)
     if asset_version:
         steps.append("资产版本号：%s（静态资源 URL 追加 ?v=，强制回源）"
