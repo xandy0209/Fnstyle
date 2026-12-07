@@ -131,6 +131,23 @@ ok("desktop_entry.py 提供 repair_entry_open_type()",
 ok("repair_entry_open_type 默认目标值是 ENTRY_TYPE_URL",
    re.search(r"def repair_entry_open_type\([^)]*\)", de_code) is not None
    and "ENTRY_TYPE_URL" in de_code)
+# 🔴 v1.2.15 收窄：直连壳前缀常量必须与 docker_desktop.PKG_PREFIX 一致
+ok("desktop_entry.py 定义了 DIRECT_SHELL_PREFIX 常量",
+   "DIRECT_SHELL_PREFIX" in de_code)
+_m_pfx_de = re.search(r'DIRECT_SHELL_PREFIX\s*=\s*"([^"]+)"', de_code)
+_m_pfx_dd = re.search(r'PKG_PREFIX\s*=\s*"([^"]+)"', dd_code)
+ok("两个文件里的直连壳前缀常量值一致（防漂移）",
+   bool(_m_pfx_de) and bool(_m_pfx_dd)
+   and _m_pfx_de.group(1) == _m_pfx_dd.group(1),
+   "desktop_entry=%r docker_desktop=%r"
+   % (_m_pfx_de.group(1) if _m_pfx_de else None,
+      _m_pfx_dd.group(1) if _m_pfx_dd else None))
+ok("前缀值是 fnstyle-dk-（只覆盖直连型壳，不含官方 trim.*）",
+   bool(_m_pfx_de) and _m_pfx_de.group(1) == "fnstyle-dk-",
+   _m_pfx_de.group(1) if _m_pfx_de else None)
+ok("desktop_entry.py 里没有把官方应用前缀（trim.）写进自愈范围",
+   "trim." not in (re.search(r"DIRECT_SHELL_PREFIX[^\n]*", de_code).group(0)
+                   if "DIRECT_SHELL_PREFIX" in de_code else ""))
 
 # ---------------------------------------------------------------- B
 print("\n【B】shell_needs_refresh 有第二道闸门（校验 entry.open_type）")
@@ -253,6 +270,37 @@ try:
         s3 = upd3[0]["sql"]
         ok("反向验证：IS DISTINCT FROM 保证已是 url 的行不被 UPDATE",
            "IS DISTINCT FROM 'url'" in s3, s3[:200])
+    # ⑤ 🔴 v1.2.15 收窄：默认**不得整表刷**（会破坏 fnOS 官方应用）
+    captured.clear()
+    de.repair_entry_open_type()
+    upd5 = [c for c in captured if "UPDATE entry" in c.get("sql", "")]
+    if upd5:
+        s5 = upd5[0]["sql"]
+        ok("默认路径带上 app_name LIKE 'fnstyle-dk-%'（只动直连型壳）",
+           "app_name LIKE 'fnstyle-dk-%'" in s5, s5[:220])
+        ok("默认路径不整表刷（SQL 里没有裸的 WHERE open_type 单条件）",
+           s5.count("WHERE") == 1 and "IS DISTINCT FROM" in s5
+           and "app_name LIKE" in s5, s5[:220])
+
+    # ⑥ 显式 scope='all' 才允许整表刷（仅供人工兜底用）
+    captured.clear()
+    de.repair_entry_open_type(scope="all")
+    upd6 = [c for c in captured if "UPDATE entry" in c.get("sql", "")]
+    if upd6:
+        s6 = upd6[0]["sql"]
+        ok("scope='all' 时不强制加 LIKE（人工兜底通道存在）",
+           "app_name LIKE" not in s6, s6[:220])
+
+    # ⑦ 指定 appname ⇒ 不受 scope 限制（精确指定优先）
+    captured.clear()
+    de.repair_entry_open_type(appname="fnstyle-dk-openlist")
+    upd7 = [c for c in captured if "UPDATE entry" in c.get("sql", "")]
+    if upd7:
+        s7 = upd7[0]["sql"]
+        ok("指定 appname 时用精确匹配而不是 LIKE",
+           "app_name = 'fnstyle-dk-openlist'" in s7
+           and "app_name LIKE" not in s7, s7[:220])
+
 except Exception as e:
     ok("打桩执行 repair_entry_open_type()", False, repr(e))
 

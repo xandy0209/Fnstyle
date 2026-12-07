@@ -117,6 +117,30 @@ ENTRY_TYPE_URL = "url"
 APP_TYPE_INSTALLED = "installed"
 STATE_RUNNING = "running"
 
+# 🔴🔴🔴🔴🔴 v1.2.15：直连型壳应用的包名前缀（与 docker_desktop.PKG_PREFIX 一致）。
+#
+# 【为什么必须有这个前缀】
+#   entry 表里同时住着三类应用，**只有第一类**允许被自愈改 open_type：
+#     ① 本类 `fnstyle-dk-<容器名>` —— 直连型壳（trackferry/openlist/...）
+#        ⇒ 必须 open_type=url（否则桌面点图标会建 iframe 应用窗口，
+#          承载页在 iframe 内打开 XFO DENY 页面 ⇒ 跳出 iframe ⇒ 桌面被顶掉）
+#     ② fnOS 官方应用 `trim.*` / `privatebook` / `fnmedia-ext`
+#        ⇒ open_type 是官方定的（open / url / iframe 各有语义）
+#        ⇒ **绝不能动**，动了会破坏官方应用的打开方式
+#     ③ FnStyle 主应用 `fnstyle`
+#        ⇒ 本来就该是 iframe（主应用是 fnOS 应用窗口，不是桌面快捷方式）
+#        ⇒ **绝不能动**
+#
+# 【实机证据（老板 NAS，2026-12-07，21 个 entry 全表）】
+#     source=built-in        9 个  type=open   ← 官方内置，不能动
+#     source=trim.app-center 12 个 type=url×4 / iframe×8
+#        其中 iframe×8 = 官方第三方 3 个（trim.text-editor / privatebook /
+#        fnmedia-ext）+ FnStyle 主应用 1 个 + **直连壳 4 个**（这 4 个才是要改的）
+#
+# ⚠️ **绝不能写成全表刷**（v1.2.15 初版就是这么写的 ⇒ 必须修）：
+#    全表刷会把官方 9 个 open + 3 个 iframe 全刷成 url ⇒ 破坏 fnOS 桌面。
+DIRECT_SHELL_PREFIX = "fnstyle-dk-"
+
 # 桌面 sort 起点 —— 内置 0~8、官方 10~70、老板自己的壳应用 90~120
 #   → 我们从 200 起，避免与既有条目撞车
 DESKTOP_SORT_BASE = 200
@@ -273,7 +297,8 @@ def _entry_exists(appname, service_name=None):
     return (rows[0][0] if rows else None), ""
 
 
-def repair_entry_open_type(appname=None, service_name=None, want=None):
+def repair_entry_open_type(appname=None, service_name=None, want=None,
+                           scope=None):
     """把 trim_sac.entry 里 **open_type 不是 url** 的行刷成 url。
 
     🔴🔴🔴 v1.2.15 新增（配套规则 92.12）—— 这是 v1.2.14 的**第三个致命缺口**的补丁。
@@ -291,20 +316,31 @@ def repair_entry_open_type(appname=None, service_name=None, want=None):
        **不卸载重装壳**（重装会经 appcenter-cli uninstall 重置桌面布局
        ⇒ 老板的图标全没了 —— 这是 v1.2.4 踩过的坑，绝不能重演）。
 
+    ⚠️⚠️⚠️ **默认只作用于直连型壳（app_name LIKE 'fnstyle-dk-%'）**。
+       **绝不整表刷** —— entry 表里还有 fnOS 官方应用（trim.* / privatebook /
+       fnmedia-ext，open_type 是官方定的）和 FnStyle 主应用（本来就该是 iframe）
+       ⇒ 整表刷会把它们全刷成 url ⇒ **破坏 fnOS 桌面**。
+       （v1.2.15 初版就是整表刷 ⇒ 靠本函数的 scope 收窄修正。）
+
     参数：
-      appname      —— 指定应用名；None ⇒ 全表刷（升级自愈路径）
+      appname      —— 指定应用名；None ⇒ 走 scope 规则
       service_name —— 指定 entryName；None ⇒ 只按 app_name 匹配
       want         —— 目标 open_type（默认 "url"）
+      scope        —— 范围控制：
+                     "direct"（默认）⇒ 只刷 app_name LIKE 'fnstyle-dk-%'
+                     "all"            ⇒ 整表刷（**危险**，仅显式调用时用）
 
     返回 dict：{ok, repaired, error}
     """
     target = want or ENTRY_TYPE_URL
     where = ["open_type IS DISTINCT FROM %s" % _q(target)]
-    args = [_q(target)]
     if appname:
         where.append("app_name = %s" % _q(appname))
         if service_name:
             where.append("service_name = %s" % _q(service_name))
+    elif (scope or "direct") != "all":
+        # ⚠️ 默认路径：只动直连型壳，官方应用与主应用一律不碰
+        where.append("app_name LIKE %s" % _q(DIRECT_SHELL_PREFIX + "%"))
     sql = ("UPDATE entry SET open_type=%s, updated_at=NOW() WHERE %s;"
            % (_q(target), " AND ".join(where)))
     rc, out, err = _psql(TRIM_SAC_DB, sql)
