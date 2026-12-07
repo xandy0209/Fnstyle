@@ -1,11 +1,11 @@
 {
   "version": "1.2.16",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.15_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.15_all.fpk",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.16_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.16/fnstyle_1.2.16_all.fpk",
   "changelog": "1.2.16：收窄 entry.open_type 自愈范围，修复 v1.2.15 初版的破坏性缺陷。① 根因 —— v1.2.15 的 repair_entry_open_type() 无参调用即整表刷，而 entry 表里同时住着三类应用：①直连型壳 fnstyle-dk-*（该刷成 url）②fnOS 官方应用 trim.* / privatebook / fnmedia-ext（open_type 是官方定的，绝不能动）③FnStyle 主应用 fnstyle（本就该是 iframe）⇒ 整表刷会把官方 9 个 open + 3 个 iframe 全刷成 url ⇒ 破坏 fnOS 桌面本身。② 修复 —— 默认范围收窄为 app_name LIKE 'fnstyle-dk-%'（只动直连型壳）；新增 DIRECT_SHELL_PREFIX 常量并与 docker_desktop.PKG_PREFIX 保持一致；指定 appname 时走精确匹配；保留 scope='all' 作为人工兜底通道。③ 实机依据 —— 老板 NAS 全表 21 个 entry：source=built-in 9 个 type=open、source=trim.app-center 12 个（url×4 / iframe×8），其中 iframe×8 = 官方第三方 3 个 + FnStyle 主应用 1 个 + 直连壳 4 个，只有最后这 4 个该改。④ 验证 —— verify_entry_open_type.py 扩到 40 项断言（新增 8 项范围收窄断言，含「默认不得整表刷」「前缀常量两处不漂移」），全量回归 45/45 通过。",
-  "sha256": "89b6dd6837bf7070c6bc3e2996a0cda15406cb6988c12d6298bc69c0dc83627b",
-  "size": 1680695,
-  "md5": "2b66712892435af94f460ff1bacb4d9b",
-  "releaseDate": "2026-12-07T07:45:04Z",
-  "publishedAt": "2026-12-07T07:45:04Z"
+  "sha256": "421f3d6571092690da9aa839dd5740ca1a8e0df4ebcb3ec04749c1aba1e14b5c",
+  "size": 1681611,
+  "md5": "679f8609d0f632e60945c5420e1283b2",
+  "releaseDate": "2026-12-07T07:53:26Z",
+  "publishedAt": "2026-12-07T07:53:26Z"
 }
