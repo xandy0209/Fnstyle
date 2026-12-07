@@ -1,11 +1,11 @@
 {
-  "version": "1.2.11",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.11/fnstyle_1.2.11_all.fpk",
+  "version": "1.2.12",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.12/fnstyle_1.2.12_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.11/fnstyle_1.2.11_all.fpk",
-  "changelog": "1.2.11：修复桌面容器应用窗口标题栏「刷新 / 新标签页」按钮的三个问题。① 内网点击按钮完全没反应 —— 根因是按钮的事件委托虽然挂在桌面文档上，但监听函数是在承载页（iframe）环境里创建的；内网访问时承载页会整页跳转到容器地址，该环境随之销毁，浏览器会连带丢弃由它注册的监听器，于是按钮看着在、点了没动静。现改为把委托脚本交给桌面环境执行，桌面环境不会销毁，监听器始终有效；同时用环境身份令牌判重，必要时重新注册。② 外网点击「刷新」会刷新整个浏览器页面 —— 根因是刷新动作调用的是桌面顶层页面的重载，把整个 fnOS 桌面一起刷掉了。现改为只重新载入当前窗口自身的内容，桌面其余部分不受影响。③ 「刷新」的兜底路径也改为只重载当前窗口内容，找不到对应窗口时才退回重载承载页自身，不会再刷新整个桌面。",
-  "sha256": "e5a50cb0acb600954d89c3cd0ae98b224a7c734a2d90d848d9e95ed30cb0bd1d",
-  "size": 1672940,
-  "md5": "6e6eda228b199e95f43db77789e2165c",
-  "releaseDate": "2026-12-06T15:35:04Z",
-  "publishedAt": "2026-12-06T15:35:04Z"
+  "changelog": "1.2.12：修复「Docker 应用发布到桌面后，部分应用图标点不开」问题。① 根因 —— 外网访问时，承载页会把老板录入的外网 URL 再套一层 iframe；而外网应用若在响应头声明了 X-Frame-Options: DENY 或 CSP frame-ancestors 'none'，浏览器就会拒绝把它放进 iframe，窗口永远停在空白。实测 TrackFerry（music.mynas.dpdns.org:5418）正好带这两条响应头，而 OpenList / PanSou / LunaTV 都不带 —— 所以只有 TrackFerry 打不开。② 修复 —— 发布时由服务端探测该外网 URL 是否允许被内嵌；若禁止内嵌，则该应用的桌面入口改为「顶层跳转」打开（与内网直连同一条路径），并同样遵循先注入标题栏按钮、后跳转的顺序，保证「刷新 / 新标签页」按钮照常可用。③ 探测失败时按「允许内嵌」处理，不影响任何原本正常的应用。",
+  "sha256": "0c1b65370d32a936f7223ebe31c7913e6f31d628e5b21c5a3dc8963252382f33",
+  "size": 1675467,
+  "md5": "89b950a62bffed97457010e3e98d5961",
+  "releaseDate": "2026-12-07T03:30:38Z",
+  "publishedAt": "2026-12-07T03:30:38Z"
 }
