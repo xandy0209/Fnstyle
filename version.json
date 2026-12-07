@@ -1,7 +1,7 @@
 {
   "version": "1.2.12",
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.12/fnstyle_1.2.12_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.11/fnstyle_1.2.11_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.12/fnstyle_1.2.12_all.fpk",
   "changelog": "1.2.12：修复「Docker 应用发布到桌面后，部分应用图标点不开」问题。① 根因 —— 外网访问时，承载页会把老板录入的外网 URL 再套一层 iframe；而外网应用若在响应头声明了 X-Frame-Options: DENY 或 CSP frame-ancestors 'none'，浏览器就会拒绝把它放进 iframe，窗口永远停在空白。实测 TrackFerry（music.mynas.dpdns.org:5418）正好带这两条响应头，而 OpenList / PanSou / LunaTV 都不带 —— 所以只有 TrackFerry 打不开。② 修复 —— 发布时由服务端探测该外网 URL 是否允许被内嵌；若禁止内嵌，则该应用的桌面入口改为「顶层跳转」打开（与内网直连同一条路径），并同样遵循先注入标题栏按钮、后跳转的顺序，保证「刷新 / 新标签页」按钮照常可用。③ 探测失败时按「允许内嵌」处理，不影响任何原本正常的应用。",
   "sha256": "0c1b65370d32a936f7223ebe31c7913e6f31d628e5b21c5a3dc8963252382f33",
   "size": 1675467,
