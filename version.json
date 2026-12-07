@@ -3,9 +3,9 @@
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.15/fnstyle_1.2.15_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.15/fnstyle_1.2.15_all.fpk",
   "changelog": "1.2.15：修复「1.2.14 升级后桌面点图标依旧把整个桌面顶掉」问题。① 根因 —— 1.2.14 已把桌面入口 open_type 改成 url，但升级自动闭环只比「壳版本标记」，老板自己重发过壳（壳版本已是当前版本）时闸门恒判「已是最新」⇒ 不重发 ⇒ entry.open_type 永远停在 iframe ⇒ 桌面依旧建 iframe 应用窗口 ⇒ 承载页在 iframe 内打开 X-Frame-Options: DENY 的 TrackFerry ⇒ 只能跳出 iframe ⇒ 整个桌面被替换（与 1.2.13 症状完全一致）。② 修复 —— 新增 entry.open_type 自愈：直接 UPDATE trim_sac.entry 的 open_type 为 url（判据用 IS DISTINCT FROM，幂等且不误伤已是 url 的行），不卸载重装壳（重装会经 appcenter-cli uninstall 重置桌面布局、老板图标全没）；版本闸门新增第二道校验（仅在批量刷新路径启用，交互式发布语义不变）；post_upgrade.sh 升级自愈同步调用该修复。③ 附带 —— 修正 app/ui/index.cgi 里遗漏的版本号常量（1.2.13 ⇒ 1.2.15），版本号 6 处现已完全一致。④ 验证 —— 新增 verify/verify_entry_open_type.py（32 项断言，含反向验证：不得为刷 open_type 而重装壳），全量回归无回归。",
-  "sha256": "8906abaf34933cf536aa4f615fdc4175c3e4d69850e8ed7faa71d529160cd0d0",
-  "size": 1678295,
-  "md5": "fbd73649735732e1a13901a8fff4ed4c",
-  "releaseDate": "2026-12-07T06:46:42Z",
-  "publishedAt": "2026-12-07T06:46:42Z"
+  "sha256": "89b6dd6837bf7070c6bc3e2996a0cda15406cb6988c12d6298bc69c0dc83627b",
+  "size": 1680695,
+  "md5": "2b66712892435af94f460ff1bacb4d9b",
+  "releaseDate": "2026-12-07T07:45:04Z",
+  "publishedAt": "2026-12-07T07:45:04Z"
 }
