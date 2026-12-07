@@ -3,9 +3,9 @@
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.13/fnstyle_1.2.13_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.13/fnstyle_1.2.13_all.fpk",
   "changelog": "1.2.13：修复「1.2.12 升级后 TrackFerry 桌面图标仍打不开」问题。① 根因 —— 1.2.12 把 location.replace 当成「顶层跳转」，但桌面承载页本身就在 fnOS 桌面的 iframe 里，location.replace 只导航这个 iframe 自己，顶层 URL 并未改变，TrackFerry 依旧被套在 iframe 里 ⇒ X-Frame-Options: DENY 照样拒绝 ⇒ 窗口依旧白屏。② 修复 —— 新增 escapeToTop()：优先调用 fnOS 桌面官方 API window.trimDesktop.openApp 在桌面窗口内打开目标 URL，不可用时回退 window.top.location.replace 真正跳出 iframe；内网直连同样改用该函数（实测内网 192.168.5.8:18561 也带 X-Frame-Options: DENY，此前一并失效）。③ 验证 —— 用真实 TrackFerry 与真实承载页在「桌面 iframe」结构下做三场景对照：1.2.12 旧实现仍被拒，1.2.13 两种路径均成功渲染 TrackFerry 登录页。",
-  "sha256": "0c1b65370d32a936f7223ebe31c7913e6f31d628e5b21c5a3dc8963252382f33",
-  "size": 1675467,
-  "md5": "89b950a62bffed97457010e3e98d5961",
-  "releaseDate": "2026-12-07T03:30:38Z",
-  "publishedAt": "2026-12-07T03:30:38Z"
+  "sha256": "4fe9431ee7466508154505bb0ef55e6f744fcec39bf19ea33d58a14b22b13a9f",
+  "size": 1676014,
+  "md5": "6cfbbf88d88ba012d101cb1da83c62c7",
+  "releaseDate": "2026-12-07T04:29:06Z",
+  "publishedAt": "2026-12-07T04:29:06Z"
 }
