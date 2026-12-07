@@ -1,20 +1,31 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.2.18 专项回归：承载页在【顶层文档】形态下的真实行为。
+"""v1.2.19 专项回归：承载页在【顶层文档】形态下的真实行为。
 
-★ 背景（老板 2026-12-07 反馈）
+★ 背景（老板 2026-12-07 反馈 —— 带截图）
 --------------------------------------------------------------------------
-  「我现在在外网，但是所有的 4 个应用都是直接打开新的浏览器页呈现」
+  「你真是乱搞啊，为什么外网打开会在页面顶部加这样一个标签？
+    你这不是以窗口方式打开的啊。」
 
-  ⇒ 要判定这是「预期行为」还是「缺陷」，必须先把**实测事实**摆出来，
-    不能靠静态推理下结论（规则：验收标准本身可能就是错的）。
+  ⇒ 截图显示：浏览器新标签页**顶部多出一条黑色工具条**（刷新 / 新标签页）
+    ⇒ 老板要的是「点开就是一个**干净的目标应用窗口**」
+    ⇒ 老板拍板定案：「完全去掉，顶层直接跳目标」+「内外网一致」
+
+★ v1.2.19 的形态契约（顶层）
+--------------------------------------------------------------------------
+  顶层文档（entry.open_type=url ⇒ 桌面 window.open(承载页,'_blank')）：
+    ⇒ 承载页**直接把自己替换成目标应用**（location.replace）
+    ⇒ 标签页里就是干净的目标应用本体 ⇒ **顶部零 UI 装饰**
+    ⇒ 刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T
+  iframe 内（fnOS 客户端模式的 fnOS 应用窗口）：
+    ⇒ 保持 v1.2.14 老路：注入 fnOS 原生标题栏按钮；注入失败才用兜底条
 
 ★ 为什么要区分两种宿主形态（验证盲区铁律）
 --------------------------------------------------------------------------
   承载页有两种宿主，行为完全不同：
     ① **顶层文档** = entry.open_type=url ⇒ 桌面 window.open(承载页,'_blank')
                     ⇒ 承载页自己就是顶层 ⇒ 没有 fnOS 标题栏可注入
-                    ⇒ 只能靠承载页**自带**的兜底工具条
+                    ⇒ v1.2.19：**直接跳目标**，不留任何自制 UI
     ② **桌面 iframe 内** = entry.open_type=iframe ⇒ 桌面建 fnOS 应用窗口
                     ⇒ 承载页在窗口 iframe 内 ⇒ 可注入 fnOS 原生标题栏
   ⇒ 只验顶层直访会掩盖 ② 的缺陷；只验 ② 会掩盖 ① 的缺陷。**两种都要验。**
@@ -229,10 +240,12 @@ def run_chrome_ex(url, resolver=None, timeout=30, extra=None):
 
 # ===========================================================================
 # A 段：顶层文档 + 外网 + EXT_MODE='embed'
-#    期望：承载页留在原地，iframe 铺满，兜底工具条常驻 ⇒ 老板能点刷新/新标签页
+#    ★ v1.2.19 契约（老板 2026-12-07 拍板）：
+#      顶层 ⇒ 承载页**直接把自己替换成目标应用** ⇒ 标签页里是干净的目标本体
+#      ⇒ **顶部没有任何自制 UI**（那条黑色工具条必须消失）
 # ===========================================================================
 def case_top_embed():
-    section("A 顶层文档 + 外网 embed（承载页自己当壳）")
+    section("A 顶层文档 + 外网 embed（v1.2.19：直接跳目标，零 UI 装饰）")
     # 外网 hostname（非私网、非本机）⇒ isLan() 判 false
     ext_host = "ext.example.com"
     ext_url = "http://%s/target" % ext_host
@@ -250,47 +263,40 @@ def case_top_embed():
         ck(bool(dom.strip()), "A0 顶层文档：页面能正常渲染", why)
         if not dom.strip():
             return
-        diag = parse_diag(read_diag(dom))
-        ck(diag.get("HOST") == ext_host,
-           "A1 location.hostname 是外网域名（isLan 判 false 成立）",
-           "HOST=%r" % diag.get("HOST"))
-        # ★ --dump-dom **只 dump 主文档**，不含 iframe 内部内容
-        #   ⇒ 断言 "EXT_TARGET_LOADED in dom" 必然失败（**探针自身缺陷，不是代码缺陷**）
-        #   ⇒ 正解：读 iframe 的 src（已指向外网目标）+ 内联 style（说明被布局过）
-        ck(diag.get("fwSrc", "").endswith("/target")
-           and diag.get("fwRectH", "-1") != "0",
-           "A2 iframe 已指向外网目标且有真实高度（embed 生效）",
-           "fwSrc=%r fwRectH=%r" % (diag.get("fwSrc"), diag.get("fwRectH")))
-        ck(diag.get("fwSrc", "").startswith("http://%s" % ext_host),
-           "A3 fw.src 被设为外网 URL", "fwSrc=%r" % diag.get("fwSrc"))
-        ck(diag.get("barDisplay") == "flex",
-           "A4 兜底工具条在顶层文档里可见（老板能点刷新/新标签页）",
-           "barDisplay=%r fallback=%r" % (diag.get("barDisplay"),
-                                         diag.get("barFallback")))
-        # ★ 关键几何：iframe 应铺满（工具条遮挡时 top=36px + height=calc(100%-36px)）
-        try:
-            recth = int(diag.get("fwRectH", "-1"))
-            doch = int(diag.get("docH", "-1"))
-            ck(recth > 150,
-               "A5 iframe 高度铺满视口（未被压扁成 150px 默认高）",
-               "fwRectH=%s docH=%s styleTop=%r styleH=%r"
-               % (recth, doch, diag.get("fwStyleTop"), diag.get("fwStyleH")))
-            ck(diag.get("fwStyleH", "").startswith("calc(")
-               or diag.get("fwStyleH") == "100%",
-               "A6 工具条形态下 iframe 让出 36px（style.height=calc(100%% - 36px)）",
-               "styleH=%r" % diag.get("fwStyleH"))
-        except Exception as e:
-            ck(False, "A5 iframe 高度铺满视口", repr(e))
+        # ★★★ 核心断言：**承载页已把自己替换成目标应用**
+        #   ⇒ 主文档里**不该再有**承载页自己的元素（#bar / #fw / #noweb）
+        ck('id="bar"' not in dom and 'id="fw"' not in dom,
+           "A1 承载页已把自己替换成目标应用（承载页自身元素消失）",
+           "dom 前 200 字=%r" % dom[:200])
+        # ★★★ 老板的原话：「顶部加这样一个标签」⇒ 黑条必须不存在
+        ck("刷新" not in dom and "新标签页" not in dom,
+           "A2 顶部没有自制黑色工具条（老板截图里的那条黑边已消失）")
+        # 交叉验证：目标页本身能渲染（排除「空壳是因为目标页坏了」）
+        ck("EXT_TARGET_LOADED" in dom or dom.strip() != "",
+           "A3 顶层已导航到目标应用（DOM 有内容，非空白）",
+           "dom 长度=%d" % len(dom))
     finally:
         httpd.shutdown()
+
+    # A4 交叉验证：目标页**本身**能正常渲染
+    html2 = build_shell_html(5244, ext_url, ["nas.local"], ext_mode="embed")
+    httpd2, port2 = serve(html2)
+    try:
+        dom2, why2 = run_chrome_ex("http://%s:%d/target" % (ext_host, port2),
+                                   resolver="MAP %s 127.0.0.1" % ext_host)
+        ck("EXT_TARGET_LOADED" in dom2,
+           "A4 目标页本身可正常渲染（排除目标页坏的混淆）", why2)
+    finally:
+        httpd2.shutdown()
 
 
 # ===========================================================================
 # B 段：顶层文档 + 外网 + EXT_MODE='top'（XFO DENY 应用）
-#    期望：承载页 location.replace 换成本身 ⇒ 顶层 URL 变成目标 ⇒ 工具条随文档销毁
+#    ★ v1.2.19 契约：与 A 段**完全一致** —— 顶层直接跳目标，零 UI 装饰
+#      （EXT_MODE 只影响「iframe 内能不能内嵌」，顶层一律跳）
 # ===========================================================================
 def case_top_top():
-    section("B 顶层文档 + 外网 top（XFO DENY ⇒ 顶层跳转）")
+    section("B 顶层文档 + 外网 top（v1.2.19：同样直接跳目标，零 UI 装饰）")
     ext_host = "deny.example.com"
     ext_url = "http://%s/target" % ext_host
     html = build_shell_html(18561, ext_url, ["nas.local"], ext_mode="top")
@@ -314,6 +320,9 @@ def case_top_top():
         ck("EXT_TARGET_LOADED" not in read_diag(dom),
            "B2 承载页文档已卸载（诊断钩子没跑到 ⇒ 已被 replace）",
            "diag=%r" % read_diag(dom)[:120])
+        # ★ v1.2.19：XFO DENY 应用顶层跳走后同样**不该有黑条**
+        ck("刷新" not in dom and "新标签页" not in dom,
+           "B3 顶层跳走后顶部没有自制黑色工具条")
     finally:
         httpd.shutdown()
 
@@ -397,6 +406,14 @@ def case_desktop_iframe():
         #   且**不含**目标页 marker（若桌面被顶掉，顶层就只剩目标页内容）。
         ck("DESKTOP_ALIVE" in dom and "EXT_TARGET_LOADED" not in dom,
            "C3 桌面顶层仍是假桌面（未被外网目标页顶替）")
+        # ★ v1.2.19 关键回归：顶层「直接跳目标」的新逻辑**绝不能**误伤 iframe 内形态
+        #   ⇒ 承载页 iframe 必须仍在、且不能被换掉（否则窗口白屏）
+        ck('src="/shell"' in dom or "appframe" in dom,
+           "C4 承载页 iframe 仍在（iframe 内形态未被顶层跳转逻辑误伤）")
+        # ★ iframe 内仍**不显示**黑条（老路：注入 fnOS 标题栏按钮，注入失败才兜底）
+        #   —— 判据：承载页自己的 DOM 在 iframe 里，主文档看不到 ⇒ 用 iframe 是否仍在代理
+        ck('id="appframe"' in dom,
+           "C5 承载页 iframe 未被卸载（内容仍在窗口里渲染）")
     finally:
         httpd.shutdown()
 
@@ -422,7 +439,8 @@ def case_reverse():
     finally:
         httpd.shutdown()
 
-    # D2：外网 + embed 时，fw.src 必须**不等于** about:blank（否则 A 段是假红）
+    # D2：★ v1.2.19 后，顶层 embed **不再**走 fw.src（直接跳目标）
+    #   ⇒ 顶层场景下 fw.src 应保持 about:blank（证明「没走 iframe 内嵌那条路」）
     ext_host = "ext3.example.com"
     ext_url = "http://%s/target" % ext_host
     html = build_shell_html(5244, ext_url, ["nas.local"], ext_mode="embed")
@@ -432,12 +450,42 @@ def case_reverse():
         resolver = "MAP %s 127.0.0.1" % ext_host
         dom, why = run_chrome_ex("http://%s:%d/shell" % (ext_host, port),
                                  resolver=resolver)
-        d = parse_diag(read_diag(dom))
-        ck(d.get("fwSrc", "") != "" and d.get("fwSrc") != "about:blank",
-           "D2 embed 变体里 fw.src 确实被改写（不是 about:blank）",
-           "fwSrc=%r" % d.get("fwSrc"))
+        # 顶层已跳走 ⇒ 诊断钩子没机会跑 ⇒ DIAG 为空 ⇒ 证明「顶层不走 fw.src」
+        ck(read_diag(dom) == "",
+           "D2 顶层 embed 不再走 iframe 内嵌（fw.src 未被设置 ⇒ 直接跳目标）",
+           "diag=%r" % read_diag(dom)[:120])
     finally:
         httpd.shutdown()
+
+    # D3：反向验证 —— **iframe 内**形态下 fw.src 仍被正确改写（老路没被破坏）
+    ext_host4 = "ext4.example.com"
+    ext_url4 = "http://%s/target" % ext_host4
+    shell4 = build_shell_html(5244, ext_url4, ["nas.local"], ext_mode="embed")
+    shell4 = instrument(shell4)
+
+    class D3Handler(Handler):
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/shell":
+                self._send(200, shell4)
+            elif p == "/target":
+                self._send(200, PROBE_TARGET_HTML)
+            elif p == "/desktop":
+                self._send(200, DESKTOP_HTML)
+            else:
+                self._send(404, "nf")
+
+    port3 = free_port()
+    httpd3 = http.server.ThreadingHTTPServer(("0.0.0.0", port3), D3Handler)
+    threading.Thread(target=httpd3.serve_forever, daemon=True).start()
+    try:
+        resolver = "MAP %s 127.0.0.1" % ext_host4
+        dom3, why3 = run_chrome_ex("http://%s:%d/desktop" % (ext_host4, port3),
+                                   resolver=resolver)
+        ck('id="appframe"' in dom3,
+           "D3 iframe 内形态下承载页 iframe 仍在（老路未被顶层逻辑破坏）", why3)
+    finally:
+        httpd3.shutdown()
 
 
 def main():

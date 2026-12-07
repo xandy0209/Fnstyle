@@ -1,7 +1,7 @@
 {
-  "version": "1.2.18",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.18/fnstyle_1.2.18_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.18/fnstyle_1.2.18_all.fpk",
+  "version": "1.2.19",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.19/fnstyle_1.2.19_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.19/fnstyle_1.2.19_all.fpk",
   "changelog": "1.2.18：修掉「只刷 entry、没刷 app_service」的治标不治本缺陷，桌面点图标不再被 appcenter 覆盖回 iframe 内嵌。① 根因（实机铁证，老板 NAS 2026-12-07 17:46:03）—— v1.2.17 只把 trim_sac.entry.open_type 刷成 url，却没刷 appcenter.app_service.type，两侧不一致（app_service.type=iframe 是权威源，entry.open_type=url 是我们写的）；appcenter 下次同步就把 entry.open_type 整表覆盖回 iframe，实测 5 行（4 个壳 + 主应用）updated_at 完全同时（相差 10~20ms）⇒ 一次整表同步 ⇒ 老症状复发。② 修复 —— 新增 desktop_entry.repair_app_service_type() 与 get_app_service_type()，_wait_and_fix_open_type() 改为两侧同刷（先权威源 app_service.type，再 entry.open_type），修完重新读一次自证；register_desktop_entry 发布时同步写 app_service.type；refresh_published_shells 自愈与 cmd/post_upgrade.sh 升级路径同样刷两侧。③ 安全边界 —— 仍只按 service_name LIKE 'fnstyle-dk-%' 精确匹配直连壳，绝不整表刷、绝不碰 fnOS 官方应用与 FnStyle 主应用。④ 验证 —— 新增 verify/verify_app_service_type.py（30 项）与 verify/verify_shell_topdoc_behavior.py（17 项）全通过；全量回归 48/48 通过。",
   "sha256": "92315198f8c881d44c5db20a44a0660695513e153e0d6db5b54defdf82086b9e",
   "size": 1686430,
