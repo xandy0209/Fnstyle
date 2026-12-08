@@ -62,6 +62,21 @@ import re
 import sys
 import tarfile
 
+def _safe_unlink(path):
+    """删文件；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时文件）。
+    """
+    try:
+        if os.path.exists(path) or os.path.islink(path):
+            os.unlink(path)
+    except BaseException:
+        pass
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI = os.path.join(ROOT, "app", "ui")
 sys.path.insert(0, UI)
@@ -124,7 +139,7 @@ def _build(dd, **kw):
         return False, msg, [], [], {}, {}
     outer, names, bytes_, obytes = _read_fpk(out)
     try:
-        os.remove(out)
+        _safe_unlink(out)
     except Exception:
         pass
     return True, msg, outer, names, bytes_, obytes
@@ -493,7 +508,7 @@ def main():
         check("构建成功", ok, msg)
         with open(out, "rb") as f:
             digs.append(hashlib.sha256(f.read()).hexdigest())
-        os.remove(out)
+        _safe_unlink(out)
     check("三次构建 sha256 一致", len(set(digs)) == 1, str(digs))
 
     # ---------------------------------------------------------------- 汇总

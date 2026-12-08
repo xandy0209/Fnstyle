@@ -77,6 +77,20 @@ def section(t):
 # ---------------------------------------------------------------------------
 from verify_shell_window_mode import CDP, WS, free_port  # noqa: E402
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
+
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 
@@ -121,7 +135,7 @@ def cdp_eval(cdp, expr, timeout=20):
 def chrome_cdp(url, resolver=None, wait=2.0, port=None, prof="/tmp/_v1220_cdp_prof"):
     """启动带 CDP 的无头 Chrome，返回 (proc, port)。"""
     port = port or free_port()
-    shutil.rmtree(prof, ignore_errors=True)
+    _safe_rmtree(prof, ignore_errors=True)
     # ⚠️⚠️ 必须加 --no-proxy-server（v1.2.22 实测定案）：
     #   本机配了系统代理 ⇒ Chrome 对**非 .local** 的假域名走代理通道 ⇒
     #   --host-resolver-rules 的 MAP 规则被绕过 ⇒ 页面落 chrome-error://

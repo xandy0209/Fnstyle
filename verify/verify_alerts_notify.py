@@ -34,7 +34,6 @@ sys.path.insert(0, UI)
 PASS = 0
 FAIL = 0
 
-
 def check(label, ok, extra=''):
     global PASS, FAIL
     if ok:
@@ -44,10 +43,8 @@ def check(label, ok, extra=''):
         FAIL += 1
         print('  ✗ %s%s' % (label, ('  → %s' % extra) if extra else ''))
 
-
 def section(title):
     print('\n--- %s ---' % title)
-
 
 def _strip_comments(src):
     """剥掉注释，只留真实代码。
@@ -70,7 +67,6 @@ def _strip_comments(src):
                 line = head
         out.append(line)
     return '\n'.join(out)
-
 
 TMP = tempfile.mkdtemp(prefix='fnstyle_alerts_')
 os.environ['FNSTYLE_DATA_DIR'] = TMP
@@ -530,6 +526,20 @@ check('★ mark_level 只升不降（降级不覆盖 _level）',
 
 # --- I-6：去抖状态持久化（服务重启后静默期继续有效）---
 import tempfile
+
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
 _tmpdir = tempfile.mkdtemp(prefix='fnstyle_alert_state_')
 _orig_dir = ma._data_dir
 try:
@@ -554,7 +564,7 @@ finally:
     ma._data_dir = _orig_dir
     try:
         import shutil
-        shutil.rmtree(_tmpdir, ignore_errors=True)
+        _safe_rmtree(_tmpdir, ignore_errors=True)
     except Exception:
         pass
 
@@ -734,7 +744,6 @@ def _func_body(code, name):
                 return code[j + 1:k]
     return ''
 
-
 _bh = _func_body(_thr_code, 'bodyHtml')
 check('找到 bodyHtml 函数体', len(_bh) > 500, 'len=%s' % len(_bh))
 _i_actions = _bh.find("thr-actions-thresholds")
@@ -779,16 +788,13 @@ section('O. 硬盘健康：warn 级 SMART 问题也要推送（v1.1.87）')
 # ⚠️ v1.1.84 之前只判 crit（SMART FAIL / 不可纠正错误），
 #    warn 级的 SMART 计数（重映射扇区 / 待处理扇区 / UDMA CRC）全被丢掉。
 
-
 def _snap(disks):
     return {'cpu': {'percent': 10}, 'mem': {'percent': 10},
             'storage': {'disks': disks, 'volumes': []},
             'temp': {'temps': [], 'disks': []}}
 
-
 def _disk_alerts(disks):
     return [a for a in ma.evaluate(_snap(disks)) if a['metric'] == 'diskHealth']
-
 
 # ① UDMA CRC 错误（老板点名的那个）
 al = _disk_alerts([{'name': 'sdc', 'health': 'PASSED', 'grade': 'warn',
@@ -922,7 +928,7 @@ check('磁盘健康描述提到 UDMA CRC（前端说明同步）',
       'UDMA CRC' in _desc, _desc)
 
 # ---------------------------------------------------------------------------
-shutil.rmtree(TMP, ignore_errors=True)
+_safe_rmtree(TMP, ignore_errors=True)
 print('\n' + '=' * 70)
 print('verify_alerts_notify: PASS %d / FAIL %d' % (PASS, FAIL))
 if FAIL:

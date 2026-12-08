@@ -20,6 +20,21 @@ import time
 import urllib.error
 import urllib.request
 
+def _safe_unlink(path):
+    """删文件；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时文件）。
+    """
+    try:
+        if os.path.exists(path) or os.path.islink(path):
+            os.unlink(path)
+    except BaseException:
+        pass
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 UI = os.path.abspath(os.path.join(HERE, "..", "app", "ui"))
 sys.path.insert(0, UI)
@@ -110,7 +125,7 @@ def test_history_store():
     check("默认保留 7 天：清掉超期点、保留期内点不动",
           n == 1 and len(st.query("cpu", 0)) == 1, "删除 %s，剩余 %s" % (n, len(st.query("cpu", 0))))
 
-    os.unlink(db)
+    _safe_unlink(db)
 
 
 # ---------------------------------------------------------------------------

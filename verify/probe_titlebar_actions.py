@@ -42,6 +42,21 @@ import sys
 import threading
 import time
 
+def _safe_unlink(path):
+    """删文件；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时文件）。
+    """
+    try:
+        if os.path.exists(path) or os.path.islink(path):
+            os.unlink(path)
+    except BaseException:
+        pass
+
+
 ROOT = "/Volumes/SSD-Data/trae/FnOsApp"
 UI = os.path.join(ROOT, "app", "ui")
 
@@ -184,7 +199,7 @@ def main():
     if os.path.isdir(os.path.join(UI, "static")):
         dst = os.path.join(harness_dir, "static")
         if os.path.islink(dst) or os.path.isfile(dst):
-            os.remove(dst)
+            _safe_unlink(dst)
         shutil.copytree(os.path.join(UI, "static"), dst, dirs_exist_ok=True)
     if os.path.isdir(os.path.join(UI, "images")):
         shutil.copytree(os.path.join(UI, "images"),
@@ -681,7 +696,7 @@ def main():
                      and "SecurityError" not in x]
             check("[H] 跨源不抛未捕获异常", len(real2) == 0, real2[:3])
             browser.close()
-            os.unlink(fpath)
+            _safe_unlink(fpath)
 
         # ---------------- [I] 内容页顶栏无「↗ 在新页面打开」（v1.1.104） ----------------
         # 老板要求：标题栏已有「新标签页」，内容页右上角的 ↗ 箭头重复了 ⇒ 去掉

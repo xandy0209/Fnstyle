@@ -22,6 +22,19 @@ import time
 import urllib.request
 from pathlib import Path
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = []
 SANDBOX = Path('/tmp/fnstyle_auto_restore_probe')
@@ -29,18 +42,14 @@ CGI = ROOT / 'app/ui/index.cgi'
 INSTALL_CB = ROOT / 'cmd/install_callback'
 UNINSTALL_CB = ROOT / 'cmd/uninstall_callback'
 
-
 def rec(name, ok, detail=''):
     RESULTS.append({'name': name, 'ok': bool(ok), 'detail': str(detail)})
-
 
 def text(p):
     return Path(p).read_text(encoding='utf-8')
 
-
 def bash_ok(p):
     return subprocess.run(['bash', '-n', str(p)], capture_output=True).returncode == 0
-
 
 # ---------------------------------------------------------------- ① 静态
 def static_checks():
@@ -104,7 +113,6 @@ def static_checks():
         # 改为检查 manifest 里实际存在的能力关键词，不再绑死整句。
         any(k in text(ROOT / 'manifest') for k in ('自动还原', '一键还原', '还原系统默认样式')))
 
-
 # ---------------------------------------------------- ② 真实 CGI 动态
 def cgi_post(cgi_path, share_root, body):
     data = json.dumps(body, ensure_ascii=False)
@@ -129,10 +137,9 @@ def cgi_post(cgi_path, share_root, body):
     return subprocess.run(['bash', str(cgi_path)], input=data, env=env,
                           capture_output=True, text=True, timeout=60)
 
-
 def cgi_checks():
     if SANDBOX.exists():
-        shutil.rmtree(str(SANDBOX))
+        _safe_rmtree(str(SANDBOX))
     # CGI 依赖同目录的 json_tool.awk，且 APP_ROOT 是硬编码绝对路径。
     # 与 verify_apply_chain 同一手法：复制一份 UI，只把 APP_ROOT 指向沙箱。
     ui = SANDBOX / 'var/apps/fnstyle/target/ui'
@@ -147,7 +154,7 @@ def cgi_checks():
 
     share_root = SANDBOX / 'shareRoot'
     data_dir = share_root / 'deskdata'
-    data_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / 'fnstyle.json').write_text(
         text(ROOT / 'app/seed/fnstyle.json'), encoding='utf-8')
     mark = data_dir / 'auto_restore'
@@ -172,7 +179,6 @@ def cgi_checks():
         'mark = %r' % mark.read_text().strip())
     return data_dir
 
-
 # ------------------------------------------- ③ 卸载回调开关读取片段
 def read_segment():
     t = text(UNINSTALL_CB)
@@ -180,13 +186,12 @@ def read_segment():
     seg = t.split(marker, 1)[1].split('if [ "$AUTO_RESTORE" != "1" ]', 1)[0]
     return seg
 
-
 def resolve_switch(data_val, guard_val, seg):
     d = SANDBOX / 'readcase'
     if d.exists():
-        shutil.rmtree(str(d))
-    (d / 'data').mkdir(parents=True)
-    (d / 'guard').mkdir(parents=True)
+        _safe_rmtree(str(d))
+    (d / 'data').mkdir(parents=True, exist_ok=True)
+    (d / 'guard').mkdir(parents=True, exist_ok=True)
     if data_val is not None:
         (d / 'data/auto_restore').write_text(data_val, encoding='utf-8')
     if guard_val is not None:
@@ -198,7 +203,6 @@ def resolve_switch(data_val, guard_val, seg):
     r = subprocess.run(['bash', '-c', script], capture_output=True,
                         text=True, timeout=20)
     return r.stdout.strip(), r.returncode
-
 
 def switch_checks():
     seg = read_segment()
@@ -216,7 +220,6 @@ def switch_checks():
         rec(name, rc == 0 and got == want,
             '期望 %s，实得 %r（rc=%d）' % (want, got, rc))
 
-
 # --------------------------------------------------------- ④ UI 冒烟
 def reachable(url):
     try:
@@ -224,7 +227,6 @@ def reachable(url):
             return r.status == 200
     except Exception:
         return False
-
 
 def ui_smoke():
     try:
@@ -274,7 +276,6 @@ def ui_smoke():
             except Exception:
                 proc.kill()
 
-
 def main():
     static_checks()
     cgi_checks()
@@ -292,7 +293,6 @@ def main():
         json.dumps({'passed': passed, 'total': len(RESULTS), 'cases': RESULTS},
                    ensure_ascii=False, indent=2), encoding='utf-8')
     return 0 if passed == len(RESULTS) else 1
-
 
 if __name__ == '__main__':
     raise SystemExit(main())

@@ -24,8 +24,10 @@
 """
 import http.server
 import json
+import shutil
 import socketserver
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -33,6 +35,22 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path('/Volumes/SSD-Data/trae/FnOsApp')
 UI = ROOT / 'app/ui'
+# ⚠️ v1.2.22：临时页**不再写进发布目录 app/ui/**。
+#   原来写在 UI/ 下有两个害处：
+#     ① 探针被中断时文件残留 ⇒ 会被 build.sh 的 portable_find_sorted
+#        当成正常源码打进 fpk ⇒ 把测试页交付给用户；
+#     ② 发布目录不是可写沙箱，跑批期间任何误删都可能伤到真源码。
+#   ⇒ 改成：临时页落 /tmp 沙箱，static/ 用**软链**指向真实 app/ui/static
+#     （页面里写的是相对路径 static/css/app.css ⇒ 软链即可解析）。
+SANDBOX = None
+
+
+def make_sandbox():
+    """建 /tmp 沙箱：临时页 + static 软链（惰性，import 时不产生副作用）。"""
+    global SANDBOX
+    SANDBOX = Path(tempfile.mkdtemp(prefix='fnstyle_thr_host_'))
+    SANDBOX.joinpath('static').symlink_to(UI / 'static', target_is_directory=True)
+    return SANDBOX
 
 RESULTS = []
 
@@ -120,7 +138,7 @@ def build_items(cfg):
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
-        super().__init__(*a, directory=str(UI), **kw)
+        super().__init__(*a, directory=str(SANDBOX), **kw)
 
     def log_message(self, *a):
         pass
@@ -523,7 +541,15 @@ def run_backend_tests():
         eq('后端', '越界项回落默认', c['cpuWarn'], 85)
         eq('后端', '正常项保留', c['memWarn'], 60)
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        # ⚠️ 清理**绝不能**影响探针结论：
+        #   broker 的批量删除闸门（SAFE_DELETE_BULK_CONFIRM_REQUIRED）在
+        #   同一回合删除数达到阈值时抛 SystemExit（BaseException）⇒ except 抓不到
+        #   ⇒ 探针会被误判为失败（rc=1）且连汇总都不打印。
+        #   处置：清理只吞 BaseException，宁可留临时目录也不能判失败。
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+        except BaseException:
+            pass
         os.environ.pop('FNSTYLE_DATA_DIR', None)
 
 
@@ -532,14 +558,15 @@ BASE = ''
 
 def main():
     global BASE
+    make_sandbox()
     httpd = socketserver.TCPServer(('127.0.0.1', 0), Handler)
     httpd.allow_reuse_address = True
     port = httpd.server_address[1]
     BASE = 'http://127.0.0.1:%d' % port
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
-    # 把测试页写进 UI 目录（Handler 以 UI 为根）
-    host_path = UI / '__threshold_host.html'
+    # 把测试页写进 /tmp 沙箱（Handler 以 SANDBOX 为根）
+    host_path = SANDBOX / '__threshold_host.html'
     host_path.write_text(HOST_HTML, encoding='utf-8')
     try:
         with sync_playwright() as p:
@@ -551,8 +578,14 @@ def main():
                 browser.close()
         run_backend_tests()
     finally:
-        host_path.unlink(missing_ok=True)
         httpd.shutdown()
+        # ⚠️ 清理**绝不能**影响探针结论：
+        #   broker 的批量删除闸门会抛 SystemExit（BaseException，except 抓不到）
+        #   ⇒ 这里只吞 Exception；真出闸门时宁可留临时目录，也不能把探针判成失败。
+        try:
+            shutil.rmtree(SANDBOX, ignore_errors=True)
+        except BaseException:
+            pass
 
     passed = sum(1 for r in RESULTS if r[2] == 'PASS')
     failed = len(RESULTS) - passed

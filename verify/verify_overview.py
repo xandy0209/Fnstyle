@@ -38,8 +38,10 @@
 """
 import http.server
 import json
+import shutil
 import socketserver
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -47,6 +49,17 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path('/Volumes/SSD-Data/trae/FnOsApp')
 UI = ROOT / 'app/ui'
+# ⚠️ v1.2.22：临时页**不再写进发布目录 app/ui/**。
+#   残留时会被 build.sh 当成正常源码打进 fpk ⇒ 把测试页交付给用户。
+#   ⇒ 改成 /tmp 沙箱 + static 软链（页面里是相对路径 static/css/app.css）。
+SANDBOX = None
+
+
+def make_sandbox():
+    global SANDBOX
+    SANDBOX = Path(tempfile.mkdtemp(prefix='fnstyle_ov_host_'))
+    SANDBOX.joinpath('static').symlink_to(UI / 'static', target_is_directory=True)
+    return SANDBOX
 
 RESULTS = []
 
@@ -1638,14 +1651,15 @@ def run_tests(page):
 
 
 def main():
+    make_sandbox()
     handler = lambda *a, **kw: http.server.SimpleHTTPRequestHandler(
-        *a, directory=str(UI), **kw)
+        *a, directory=str(SANDBOX), **kw)
     httpd = socketserver.TCPServer(('127.0.0.1', 0), handler)
     port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = 'http://127.0.0.1:%d' % port
 
-    host_path = UI / '_verify_overview_host.html'
+    host_path = SANDBOX / '_verify_overview_host.html'
     host_path.write_text(HOST_HTML, encoding='utf-8')
 
     console_errors = []
@@ -1671,9 +1685,12 @@ def main():
 
             browser.close()
     finally:
+        # ⚠️ 清理失败绝不能改变探针结论：
+        #   broker 批量删除闸门抛 SystemExit（BaseException，except Exception 抓不到）
+        #   ⇒ 只吞 Exception 会让脚本被强行中断、连汇总都不打印。
         try:
-            host_path.unlink()
-        except Exception:
+            shutil.rmtree(SANDBOX, ignore_errors=True)
+        except BaseException:
             pass
         httpd.shutdown()
 

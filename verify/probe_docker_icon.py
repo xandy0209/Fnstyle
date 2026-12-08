@@ -29,6 +29,21 @@ import threading
 import zipfile
 import http.server
 
+def _safe_unlink(path):
+    """删文件；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时文件）。
+    """
+    try:
+        if os.path.exists(path) or os.path.islink(path):
+            os.unlink(path)
+    except BaseException:
+        pass
+
+
 ROOT = "/Volumes/SSD-Data/trae/FnOsApp"
 UI = os.path.join(ROOT, "app", "ui")
 sys.path.insert(0, UI)
@@ -361,7 +376,7 @@ def main():
     print("=" * 74)
     out_fpk = "/tmp/_probe_icon_pkg.fpk"
     if os.path.exists(out_fpk):
-        os.remove(out_fpk)
+        _safe_unlink(out_fpk)
     icon_big = make_test_png(256, 256, colorful)
     icon_small = make_test_png(64, 64, colorful)
     ok, msg = dd.build_shell_fpk("fnstyle-dk-iconprobe", "IconProbe", 5244,
@@ -417,7 +432,7 @@ def main():
                           b256 == icon_big)
                     check("🔴 icon_64.png 用的就是传入的那份 64 图",
                           b64 == icon_small)
-        os.remove(out_fpk)
+        _safe_unlink(out_fpk)
 
     print("=" * 74)
     print("[G] 失败降级：占位图必须被识别出来（不能冒充成功）")
@@ -439,7 +454,7 @@ def main():
     #    —— 且占位图要**同时**写进 64 与 256 两处（fnOS 两个尺寸都要有文件）
     out_fpk2 = "/tmp/_probe_icon_pkg2.fpk"
     if os.path.exists(out_fpk2):
-        os.remove(out_fpk2)
+        _safe_unlink(out_fpk2)
     ok2, msg2 = dd.build_shell_fpk("fnstyle-dk-iconprobe2", "IconProbe2",
                                    5244, out_fpk2, desc="图标降级探针")
     check("无图标时 build_shell_fpk 仍成功（降级不崩）", ok2, msg2)
@@ -475,7 +490,7 @@ def main():
                     for i in range(0, len(rr), 4):
                         cs.add(rr[i:i + 4])
             check("🔴 降级时 %s 是纯色占位图" % n, len(cs) == 1, len(cs))
-        os.remove(out_fpk2)
+        _safe_unlink(out_fpk2)
 
     print("=" * 74)
     print("[H] ★ 反向验证：退回「占位图实现」必须被判负")

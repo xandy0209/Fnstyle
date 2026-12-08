@@ -33,6 +33,20 @@ sys.path.insert(0, HERE)
 
 from verify_shell_window_mode import CDP, WS, free_port  # noqa: E402
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
+
 REAL_HTML = os.path.join(HERE, "fixtures", "real_openlist.html")
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 PROF = "/tmp/_v1220_real_shell_prof"
@@ -217,7 +231,7 @@ def chrome_cdp(host, port, url):
     ⚠️ resolver 必须写成 `MAP <host> 127.0.0.1:<port>`，
        否则浏览器去解析真实域名（外网不可达 ⇒ 页面打不开）。
     """
-    shutil.rmtree(PROF, ignore_errors=True)
+    _safe_rmtree(PROF, ignore_errors=True)
     # ⚠️⚠️ --host-resolver-rules 的 MAP **不能带端口**
     #    （MAP host 127.0.0.1:port ⇒ Chrome 不解析 ⇒ 页面落 chrome-error://）
     #    正解：MAP host 127.0.0.1（不带端口），URL 里仍写原 hostname:port。

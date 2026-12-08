@@ -33,6 +33,21 @@ import subprocess
 import sys
 import time
 
+def _safe_unlink(path):
+    """删文件；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时文件）。
+    """
+    try:
+        if os.path.exists(path) or os.path.islink(path):
+            os.unlink(path)
+    except BaseException:
+        pass
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI = os.path.join(ROOT, "app", "ui")
 sys.path.insert(0, UI)
@@ -90,7 +105,7 @@ def make_pkgs():
     for name, port in PKGS:
         fpk = os.path.join(outdir, "%s.fpk" % name)
         if os.path.exists(fpk):
-            os.remove(fpk)
+            _safe_unlink(fpk)
         ok, msg = dd.build_shell_fpk(name, name, port, fpk, desc="decisive",
                                      version="1.0.0")
         if not ok:

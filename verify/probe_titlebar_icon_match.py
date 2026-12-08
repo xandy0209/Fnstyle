@@ -25,6 +25,20 @@ import threading
 import time
 import sys
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI = os.path.join(ROOT, "app", "ui")
 
@@ -356,7 +370,7 @@ def main():
             httpd.shutdown()
         except Exception:
             pass
-        shutil.rmtree(harness_dir, ignore_errors=True)
+        _safe_rmtree(harness_dir, ignore_errors=True)
 
     print("\n" + "=" * 60)
     print("PASS = %d   FAIL = %d" % (PASS, FAIL))

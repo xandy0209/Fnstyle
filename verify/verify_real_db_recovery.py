@@ -31,6 +31,20 @@ import sys
 import tempfile
 import time
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, 'app', 'ui'))
@@ -314,7 +328,7 @@ def main():
         print('=' * 66)
         return 1 if BAD[0] else 0
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        _safe_rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

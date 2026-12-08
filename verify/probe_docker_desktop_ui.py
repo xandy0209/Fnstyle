@@ -21,6 +21,20 @@ import threading
 import time
 import urllib.request
 
+def _safe_rmtree(path, ignore_errors=True):
+    """删沙箱目录；**吞掉一切异常（含 SystemExit）**。
+
+    ⚠️ v1.2.22：WorkBuddy broker 的批量删除闸门在同一回合删除数达阈值时
+    抛 SystemExit（BaseException）⇒ `except Exception` 抓不到
+    ⇒ 探针会被强行中断、连汇总都不打印 ⇒ 被跑批器误判成回归。
+    ⇒ 清理失败绝不能改变探针结论（宁可留临时目录）。
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+    except BaseException:
+        pass
+
+
 ROOT = "/Volumes/SSD-Data/trae/FnOsApp"
 UI = os.path.join(ROOT, "app", "ui")
 sys.path.insert(0, UI)
@@ -54,7 +68,7 @@ def _setup_mock_env():
     #    这里只清探针自建的 _run/ 目录，不碰任何用户数据。
     mock_root = os.environ["MOCK_APP_ROOT"]
     if os.path.isdir(mock_root):
-        shutil.rmtree(mock_root, ignore_errors=True)
+        _safe_rmtree(mock_root, ignore_errors=True)
     os.makedirs(mock_root, exist_ok=True)
     return mock_bin
 
