@@ -6220,6 +6220,43 @@ html.mon-scroll-lock .content-scroll {
 }
 .di-ports.dim { color: var(--text-muted); opacity: .75; }
 
+/* 🔴 v1.2.21：已发布应用的「外网地址」展示行。
+   老板需求：「Docker 应用发布后在列表中显示所配置的外网地址。」
+
+   ⚠️ 布局约束（规则 80 同款坑）：
+      外网地址文本可能很长 ⇒ 必须允许换行/省略，
+      否则会撑破 .di-main 的内在尺寸 ⇒ 整卡反向溢出
+      ⇒ 「更新入口 / 撤下」按钮被挤出可视区。
+      ⇒ overflow-wrap:anywhere（超长 URL 也能折行）
+      + min-width:0（flex 子项必须显式允许收缩）。 */
+.di-ext-addr {
+  margin-top: .22rem;
+  font-size: .72rem;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: baseline;
+  gap: .4rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.di-ext-addr.dim { color: var(--text-muted); opacity: .75; }
+.di-ext-addr-label {
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+/* 地址本体：可点击打开外网 + 可复制。
+   用 <a> 的默认下划线保留「这是可点」的提示，
+   但颜色跟随次要文字色，避免在列表里过分抢眼。 */
+.di-ext-addr-url {
+  color: var(--accent);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  cursor: pointer;
+}
+.di-ext-addr-url:hover { text-decoration: underline; }
+
 .di-action {
   /* 🔴 v1.2.1：允许收缩（原来是 flex:0 0 auto）。
      窄屏下 .di-action 不肯收缩 ⇒ 内在尺寸被内容撑大 ⇒

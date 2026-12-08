@@ -113,6 +113,41 @@
     }).join('，');
   }
 
+  /* 🔴 v1.2.21：已发布应用的「外网地址」展示行。
+     老板需求：「Docker 应用发布后在列表中显示所配置的外网地址。」
+
+     设计取舍（按老板的极简偏好，锁死字面范围，不加多余功能）：
+       · 只**显示**，不加统计、不加图表、不加开关。
+       · 有地址 ⇒ 显示地址（可点击在新标签页打开 + 可复制）。
+       · 没地址 ⇒ 明确写「未配置」，让老板一眼知道缺什么
+         （而不是留空让人猜）。
+
+     ⚠️ 为什么用 <a> 而不是纯文本：
+       外网地址的真实用途就是「拿这个地址从外网访问」⇒ 直接可点最省事。
+       target=_blank + rel=noopener ⇒ 不影响 FnStyle 自身窗口。
+       ★ 只做「显示」这一件事：按老板「简单≠简陋、功能按字面锁死」的偏好，
+         **不擅自加复制按钮 / 二维码 / 跳转历史等增值功能**。 */
+  function extAddrRow(url) {
+    var u = (url || '').trim();
+    if (!u) {
+      return '<div class="di-ext-addr dim">外网地址：未配置</div>';
+    }
+    /* 🔴 防御：只渲染 http/https。
+       数据源是**已安装壳的 ui/external_url 文件**（老板可能手工改过），
+       后端 normalize_external_url 已限 http/https，但前端渲染前
+       再挡一道 ⇒ 防止 javascript: 之类的伪协议被做成可点链接。
+       非 http(s) ⇒ 按「未配置」处理（不显示成可点链接）。 */
+    var low = u.toLowerCase();
+    if (low.indexOf('http://') !== 0 && low.indexOf('https://') !== 0) {
+      return '<div class="di-ext-addr dim">外网地址：未配置</div>';
+    }
+    return '<div class="di-ext-addr">' +
+      '<span class="di-ext-addr-label">外网地址</span>' +
+      '<a class="di-ext-addr-url" href="' + esc(u) + '" target="_blank" rel="noopener"' +
+      ' title="' + esc(u) + '">' + esc(u) + '</a>' +
+      '</div>';
+  }
+
   function render(items, hidden) {
     var box = $('#dockerAppList');
     if (!box) return;
@@ -162,6 +197,21 @@
             (portsText(it)
               ? '<div class="di-ports">端口：' + esc(portsText(it)) + '</div>'
               : '<div class="di-ports dim">未检测到端口，请手动填写端口后再发布</div>') +
+            /* 🔴 v1.2.21：已发布的应用 —— 显示**已配置的外网地址**。
+               老板需求：「Docker 应用发布后在列表中显示所配置的外网地址。」
+
+               为什么只在 published 时显示：
+                 · 未发布时下方已有「外网 URL」输入框（可编辑）⇒ 再显示一遍是重复。
+                 · 已发布时输入框被隐藏 ⇒ 老板**看不到自己录了什么** ⇒ 这才是缺口。
+
+               为什么放在 .di-main 里（跟端口行同级）：
+                 外网地址可能很长 ⇒ 放 .di-action 会撑爆该 flex 容器的内在尺寸
+                 ⇒ 窄屏反向溢出把按钮挤出可视区（规则 80 同款坑）。
+                 放 .di-main 内 ⇒ 独占一行、跨整卡宽度、可正常省略。
+
+               🔴 跨源/长文本安全：URL 走 esc() 转义；再叠加 CSS 的
+                  overflow-wrap:anywhere ⇒ 超长 URL 也不会撑破卡片。 */
+            (published ? extAddrRow(it.externalUrl) : '') +
           '</div>' +
           '<div class="di-action">' +
             /* 🔴 v1.1.96：端口输入框**始终渲染**。
