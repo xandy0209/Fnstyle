@@ -2,10 +2,10 @@
   "version": "1.2.20",
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.20/fnstyle_1.2.20_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.20/fnstyle_1.2.20_all.fpk",
-  "changelog": "1.2.18：修掉「只刷 entry、没刷 app_service」的治标不治本缺陷，桌面点图标不再被 appcenter 覆盖回 iframe 内嵌。① 根因（实机铁证，老板 NAS 2026-12-07 17:46:03）—— v1.2.17 只把 trim_sac.entry.open_type 刷成 url，却没刷 appcenter.app_service.type，两侧不一致（app_service.type=iframe 是权威源，entry.open_type=url 是我们写的）；appcenter 下次同步就把 entry.open_type 整表覆盖回 iframe，实测 5 行（4 个壳 + 主应用）updated_at 完全同时（相差 10~20ms）⇒ 一次整表同步 ⇒ 老症状复发。② 修复 —— 新增 desktop_entry.repair_app_service_type() 与 get_app_service_type()，_wait_and_fix_open_type() 改为两侧同刷（先权威源 app_service.type，再 entry.open_type），修完重新读一次自证；register_desktop_entry 发布时同步写 app_service.type；refresh_published_shells 自愈与 cmd/post_upgrade.sh 升级路径同样刷两侧。③ 安全边界 —— 仍只按 service_name LIKE 'fnstyle-dk-%' 精确匹配直连壳，绝不整表刷、绝不碰 fnOS 官方应用与 FnStyle 主应用。④ 验证 —— 新增 verify/verify_app_service_type.py（30 项）与 verify/verify_shell_topdoc_behavior.py（17 项）全通过；全量回归 48/48 通过。",
-  "sha256": "f46043360d94a0815323a07c510f927a5e9bfa9bc5efb78ff6fe5d3ead5e9ac5",
-  "size": 1687215,
-  "md5": "7d3d77f2fbdc489492ff6965782d3010",
-  "releaseDate": "2026-12-07T13:56:54Z",
-  "publishedAt": "2026-12-07T13:56:54Z"
+  "changelog": "1.2.20：承载页极简化——外网用配置的外网 URL、内网用内网地址，都以「新的浏览器页面」打开，其余多余逻辑全部删除。① 老板要求（2026-12-08）——「docker 应用发布桌面后，在外网时直接使用配置的外网 url 以新的浏览器页面打开，在内网时直接使用内网地址以新的浏览器页面打开。其他的多余逻辑操作（代码）都删除，保障应用的轻量化和整洁。」② 新标签页的语义来源 —— fnOS 桌面在 entry.open_type=url 时执行 window.open(承载页,'_blank')，承载页自己就在新标签页里，故只需 location.replace 把「自己这个标签页」换成目标，fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location，v1.2.13 曾因此把整个桌面顶掉）；承载页内部不再 window.open，因自动执行无用户手势必被弹窗拦截（实测返回 null）。③ 删除清单 —— 标题栏按钮注入 / 兜底黑条 / iframe 承载区 / realm 委托 / EXT_MODE 内嵌模式 / pending 跳转标记 / jumpLan / jumpExt / tick / escapeToTop / showFallback / trimDesktop.openApp 分支，以及 probe_external_embeddable 与 ext_mode 整条传递链（承载页不再内嵌任何内容 ⇒ 外网 URL 直接在顶层文档加载 ⇒ 完全不受 X-Frame-Options / CSP frame-ancestors 限制）。④ 验证 —— 新增 verify/verify_shell_minimal.py（43 项：静态极简性 + CDP 真实点击模拟桌面点图标 + 外网/内网/未配置行为 + 桌面未被顶掉）；重写 verify_shell_lan_split.py（45 项）、verify_shell_window_mode.py（14 项）、verify_shell_topdoc_behavior.py（18 项）指向新模型；修正 verify_docker_desktop_modes.py 的 iframe 断言；全量回归 51/51 通过。",
+  "sha256": "c98d9ecb1add53a63363cc21f557f27a95c0e26a273a324f47c05b9edf910280",
+  "size": 1673622,
+  "md5": "3285fb1a4b0d3eff1e304a57c1cf3ca0",
+  "releaseDate": "2026-12-08T01:53:00Z",
+  "publishedAt": "2026-12-08T01:53:00Z"
 }
