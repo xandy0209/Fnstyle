@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>openlist</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#0b0b0f}
+  #msg{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+        flex-direction:column;gap:8px;color:#f2f2f5;
+        font:400 14px/1.6 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;
+        text-align:center;padding:24px;box-sizing:border-box}
+</style>
+</head>
+<body>
+<div id="msg">
+  <div style="font-size:30px">&#9888;</div>
+  <div style="font-weight:600;font-size:15px">openlist</div>
+  <div style="opacity:.72;max-width:420px" id="msgText"></div>
+</div>
+<script>
+(function(){
+  /* ================================================================
+     ★★★ v1.2.20 极简承载页（老板 2026-12-08 拍板）
+     ================================================================
+     契约只有一条：
+       外网 ⇒ 用外网 URL，**新浏览器页面**打开
+       内网 ⇒ 用内网地址，**新浏览器页面**打开
+
+     之前那套（标题栏按钮注入 / 兜底黑条 / iframe 承载区 / realm 委托 /
+     EXT_MODE 内嵌模式 / pending 跳转标记 / trimDesktop.openApp）
+     **全部删除** —— 承载页只负责「判断内外网 + 替换自己这个标签页」，别的什么都不做。
+     刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T。
+  */
+
+  // 内网直连端口（打包时注入）
+  var PORT = 5244;
+  // 外网 URL（老板录入；空串 = 未配置）
+  var EXT = "https://openlist.mynas.dpdns.org:5418";
+  // 内网地址白名单（打包时注入）
+  var LAN_HOSTS = ["xandyns", "100.86.179.77", "127.0.0.1", "172.17.0.1", "172.18.0.1", "172.19.0.1", "172.20.0.1", "192.168.5.8", "127.0.1.1"];
+
+  /* ---------- 内外网判定 -------------------------------------------
+     判据（按优先级）：
+       ① location.hostname 命中 LAN_HOSTS ⇒ 内网
+       ② 私有网段 / 本机名 ⇒ 内网
+       ③ 其余 ⇒ 外网
+     ⚠️ 只看 location.hostname（浏览器地址栏里的主机名）——
+        对服务端来说内外网是同一台机器，只有浏览器知道自己在哪。
+  */
+  function isPrivateHost(h) {
+    if (!h) return false;
+    h = String(h).toLowerCase().replace(/^\[|\]$/g, '');
+    if (h === 'localhost' || h === '::1') return true;
+    var m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (m) {
+      var a = +m[1], b = +m[2];
+      if (a === 10) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      return false;
+    }
+    if (/\.(local|lan|home\.arpa|internal)$/.test(h)) return true;
+    return false;
+  }
+
+  function isLan() {
+    var h = location.hostname;
+    if (!h) return false;
+    for (var i = 0; i < LAN_HOSTS.length; i++) {
+      if (LAN_HOSTS[i] && String(LAN_HOSTS[i]).toLowerCase() === h.toLowerCase()) return true;
+    }
+    return isPrivateHost(h);
+  }
+
+  // 内网直连地址：当前浏览器访问的主机名 + 容器端口
+  // ⚠️ 用 location.hostname 而不是固定 IP ⇒ 内网用 IP 访问、用内网域名访问都通
+  function lanUrl() {
+    if (!PORT) return '';
+    return 'http://' + location.hostname + ':' + PORT + '/';
+  }
+
+  function targetUrl() {
+    if (isLan()) return lanUrl();
+    return EXT || '';
+  }
+
+  /* ---------- 打开目标（**新浏览器页面**）---------------------------
+     ⚠️ 这里用 location.replace，而不是 window.open：
+       · fnOS 桌面在 open_type=url 时已经用
+         `window.open(承载页, '_blank')` 把承载页开在**新标签页**里
+         ⇒ 承载页所在的那个标签页**本身就是新浏览器页面**
+       · 承载页只需把**自己这个标签页**换成目标 ⇒ 目标就在新页面呈现
+       · fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location）
+     ⚠️ 不用 window.open 再开一页：自动执行时无用户手势 ⇒ 被弹窗拦截 ⇒ 返回 null。
+       （实测：无头 Chrome 下 window.open(url,'_blank') 返回 null；真实点击 <a target="_blank"> 才开得出）
+  */
+  function openTarget(url) {
+    if (!url) return false;
+    try { location.replace(url); return true; } catch(e) {}
+    // 兜底：某些浏览器对 replace 的 CSP 限制会抛错 ⇒ 退化为 href 跳转
+    try { location.href = url; return true; } catch(e2) {}
+    return false;
+  }
+
+  function fail(text) {
+    var el = document.getElementById('msgText');
+    if (el) el.textContent = text;
+  }
+
+  function boot() {
+    var url = targetUrl();
+    if (!url) {
+      fail(isLan()
+        ? '内网直连端口未配置，请检查该应用的发布配置。'
+        : '外网访问未配置。请在 FnStyle 的「Docker 应用」里发布时填写外网 URL，或在内网环境下使用。');
+      return;
+    }
+    // 把承载页所在的这个新标签页换成目标应用。
+    // ⚠️ 不调 window.close()：目标已在本页呈现，关掉会连目标一起关。
+    openTarget(url);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+</body>
+</html>
+
