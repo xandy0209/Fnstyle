@@ -128,7 +128,13 @@ const KEEP_MARKERS = [
   ['功耗堆叠条', 'mon-stack-wrap'],
   ['部件明细', '部件明细'],
   ['用电与电费区', 'data-pwr-energy'],
-  ['估算参数', '估算参数'],
+  ['估算参数', '估算参数']
+];
+
+/* ⚠️ v1.2.22：电价设置已于 v1.1.84 迁到「配置管理」抽屉（thresholds-ui.js）
+   ⇒ 不再属于「抽屉必须保留的内容」，反而要断言它**不在**抽屉里。
+   （新位置由 verify_tariff_config_ui.js 覆盖。） */
+const MOVED_OUT_MARKERS = [
   ['电价设置区块', 'data-tariff-box']
 ];
 
@@ -176,6 +182,9 @@ function runChain(src) {
       JSON.stringify(r.fetchCalls.map(c => c.url)));
     check('抽屉原本含全部内容区块', KEEP_MARKERS.every(m => r.sheetHtml.indexOf(m[1]) > -1),
       KEEP_MARKERS.filter(m => r.sheetHtml.indexOf(m[1]) === -1).map(m => m[0]).join(', '));
+    check('电价设置区块已迁出抽屉（v1.1.84 起）',
+      MOVED_OUT_MARKERS.every(m => r.sheetHtml.indexOf(m[1]) === -1),
+      MOVED_OUT_MARKERS.filter(m => r.sheetHtml.indexOf(m[1]) > -1).map(m => m[0]).join(', '));
 
     /* 关键：body.innerHTML 不能被覆盖 */
     check('body.innerHTML 未被清空（内容长度一致）',

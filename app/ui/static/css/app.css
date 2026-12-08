@@ -262,7 +262,6 @@ body {
   border-bottom: 0;
 }
 
-
 /* ------------------------------- 布局 ------------------------------- */
 .wrap {
   max-width: 1180px;
@@ -572,13 +571,6 @@ body {
   min-width: 0;
 }
 
-.row .inline-group {
-  display: flex;
-  align-items: center;
-  gap: .55rem;
-  flex-wrap: wrap;
-}
-
 /* --------------------- 表单分组 + 双列网格（新版） --------------------- */
 .fgroup {
   margin-bottom: 1.6rem;
@@ -859,7 +851,6 @@ input[type="range"] {
   white-space: nowrap;
 }
 
-
 /* 主题网格 */
 .theme-grid {
   display: grid;
@@ -1023,20 +1014,7 @@ input[type="range"] {
   min-width: 2em;
 }
 
-
 /* 同步区 */
-.sync-bar {
-  display: flex;
-  align-items: center;
-  gap: .75rem;
-  flex-wrap: wrap;
-  padding: .8rem 1.15rem;
-  background: var(--accent-soft);
-  border-top: 1px solid var(--border);
-  font-size: .85rem;
-  color: var(--text-secondary);
-}
-.sync-bar .spacer { flex: 1 1 auto; }
 
 .kv {
   display: grid;
@@ -1520,16 +1498,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 }
 
 /* 主题网格上方的加载遮罩 */
-.theme-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .6rem;
-  padding: 2.6rem;
-  color: var(--text-muted);
-  font-size: .87rem;
-}
-.theme-loading[hidden] { display: none; }
 
 /* 遮罩层：覆盖整个网格区域，半透明 + 模糊 */
 .theme-grid-wrap {
@@ -1987,13 +1955,7 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
   gap: .75rem;
   flex-wrap: wrap;
 }
-/* ⚠️ v1.1.80：.spacer 在这里原本**没有** flex 规则。
-   全局只有 .card>header / .fitem-body / .sync-bar / .tabs / .tp-footer 给
-   .spacer 定义了 flex:1 1 auto（或 flex:1），.mon-toolbar-row 不在其列。
-   ⇒ .spacer 在状态条里算出来是 `0 1 auto`（flex 初始值）→ 不撑开空间，
-     右侧的「更新时间 / 立即刷新 / 自动刷新」全都贴着左侧文字排，
-     卡片右端留下大片空白（实测按钮距卡片右边缘 492px）。
-   补上这条后：左侧状态文字靠左，右侧控件组靠右，与监控工具条的常规布局一致。 */
+
 .mon-toolbar-row .spacer { flex: 1 1 auto; }
 .mon-status {
   display: inline-flex;
@@ -2052,7 +2014,7 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
   gap: .85rem;
 }
 .mon-grid-3 { grid-template-columns: repeat(3, 1fr); }
-.mon-grid-2 { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+
 .mon-grid > .loading { grid-column: 1 / -1; }
 
 /* ---- 单个指标块 ---- */
@@ -2084,14 +2046,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.mon-item-sub {
-  font-size: .78rem;
-  color: var(--text-muted);
-  margin-top: .45rem;
-  line-height: 1.5;
-  word-break: break-word;
-}
-.mon-item-sub span { color: var(--text-secondary); }
 
 /* ---- 进度条 / 容量条 ---- */
 .mon-bar {
@@ -2112,21 +2066,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 .mon-bar-fill.lv-high { background: var(--danger); }
 
 /* ---- 温度色阶 ---- */
-.mon-temp {
-  display: inline-flex;
-  align-items: center;
-  gap: .4rem;
-  font-variant-numeric: tabular-nums;
-}
-.mon-temp-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-}
-.mon-temp-dot.lv-ok   { background: var(--success); }
-.mon-temp-dot.lv-warn { background: var(--warning); }
-.mon-temp-dot.lv-high { background: var(--danger); }
 
 /* ============================================================
    温度和散热 / 能耗 —— 1:1 对齐 fnmonitor 的 SHEETS.temp / SHEETS.power
@@ -2338,96 +2277,10 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 
 /* ---- 电压卡（对齐 fnmonitor 的 .volts / .volt）----
    2 列网格，卡片底色 --card-sunk + 内阴影描边。 */
-.mon-volts {
-  grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-}
-.mon-volt {
-  padding: .75rem .875rem;
-  border-radius: var(--radius-sm);
-  background: var(--bg-hover);
-  box-shadow: inset 0 0 0 1px var(--border);
-  min-width: 0;
-}
-.mon-volt-eyebrow {
-  font-size: .75rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mon-volt b {
-  display: block;
-  margin-top: .25rem;
-  font-size: 1.25rem;
-  font-weight: 700;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
-.mon-volt span {
-  font-size: .8125rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
 
 /* ---- 风扇条目（对齐 fnmonitor 的 .fan）---- */
-.mon-fans {
-  grid-column: 1 / -1;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0 1.5rem;
-}
-.mon-fan {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: .75rem 0;
-}
-.mon-fan + .mon-fan { border-top: 1px solid var(--border); }
-.mon-fan-ico {
-  width: 40px; height: 40px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--bg-hover);
-  display: grid;
-  place-items: center;
-  color: var(--text-secondary);
-}
-.mon-fan-ico svg {
-  width: 24px; height: 24px;
-  stroke-width: 1.5;
-  animation: mon-fan-spin linear infinite;
-  animation-duration: var(--fan-spin, 2s);
-}
-@keyframes mon-fan-spin { to { transform: rotate(360deg); } }
+
 @media (prefers-reduced-motion: reduce) {
-  .mon-fan-ico svg { animation: none; }
-}
-.mon-fan-body { flex: 1; min-width: 0; }
-.mon-fan-name {
-  font-size: .75rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mon-fan-rpm {
-  margin-top: .1rem;
-  font-size: 1.5rem;
-  font-weight: 700;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-}
-.mon-fan-rpm span {
-  font-size: .8125rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-left: .15rem;
 }
 
 /* ---- 功耗堆叠条（对齐 fnmonitor 的 .stack + .legend）----
@@ -2669,34 +2522,8 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 }
 
 /* ---- 磁盘表格 ---- */
-.mon-table-wrap {
-  overflow-x: auto;
-  margin: 0 -.35rem;
-  padding: 0 .35rem;
-}
-.mon-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: .82rem;
-}
-.mon-table th,
-.mon-table td {
-  padding: .45rem .5rem;
-  text-align: left;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-.mon-table th {
-  color: var(--text-muted);
-  font-weight: 600;
-  font-size: .76rem;
-}
-.mon-table td { color: var(--text-secondary); }
-.mon-table td.num { font-variant-numeric: tabular-nums; }
-.mon-table tbody tr:last-child td { border-bottom: none; }
 
 /* 宽表（物理磁盘）独占整行，避免挤在窄列里 */
-.mon-item-wide { grid-column: 1 / -1; }
 
 /* ⚠️ v1.1.47：删除了软 RAID 区块的整套 CSS（.mon-raid / .mon-raid-grid /
    .mon-raid-card / .mon-raid-head / .mon-raid-title / .mon-raid-count /
@@ -2710,29 +2537,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
    ⚠️⚠️ 写注释时切勿在内容里出现「闭合符」本身，否则会提前闭合注释！ */
 
 /* ---- 每核负载 ---- */
-.mon-cores {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .3rem;
-  margin-top: .55rem;
-}
-.mon-core {
-  width: 26px;
-  height: 30px;
-  border-radius: 3px;
-  background: var(--bg-hover);
-  position: relative;
-  overflow: hidden;
-  border: 1px solid var(--border);
-}
-.mon-core-fill {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: var(--accent);
-  transition: height .35s ease;
-}
 
 /* ---- 徽章 ---- */
 .mon-badge {
@@ -2775,20 +2579,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 /* ⚠️ v1.1.47：软 RAID 卡片已删除，级别徽章 .mon-chip.mon-raid-lvl 一并移除。 */
 
 /* ---- 存储：SMART 告警计数 ---- */
-.mon-smart-flag {
-  display: inline-block;
-  margin: .1rem .3rem .1rem 0;
-  padding: .08rem .4rem;
-  border-radius: var(--radius-sm);
-  font-size: .75rem;
-  color: var(--text-muted);
-  background: var(--bg-hover);
-  border: 1px solid var(--border);
-  white-space: nowrap;
-}
-.mon-smart-flag b { font-variant-numeric: tabular-nums; color: var(--text-secondary); font-weight: 600; }
-.mon-smart-flag.crit { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
-.mon-smart-flag.crit b { color: var(--danger); }
 
 /* ---- 存储：说明 / 提示条 ---- */
 .mon-note {
@@ -2809,7 +2599,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
 /* ---- 存储：分级着色（总览数值）---- */
 .mon-lv-crit { color: var(--danger); }
 .mon-lv-warn { color: var(--warning); }
-.mon-lv-ok   { color: var(--success); }
 
 /* ---- 空状态 ---- */
 .mon-empty {
@@ -2939,17 +2728,6 @@ textarea.lib-input { resize: vertical; line-height: 1.45; }
      盘位少时用 JS 设置 --bay-cols 限制实际列数，让它们平分整行。 */
   grid-template-columns: repeat(var(--bay-cols, 4), minmax(0, 1fr));
   gap: .5rem;
-}
-.mon-bays-empty {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: .5rem;
-  padding: 1.6rem 1rem;
-  color: var(--chassis-ink-2);
-  font-size: .8rem;
-  border: 1px dashed var(--vent);
-  border-radius: 10px;
 }
 
 /* ---- 单个盘位（托盘）---- */
@@ -4058,7 +3836,7 @@ html.mon-scroll-lock .content-scroll {
 }
 
 @media (max-width: 900px) {
-  .mon-grid, .mon-grid-2, .mon-grid-3 { grid-template-columns: 1fr; }
+  .mon-grid, .mon-grid-3 { grid-template-columns: 1fr; }
 }
 
 /* =============================================================================
@@ -4531,9 +4309,7 @@ html.mon-scroll-lock .content-scroll {
   gap: .85rem;
   margin-top: 0;
 }
-/* 板块级图表组（温度和散热 / 能耗）：挂在 .mon-grid-2 里，
-   必须通栏 —— 否则只占一格（minmax(320px,1fr) 的单列宽），
-   图表会被挤成半幅窄条，与上方 hero/统计格的整行宽度不一致。 */
+
 .mon-panel-charts {
   grid-column: 1 / -1;
 }
@@ -4545,12 +4321,7 @@ html.mon-scroll-lock .content-scroll {
 }
 /* 板块级趋势图宿主：内容区之外的独立容器。
    放在 .card > .body 里，与内容区同宽（不含额外内缩）。 */
-.mon-panel-chart-host {
-  margin-top: .85rem;
-}
-.mon-panel-chart-host:empty {
-  display: none;
-}
+
 /* 范围切换段控件：放在**图表组顶部、所有卡片之前**，水平居中。
    处理器抽屉里它落在第一张「CPU 使用率」卡片的上方中间；
    内存抽屉只有一张图，同样在该卡片上方居中。

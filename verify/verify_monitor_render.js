@@ -1178,7 +1178,8 @@ if (html) {
     ['盘位读写速率抬到 .75rem', /\.mon-bay-io \{[^}]*font: 500 \.75rem/.test(cssTxt3)],
     ['盘位存储空间标签抬到 .75rem', /\.mon-bay-top \{[^}]*font: 500 \.75rem/.test(cssTxt3)],
     ['状态徽章抬到 .78rem', /\.mon-badge \{[^}]*font-size: \.78rem/.test(cssTxt3)],
-    ['SMART 告警徽章抬到 .75rem', /\.mon-smart-flag \{[^}]*font-size: \.75rem/.test(cssTxt3)],
+    /* ⚠️ v1.2.22：.mon-smart-flag 所属的旧 SMART 徽章块已删除 ⇒ 改反向断言 */
+    ['SMART 旧徽章样式已删除（.mon-smart-flag）', !/\.mon-smart-flag\s*\{/.test(cssTxt3)],
     ['时间锚点抬到 .75rem', /\.mon-dw-timeaxis \{[^}]*font-size: \.75rem/.test(cssTxt3)],
     ['存储池标签抬到 .78rem', /\.mon-pool-eyebrow \{[^}]*font: 500 \.78rem/.test(cssTxt3)],
     // 不该再有 px 硬编码的小字号（会脱离 rem 体系）
@@ -2030,14 +2031,18 @@ renderCase('缺失字段的盘', { storage: { available: true, volumes: [], disk
   const mon2 = fs3.readFileSync(path3.join(base, 'monitor_collect.py'), 'utf8');
 
   const winRules = [
-    ['CPU_SAMPLE_WINDOW 常量 = 10', /CPU_SAMPLE_WINDOW\s*=\s*10\b/],
+    /* ⚠️ v1.2.22：窗口已由 10s 改为 5s（与前端轮询 5s 对齐，见 monitor_collect.py 注释）
+       ⇒ 断言从写死 10 改为「等于 5」，并加一条「不是 10」的防回退断言。 */
+    ['CPU_SAMPLE_WINDOW 常量 = 5（与前端轮询对齐）', /CPU_SAMPLE_WINDOW\s*=\s*5\b/],
     ['已移除 time.sleep(0.25) 短窗口', !/time\.sleep\(0\.2\d*\)/.test(mon2)],
     ['存在独立 CPU 采样线程 _cpu_loop', /def _cpu_loop\s*\(/],
     ['CPU 线程按 CPU_SAMPLE_WINDOW 等待', /self\._stop\.wait\(CPU_SAMPLE_WINDOW\)/],
     ['主循环从 CPU 缓存取数 _cpu_snapshot', /def _cpu_snapshot\s*\(/],
     ['_collect_once 不再直接采集 CPU', /_collect_once[\s\S]{0,1200}cpu\s*=\s*self\._cpu_snapshot\(\)/],
     ['拓扑进程级缓存 _cpu_topology_cached', /def _cpu_topology_cached\s*\(/],
-    ['抖动保护：无有效读数时保留上一轮', /if not cpu\.get\(["']available["']\):[\s\S]{0,80}continue/],
+    /* ⚠️ v1.2.22：原来正则的 {0,80} 距离上限被中间那几行注释撑爆 ⇒ 放宽到 {0,400} */
+    ['抖动保护：无有效读数时保留上一轮',
+      /if not cpu\.get\(["']available["']\):[\s\S]{0,400}continue/],
     ['基线与当前值分两次采样做差分', /collect_cpu\(\)\s*#\s*第 1 次[\s\S]{0,900}collect_cpu\(\)\s*#\s*第 2 次/],
     ['注释说明 jiffy 量化分辨率', /jiffy[\s\S]{0,40}10ms/],
   ];
@@ -2530,8 +2535,10 @@ renderCase('缺失字段的盘', { storage: { available: true, volumes: [], disk
       /\.mon-info \{/.test(cssSrc)],
     ['.mon-sensor-tag 传感器类型标签样式存在',
       /\.mon-sensor-tag \{/.test(cssSrc)],
-    ['趋势图宿主容器样式存在',
-      /\.mon-panel-chart-host \{/.test(cssSrc)],
+    /* ⚠️ v1.2.22：.mon-panel-chart-host 已被 .mon-dw-chart-card / .mon-stack-wrap 取代
+       ⇒ 旧宿主容器样式已删除，改反向断言。 */
+    ['旧趋势图宿主容器样式已删除（.mon-panel-chart-host）',
+      !/\.mon-panel-chart-host\s*[:{]/.test(cssSrc)],
     ['窄屏时四格统计降为两列（fnmonitor 640px .temp-cells repeat(2,minmax(0,1fr))）',
       /@media \(max-width: 760px\)[\s\S]*?\.mon-cells \{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/.test(cssSrc)],
   ];
@@ -2786,20 +2793,19 @@ renderCase('缺失字段的盘', { storage: { available: true, volumes: [], disk
     ['温度条高度 6px（fnmonitor .thermo height:6px）',
       /\.mon-thermo-fill \{[^}]*height:\s*6px/.test(cssSrc) ||
       /\.mon-thermo-bar \{[^}]*height:\s*6px/.test(cssSrc)],
-    ['.mon-volts 为 2 列网格（fnmonitor .volts repeat(2,1fr)）',
-      /\.mon-volts \{[^}]*grid-template-columns:\s*repeat\(2,\s*1fr\)/.test(cssSrc)],
-    ['.mon-volt 用 inset 描边（fnmonitor box-shadow:inset 0 0 0 1px）',
-      /\.mon-volt \{[^}]*box-shadow:\s*inset 0 0 0 1px/.test(cssSrc)],
-    ['.mon-volt 数字 1.25rem = 20px（fnmonitor .volt .num）',
-      /\.mon-volt b \{[^}]*font-size:\s*1\.25rem/.test(cssSrc)],
-    ['.mon-fan-ico 为 40px 圆形（fnmonitor .fan-ico）',
-      /\.mon-fan-ico \{[^}]*width:\s*40px[^}]*height:\s*40px[^}]*border-radius:\s*50%/.test(cssSrc)],
-    ['.mon-fan-ico svg 24px + 旋转动画（fnmonitor animation:spin）',
-      /\.mon-fan-ico svg \{[^}]*width:\s*24px[^}]*animation:\s*mon-fan-spin linear infinite/.test(cssSrc)],
-    ['风扇转速 1.5rem = 24px（fnmonitor .fan .num）',
-      /\.mon-fan-rpm \{[^}]*font-size:\s*1\.5rem/.test(cssSrc)],
-    ['风扇动画尊重 prefers-reduced-motion',
-      /@media \(prefers-reduced-motion: reduce\)[^{]*\{\s*\.mon-fan-ico svg \{ animation: none/.test(cssSrc)],
+    /* ⚠️ v1.2.22：风扇 / 电压 已改为 kv 键值表（见下方「风扇改为 kv 键值表」断言），
+       ⇒ 旧的卡片式样式（.mon-volts / .mon-volt / .mon-fan-*）已删除。
+       这几条从「正向断言旧样式存在」改为「反向断言旧样式不再复活」。 */
+    ['.mon-volts 旧卡片样式已删除（改为 kv 表）',
+      !/\.mon-volts\s*\{/.test(cssSrc)],
+    ['.mon-volt 旧卡片样式已删除（改为 kv 表）',
+      !/\.mon-volt\s*\{/.test(cssSrc) && !/\.mon-volt\s+b\s*\{/.test(cssSrc)],
+    ['.mon-fan-ico 旧图标样式已删除（改为 kv 表）',
+      !/\.mon-fan-ico\s*\{/.test(cssSrc) && !/\.mon-fan-ico\s+svg\s*\{/.test(cssSrc)],
+    ['.mon-fan-rpm 旧转速样式已删除（改为 kv 表）',
+      !/\.mon-fan-rpm\s*\{/.test(cssSrc)],
+    ['风扇/电压旧动画样式已删除',
+      !/mon-fan-spin/.test(cssSrc)],
   ];
   bodyRules.forEach(([label, ok]) => {
     console.log((ok ? '  ✓ ' : '  ✗ ') + label);
@@ -3855,8 +3861,9 @@ renderCase('缺失字段的盘', { storage: { available: true, volumes: [], disk
     ['cleanup 先归档再删（否则原始点删了就永久没了）',
       /def cleanup[\s\S]{0,2600}?archive_daily[\s\S]{0,2600}?DELETE FROM metrics/.test(st53)],
     /* ---- v1.1.62：归档必须按完整自然日推进，且删除线不得越过归档线 ---- */
+    /* ⚠️ v1.2.22：docstring 变长后原 {0,1200} 距离不够 ⇒ 放宽到 {0,4000} */
     ['archive_daily 把 target 向上取整到自然日边界（不切半天）',
-      /def archive_daily[\s\S]{0,1200}?_day_start\(_raw_target\)/.test(st53)],
+      /def archive_daily[\s\S]{0,4000}?_day_start\(_raw_target\)/.test(st53)],
     ['cleanup 的删除线不晚于归档水位线（删掉的都已入档）',
       /del_before\s*=\s*cutoff[\s\S]{0,600}?wm\s*<\s*del_before/.test(st53)],
     ['daily_rows 里用了「已归档 + 实时尾段」两段式',

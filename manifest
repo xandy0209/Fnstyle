@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.21
+version             = 1.2.22
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.21：Docker 应用发布后，列表中直接显示已配置的外网地址。① 老板需求（2026-12-08）——「Docker 应用发布后在列表中显示所配置的外网地址。」② 缺口定位 —— 后端早已回填 externalUrl（读已安装壳的 ui/external_url），但前端 published 分支把「外网 URL」输入框整段隐藏 ⇒ 老板看不到自己录了什么。③ 实现 —— 新增 extAddrRow()：已发布时在端口行下方显示「外网地址」行，有地址则渲染为可点链接（target=_blank + rel=noopener，新标签页打开），未配置则明确写「外网地址：未配置」（不留空让人猜）；未发布时**不重复显示**（下方已有可编辑输入框）。④ 安全 —— 前端加协议白名单，只渲染 http/https（数据源可能是手工改过的文件），非 http(s) 一律按未配置处理。⑤ 布局 —— 外网地址放在 .di-main 内而非 .di-action（长 URL 会撑爆 flex 容器内在尺寸 ⇒ 窄屏反向溢出把「更新入口/撤下」挤出可视区，规则 80 同款坑），CSS 用 overflow-wrap:anywhere + word-break:break-all + min-width:0 允许折行。⑥ 验证 —— 新增 verify/verify_docker_ext_addr_display.py（50 项：源码静态 7 + 真实 load→api→render 链路 3 视口 × 14 + 伪协议防御 3），全绿。
-checksum              = 693e91ba541d8a35ef4eac655e050670
+changelog          = 1.2.22：全量代码清理与结构标准化（老板需求 2026-12-08 ——「全部重头核实清理该软件的代码，清理冗余的、无效的代码，使其软件整体代码结构整洁、清晰，标准」）。① 死代码清理 —— CSS 删除 46 个死规则块 + 1 个失效 @keyframes（−228 行）：风扇/电压/温度/核心/磁盘表格/SMART 徽章等区块在 v1.1.32~1.1.44 陆续改为 kv 键值表后遗留的样式；Python 删除唯一真死函数 cmd/restore_system.py:is_app_entry 及其常量 APP_ENTRY_NAMES。② 结构标准化 —— 新增 app/ui/fnstyle_paths.py 作为运行时数据目录解析的**单一权威来源**，消除 5 个模块里逐字符相同的 _data_dir() 样板（history_collect / monitor_thresholds / power_tariff / monitor_collect / monitor_alerts，共 65 行重复）；各模块保留薄封装以保留 monkeypatch 可替换点（verify_alerts_notify.py 依赖它验证去抖状态持久化），解析口径与行为**逐项实测等价**。③ 探针重写（规则 83「删形态须连带重写仍指向旧模型的探针」实际触发）—— verify_monitor_render.js 的 8 条过时正向断言、verify_tariff_panel.js / verify_tariff_panel_scope.js 的 3 条旧 UI 模型断言（电价设置已于 v1.1.84 迁到「配置管理」抽屉）全部改为反向断言；另修正 3 条正则距离上限失效的既有断言。④ ★★ 修复 6 个探针长期假红（本次最重要的发现）—— 根因是**本机配了系统代理** ⇒ Chrome 对非 .local 的假域名走代理通道 ⇒ --host-resolver-rules 的 MAP 规则被绕过 ⇒ 页面落 chrome-error://；正解是 Chrome 启动参数加 --no-proxy-server（实测加前 ext.example.com 100% 打不开、加后立即命中）。这 6 个探针自加入起从未真正跑绿过，此前「53/53 通过」的记录是失真的（实为 47/53）。现 6 个全绿（43/18/14/45/31 项断言），全量回归 53/53 真绿。⑤ 仓库瘦身 —— dist/ 的 30 个历史安装包（45MB）本质是构建产物，不该入库；已把 30 个版本全部补传为 GitHub Release asset（字节数逐个核对一致，含源码未入 git 的 v1.1.112），删除 dist/ 并加入 .gitignore；verify/ 下 16 张探针输出截图（4.7MB）同样移出索引（正式归档位置是 docs/shots/）。⑥ 部署脚本 —— verify/deploy_v1107.sh 硬编码已删除的 dist/fnstyle_1.1.107_all.fpk，改造为版本无关的 verify/deploy_nas.sh（版本号从 manifest 读、fpk 自动定位）。⑦ 工具改进 —— verify/probe_runtime_css_usage.py 内置**覆盖率闸门**（<60% 明确标为不可信并说明原因）并修掉动态前缀提取的两个 bug（拆词元导致 th 误配 theme-*；未排除 id 拼接导致 thr-* 误判动态）。⑧ 验证 —— 全量回归 53/53 通过、失败 0、超时 0。
+checksum              = 285764d041085ea2cbb3d85ae91756e7

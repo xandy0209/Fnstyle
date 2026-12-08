@@ -61,7 +61,6 @@ from datetime import datetime
 from pathlib import Path
 
 INJECTED_SCRIPTS = ('fnstyle-login.js', 'fnstyle-runtime.js')
-APP_ENTRY_NAMES = set(INJECTED_SCRIPTS) | {'deskdata/fnstyle.json'}
 INJECT_MARKS = (
     b'deskdata/fnstyle.json?v=',
     b'fnstyle-login.js',
@@ -153,13 +152,6 @@ def find_zip():
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return [cand]
     return None
-
-
-def is_app_entry(name):
-    n = norm_entry(name)
-    return (n in APP_ENTRY_NAMES or
-            n.startswith('deskdata/fnstyle/') or
-            n in INJECTED_SCRIPTS)
 
 
 def is_patched(data):

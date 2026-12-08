@@ -1,22 +1,40 @@
 #!/bin/bash
-# FnStyle v1.1.107 NAS 部署 + 实机取证 + 零残留终检
+# FnStyle NAS 部署 + 实机取证 + 零残留终检（通用版，v1.2.22 起）
 #
 # 用法：
-#   ./verify/deploy_v1107.sh
+#   ./verify/deploy_nas.sh                    # 自动取 manifest 的版本号 + 仓库根目录的 fpk
+#   ./verify/deploy_nas.sh /path/to/x.fpk     # 指定 fpk
+#   VERSION=1.2.22 ./verify/deploy_nas.sh     # 显式指定版本号
 #
 # ⚠️ 前置条件：fnos-cli 已完成 OAuth 授权（否则第一步就会失败）。
 #
 # 【发布铁律】fpk 不支持覆盖安装（code:10236）⇒ 必须先 uninstall 再 install。
 # 【零残留铁律】收尾必须用 `file rm` 清，且**清完立刻 `file mkdir` 重建 .nas-probe**
 #   —— 否则后续探针会因 upload 静默失败而报 code:10233（规则 54）。
+#
+# ⚠️ v1.2.22：本脚本原先硬编码 `dist/fnstyle_1.1.107_all.fpk`，
+#    而 dist/ 已随「历史安装包移出仓库」改造删除 ⇒ 硬编码路径必然失效。
+#    现改为：版本号从 manifest 读、fpk 从参数或仓库根目录自动定位。
 
 set -uo pipefail
 
 CLI="$HOME/.workbuddy/skills/fnos-cli/scripts/fnos-cli"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-FPK="$ROOT/dist/fnstyle_1.1.107_all.fpk"
 PROBE_DIR="/vol1/1000/.nas-probe"
-VERSION="1.1.107"
+
+# ---- 版本号：manifest 是唯一权威来源 ----
+VERSION="${VERSION:-$(awk -F= '/^version[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2}' "$ROOT/manifest")}"
+if [ -z "$VERSION" ]; then
+  echo "❌ 无法从 manifest 解析版本号"; exit 1
+fi
+
+# ---- fpk 路径：显式参数优先，否则取仓库根目录构建产物 ----
+FPK="${1:-}"
+if [ -z "$FPK" ]; then
+  for cand in "$ROOT/fnstyle_${VERSION}_all.fpk" "$ROOT/fnstyle_${VERSION}.fpk"; do
+    [ -f "$cand" ] && { FPK="$cand"; break; }
+  done
+fi
 
 echo "═══════════════════════════════════════════════════"
 echo " FnStyle v${VERSION} NAS 部署"
@@ -92,7 +110,7 @@ for f in /var/apps/fnstyle/manifest \
          /usr/local/apps/@appcenter/fnstyle/ui/index.cgi \
          /usr/local/apps/@appcenter/fnstyle/ui/static/js/app.js \
          /usr/local/apps/@appcenter/fnstyle/ui/monitor_collect.py; do
-  OUT=$("$CLI" file download "$f" --yes 2>/dev/null | grep -oE '1\.1\.1[0-9]{2}' | head -1)
+  OUT=$("$CLI" file download "$f" --yes 2>/dev/null | grep -oE "${VERSION//./\\.}" | head -1)
   echo "     $f → ${OUT:-读不到}"
 done
 
@@ -118,6 +136,6 @@ echo "  · /vol1/appcenter-downloads 剩余内容（应只有老板自己的包�
 echo ""
 echo "═══════════════════════════════════════════════════"
 echo " 部署流程结束。实机视觉确认请老板在 NAS 桌面刷新查看："
-echo "   · 标签栏顶部空白已由 25.6px 压到 12px"
-echo "   · 标题栏「刷新/新标签页」图标已改为 13px Unicode 字符"
+echo "   · 主应用与 4 个壳均为 v${VERSION} 且 status=running"
+echo "   · 壳的 open_type=url（点图标以新浏览器页面打开，不顶掉桌面）"
 echo "═══════════════════════════════════════════════════"

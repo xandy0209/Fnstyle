@@ -166,6 +166,13 @@ def run_chrome_ex(url, resolver=None, timeout=30, extra=None):
     """
     prof = "/tmp/_v1220_topdoc_prof"
     cmd = [CHROME, "--headless=new", "--disable-gpu", "--no-sandbox",
+    # ⚠️⚠️ 必须加 --no-proxy-server（v1.2.22 实测定案）：
+    #   本机配了系统代理 ⇒ Chrome 对**非 .local** 的假域名走代理通道 ⇒
+    #   --host-resolver-rules 的 MAP 规则被绕过 ⇒ 页面落 chrome-error://
+    #   ⇒ 探针**假红**（不是被测代码的错）。
+    #   实测：ext.example.com 在加此参数前 100% 打不开，加后立即命中。
+    #   （⚠️ 旧注释「MAP 不能带端口」是**错判** —— 实测带端口同样有效。）
+    "--no-proxy-server",
            "--user-data-dir=%s" % prof,
            "--virtual-time-budget=8000",
            "--run-all-compositor-stages-before-draw",

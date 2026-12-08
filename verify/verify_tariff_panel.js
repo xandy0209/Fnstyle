@@ -163,7 +163,12 @@ function makeSandbox() {
     storage: { disks: [] }
   };
   const sheetHtml = M.powerSheetHtml(POWER_DATA);
-  check('抽屉含电价设置容器', sheetHtml.indexOf('data-tariff-box') > -1);
+  /* ⚠️ v1.2.22：电价设置已于 v1.1.84 迁到「配置管理」抽屉（thresholds-ui.js），
+     ⇒ 功耗抽屉里**不再**有 data-tariff-box。
+     这条断言停留在 v1.1.63 的旧 UI 模型 ⇒ 改为反向断言
+     （新位置的正确性由 verify_tariff_config_ui.js 覆盖）。 */
+  check('电价设置已迁出功耗抽屉（v1.1.84 起）',
+    sheetHtml.indexOf('data-tariff-box') === -1);
 
   /* ---------- 端到端：loadTariff 渲染面板 ---------- */
   section('④ 端到端：面板渲染内容');

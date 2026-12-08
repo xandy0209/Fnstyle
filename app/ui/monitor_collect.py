@@ -57,6 +57,16 @@ try:
 except Exception:  # pragma: no cover
     subprocess = None
 
+# 同目录公共模块（运行时数据目录解析的单一权威来源）。
+# ⚠️ 这里必须带回退：部分验证脚本用 importlib.spec_from_file_location 载入本文件，
+#    此时本目录**不在** sys.path 里 ⇒ 裸 `import fnstyle_paths` 会 ImportError。
+try:
+    import fnstyle_paths
+except ImportError:  # pragma: no cover
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fnstyle_paths
+
 
 # ⚠️ v1.1.68：部署探针。
 #    采集进程是常驻后台线程，替换 FPK 后若没重启进程，跑的仍是旧代码 ——
@@ -64,7 +74,7 @@ except Exception:  # pragma: no cover
 #    （nicDetail 里有新字段、但缺 tunnel 键，正是新旧代码混合的指纹）。
 #    这个常量会随 power 数据一起上报，从 API 一眼就能确认
 #    「NAS 上跑的到底是哪一版代码」，省掉逐字段比对。
-COLLECT_VERSION = "1.2.21"
+COLLECT_VERSION = "1.2.22"
 
 
 # ⚠️ v1.1.84：告警判定周期（秒）。
@@ -315,19 +325,11 @@ def _storage_monitor():
 
 
 def _storage_data_dir():
-    """存储监控数据目录（巡检历史库）。"""
-    for env in ("FNSTYLE_DATA_DIR", "TRIM_PKGVAR"):
-        p = os.environ.get(env)
-        if p and os.path.isdir(p):
-            return p
-    for cand in ("/var/apps/fnstyle/var", "/usr/local/apps/@appcenter/fnstyle/var",
-                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "var")):
-        try:
-            if os.path.isdir(cand):
-                return os.path.abspath(cand)
-        except Exception:
-            continue
-    return "/tmp"
+    """存储监控数据目录（巡检历史库）。
+
+    实现见 fnstyle_paths —— 5 个模块共用同一套解析规则。
+    """
+    return fnstyle_paths.data_dir()
 
 
 def storage_scan_now():

@@ -9,6 +9,15 @@ verify/.sandbox*/
 /fnstyle_*.fpk
 /fpk/
 
+# ---- 历史版本安装包归档（v1.2.22 起移出仓库）----
+#   历史 fpk 原本入库在 dist/（30 个 = 45MB，.git 一度涨到 136MB）。
+#   它们全部是**构建产物**（README 的发布流程本就写着「build.sh 输出到仓库根目录，
+#   发布前需自行 cp 到 dist/」）⇒ 不该入库。
+#   v1.2.22 已把 30 个历史版本全部补传为 GitHub Release asset
+#   （字节数逐个核对一致）⇒ 归档职责已由 Release 承担，仓库不再留副本。
+#   ⇒ 新版本发布后直接上传到 Release 即可，不要再 cp 到 dist/。
+/dist/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]
@@ -47,3 +56,9 @@ verify/.diag_harness/
 
 # ---- 回归跑批器产出的结果快照（每次端口号都变 ⇒ 不入库）----
 verify/result_*.json
+
+# ---- 探针截图产物（探针自建，每次跑都会覆盖 ⇒ 不入库）----
+#   verify/shot_*.png 是各 UI 探针的**输出**（探针写、不是读），
+#   历史上被误当成基线提交进来（16 张 = 4.7MB）。
+#   ⚠️ 正式的视觉归档位置是 docs/shots/（对比图等有留存价值的才放那里）。
+verify/shot_*.png

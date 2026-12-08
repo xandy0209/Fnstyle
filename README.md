@@ -184,9 +184,16 @@ cd Fnstyle
 bash build.sh              # 产出 ./fnstyle_1.2.0_all.fpk（仓库根目录）
 ```
 
-`build.sh` 输出到仓库根目录，发布前需自行 `cp` 到 `dist/`。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
+`build.sh` 输出到仓库根目录。脚本会重算 `manifest` 的 `checksum`（即 `app.tgz` 的 MD5）。
 
 构建是**可重复的** —— 同一份源码连构多次产出字节完全一致的安装包。
+
+> **v1.2.22 起：安装包不再入库仓库。**
+> 此前历史版本安装包放在仓库的 `dist/` 目录（30 个 = 45MB），但它们本质上都是
+> `build.sh` 的**构建产物**，不该占用版本库空间。v1.2.22 已把这 30 个历史版本
+> 全部补传为 GitHub Release asset（字节数逐个核对一致），归档职责由 Release 承担，
+> 仓库内的 `dist/` 已移除并加入 `.gitignore`。
+> ⇒ **发布新版本时直接把 `build.sh` 产出的 fpk 上传到对应 Release 即可，不要再 `cp` 到 `dist/`。**
 
 ---
 
