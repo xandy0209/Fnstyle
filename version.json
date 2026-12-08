@@ -3,9 +3,9 @@
   "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.21/fnstyle_1.2.21_all.fpk",
   "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.21/fnstyle_1.2.21_all.fpk",
   "changelog": "1.2.21：Docker 应用发布后，列表中直接显示已配置的外网地址。① 老板需求（2026-12-08）——「Docker 应用发布后在列表中显示所配置的外网地址。」② 缺口定位 —— 后端早已回填 externalUrl（读已安装壳的 ui/external_url），但前端 published 分支把「外网 URL」输入框整段隐藏 ⇒ 老板看不到自己录了什么。③ 实现 —— 新增 extAddrRow()：已发布时在端口行下方显示「外网地址」行，有地址则渲染为可点链接（target=_blank + rel=noopener，新标签页打开），未配置则明确写「外网地址：未配置」（不留空让人猜）；未发布时**不重复显示**（下方已有可编辑输入框）。④ 安全 —— 前端加协议白名单，只渲染 http/https（数据源可能是手工改过的文件），非 http(s) 一律按未配置处理。⑤ 布局 —— 外网地址放在 .di-main 内而非 .di-action（长 URL 会撑爆 flex 容器内在尺寸 ⇒ 窄屏反向溢出把「更新入口/撤下」挤出可视区，规则 80 同款坑），CSS 用 overflow-wrap:anywhere + word-break:break-all + min-width:0 允许折行。⑥ 验证 —— 新增 verify/verify_docker_ext_addr_display.py（50 项：源码静态 7 + 真实 load→api→render 链路 3 视口 × 14 + 伪协议防御 3），全绿。",
-  "sha256": "c98d9ecb1add53a63363cc21f557f27a95c0e26a273a324f47c05b9edf910280",
-  "size": 1673622,
-  "md5": "3285fb1a4b0d3eff1e304a57c1cf3ca0",
-  "releaseDate": "2026-12-08T01:53:00Z",
-  "publishedAt": "2026-12-08T01:53:00Z"
+  "sha256": "e2fc37a9a5f7cd5ed279037614401d155d11482e7b2ae3e276df6dcceebe46bd",
+  "size": 1674835,
+  "md5": "785766aee0c10650eb7bed2f5f2c480a",
+  "releaseDate": "2026-12-08T05:23:17Z",
+  "publishedAt": "2026-12-08T05:23:17Z"
 }
