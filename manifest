@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.19
+version             = 1.2.20
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.19：修掉「外网打开时页面顶部多出一条黑色工具条」，改为真正以窗口方式打开。① 现象（老板 2026-12-07 实测截图）—— 浏览器新标签页顶部多出一条黑色工具条（刷新/新标签页），老板原话「你真是乱搞啊，为什么外网打开会在页面顶部加这样一个标签？你这不是以窗口方式打开的啊」。② 根因 —— v1.2.14 为了在浏览器里保住那两个按钮，让承载页留在顶层当壳，而顶层没有 fnOS 标题栏可注入 ⇒ 兜底条被显示出来 ⇒ 顶部多一条自制黑边。③ 修复（老板拍板定案：内外网一致、彻底去掉、顶层直接跳目标）—— 承载页在顶层文档形态下直接把自己替换成目标应用（location.replace），标签页里就是干净的目标应用本体，零 UI 装饰；刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T；iframe 内（fnOS 客户端模式的 fnOS 应用窗口）保持老路——注入 fnOS 原生标题栏按钮，注入失败才用兜底条。④ 验证 —— 新增 verify/verify_shell_window_mode.py（CDP 口径，11 项：最终 URL 是目标、目标真渲染、无黑条、iframe 内形态未被误伤）；重写 verify_shell_topdoc_behavior.py（19 项）与 verify_shell_lan_split.py（62 项）指向新模型；全量回归 49/49 通过。
-checksum              = 08138fc4000aa6904844b3d245bd85a1
+changelog          = 1.2.20：承载页极简化——外网用配置的外网 URL、内网用内网地址，都以「新的浏览器页面」打开，其余多余逻辑全部删除。① 老板要求（2026-12-08）——「docker 应用发布桌面后，在外网时直接使用配置的外网 url 以新的浏览器页面打开，在内网时直接使用内网地址以新的浏览器页面打开。其他的多余逻辑操作（代码）都删除，保障应用的轻量化和整洁。」② 新标签页的语义来源 —— fnOS 桌面在 entry.open_type=url 时执行 window.open(承载页,'_blank')，承载页自己就在新标签页里，故只需 location.replace 把**自己这个标签页**换成目标，fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location，v1.2.13 曾因此把整个桌面顶掉）；承载页内部不再 window.open，因自动执行无用户手势必被弹窗拦截（实测返回 null）。③ 删除清单 —— 标题栏按钮注入 / 兜底黑条 / iframe 承载区 / realm 委托 / EXT_MODE 内嵌模式 / pending 跳转标记 / jumpLan / jumpExt / tick / escapeToTop / showFallback / trimDesktop.openApp 分支，以及 probe_external_embeddable 与 ext_mode 整条传递链（承载页不再内嵌任何内容 ⇒ 外网 URL 直接在顶层文档加载 ⇒ 完全不受 X-Frame-Options / CSP frame-ancestors 限制）。④ 验证 —— 新增 verify/verify_shell_minimal.py（43 项：静态极简性 + CDP 真实点击模拟桌面点图标 + 外网/内网/未配置行为 + 桌面未被顶掉）；重写 verify_shell_lan_split.py（45 项）、verify_shell_window_mode.py（14 项）、verify_shell_topdoc_behavior.py（18 项）指向新模型；修正 verify_docker_desktop_modes.py 的 iframe 断言；全量回归 51/51 通过。
+checksum              = 69099df6fb7e5fd169ca9ff158409536

@@ -11,19 +11,19 @@
 #
 # 本模块复刻 2026-11-28 已在老板 NAS 上跑通的「Docker 壳应用」方案：
 #   1. build_shell_app：把容器端口包成一个独立 fnOS 子应用 fpk
-#      （ui/index.cgi 用 iframe 内嵌容器端口 + 注入原生标题栏按钮）
+#      （ui/index.cgi 是**极简承载页**：判断内外网 → 把新标签页换成目标）
 #   2. 用 NAS 本机 /usr/local/bin/appcenter-cli install-fpk 安装
 #      → 应用中心自动在桌面创建图标
 #
 # 🔴 关键设计约束（全部来自 2026-11-28 实测踩坑）：
-#   ① 网关形态必须声明 gatewaySocket + gatewayPrefix，否则桌面 iframe
-#      内嵌明文 HTTP 容器端口会被浏览器「混合内容」拦截。
-#   ② ui/config 必须**最后**写 —— 打包中途 entries 的 url 会被改写
+#   ① ui/config 必须**最后**写 —— 打包中途 entries 的 url 会被改写
 #      （指向 CGI 承载页），先写 config 会丢掉改写。
-#   ③ entry.state 必须 = running，否则 getEntryList 过滤掉、桌面看不到图标，
+#   ② entry.state 必须 = running，否则 getEntryList 过滤掉、桌面看不到图标，
 #      且 fnOS 网关对 starting 状态的 entry 直接 404。
-#   ④ appname 不能重复（appcenter-cli 报 10236，无 force 覆盖）。
-#   ⑤ CGI 承载页的日志**禁止追加**（每次访问都触发 → 无限膨胀）。
+#   ③ appname 不能重复（appcenter-cli 报 10236，无 force 覆盖）。
+#   ④ CGI 承载页的日志**禁止追加**（每次访问都触发 → 无限膨胀）。
+#   ⑤ v1.2.20 起承载页**不再内嵌任何内容** ⇒ 外网 URL 直接在顶层文档加载
+#      ⇒ 不再需要判定 XFO / CSP frame-ancestors。
 # ---------------------------------------------------------------------------
 import hashlib
 import io
@@ -481,74 +481,6 @@ def external_url_warning(url):
 #
 # ★ 为什么探测结果必须**在发布时**固化进壳：
 #   壳是打包产物，发布后不重发就改不了；且探测结果对同一个 URL 是稳定的。
-# ---------------------------------------------------------------------------
-def probe_external_embeddable(url, timeout=12):
-    """探测外网 URL 是否允许被跨源 iframe 内嵌。
-
-    返回 (embeddable: bool, reason: str)：
-      embeddable=True  ⇒ 没发现禁止内嵌的响应头，可安全内嵌
-      embeddable=False ⇒ 明确禁止内嵌（reason 说明被哪条策略拦）
-    ★ 探测**失败**（超时/网络不通/DNS 解析不了）一律当作 embeddable=True
-      —— 保守放行，绝不因为探测不了就让老板的应用打不开。
-    """
-    s = str(url or "").strip()
-    if not s:
-        return True, ""
-    low = s.lower()
-    try:
-        import ssl as _ssl
-        import urllib.request as _ur
-
-        headers = {
-            "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                           "AppleWebKit/537.36 (KHTML, like Gecko) "
-                           "Chrome/140.0.0.0 Safari/537.36"),
-            "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
-            # ★ 禁压缩：gzip/deflate 解码会让 header 读取复杂化；
-            #   NAS 侧这些应用返回体本来就很小。
-            "Accept-Encoding": "identity",
-            "Connection": "close",
-        }
-        req = _ur.Request(s, headers=headers, method="GET")
-        ctx = None
-        if low.startswith("https://"):
-            ctx = _ssl.create_default_context()
-            # ⚠️ 外网应用常是自签证书 ⇒ 不能因证书问题误判为「不可内嵌」
-            ctx.check_hostname = False
-            ctx.verify_mode = _ssl.CERT_NONE
-        with _ur.urlopen(req, timeout=timeout, context=ctx) as resp:
-            hdrs = {}
-            try:
-                for k, v in resp.getheaders():
-                    hdrs[k.lower()] = v
-            except Exception:
-                pass
-    except Exception:
-        # 探测失败 ⇒ 保守按「可内嵌」处理（理由写进 reason 供 UI 提示）
-        return True, "探测未成功（按可内嵌处理）"
-
-    reasons = []
-    xfo = str(hdrs.get("x-frame-options") or "").strip().upper()
-    if xfo == "DENY":
-        reasons.append("X-Frame-Options: DENY")
-    elif xfo == "SAMEORIGIN":
-        reasons.append("X-Frame-Options: SAMEORIGIN（只允许同源内嵌）")
-    elif xfo:
-        # ALLOW-FROM 等老式指令：现代浏览器已忽略 ⇒ 不算禁止
-        pass
-
-    csp = str(hdrs.get("content-security-policy") or "")
-    m = re.search(r"frame-ancestors([^;]*)", csp, re.I)
-    if m:
-        fa = m.group(1).strip().lower()
-        if "'none'" in fa:
-            reasons.append("CSP frame-ancestors 'none'")
-        elif "'self'" in fa and len(fa) <= 16:
-            reasons.append("CSP frame-ancestors 'self'（只允许同源内嵌）")
-
-    if reasons:
-        return False, " + ".join(reasons)
-    return True, ""
 
 
 # ---------------------------------------------------------------------------
@@ -1103,31 +1035,27 @@ case "${1:-}" in
 esac
 """
 
-# 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
-# 承载页：iframe 内嵌网关路径 + 注入 fnOS 原生标题栏按钮
-# 🔴🔴🔴🔴🔴 v1.2.8：单图标 + 承载页自行判断内外网
+# 承载页（v1.2.20 极简版）：只判断内外网 + 把新标签页换成目标应用
 # ---------------------------------------------------------------------------
-# 老板要求（2026-12-05）：「发布到桌面就一个图标，打开后自行判断使用内网还是外网」
+# 老板要求（2026-12-08）：
+#   「docker 应用发布桌面后，在外网时直接使用配置的外网 url 以新的浏览器页面打开，
+#     在内网时直接使用内网地址以新的浏览器页面打开。
+#     其他的多余逻辑操作（代码）都删除，保障应用的轻量化和整洁。」
 #
-# 为什么不能沿用 v1.2.3 的「两个 entry」做法：
-#   一个 entry 的 uri 只能表达**一个**地址 ⇒ 内网直连地址与外网 URL 装不下两个
-#   ⇒ v1.2.3 只能另挂 .web 入口（第二个图标）⇒ 桌面上出现两个图标。
+# 契约（只有这一条，别的一概不做）：
+#   外网 ⇒ location.replace(老板录入的外网 URL)
+#   内网 ⇒ location.replace('http://' + location.hostname + ':' + 容器端口 + '/')
 #
-# v1.2.8 的正解：**只留 .main 一个图标**（openType=iframe，指向本承载页），
-#   由承载页在**运行时**按**浏览器地址**（location.hostname）自行判断：
-#     · 内网  ⇒ **顶层跳转**到 http://<host>:<port>/   （无 iframe ⇒ 无混合内容问题）
-#     · 外网  ⇒ **iframe 内嵌**老板录入的外网 URL（https）
-#
-# ★★★ 为什么内网必须「顶层跳转」而不是 iframe 内嵌（2026-12-05 实测）：
-#   fnOS 桌面顶层永远是 HTTPS，而容器端口是**明文 HTTP**
-#   ⇒ HTTPS 顶层 iframe 内嵌 HTTP 必被浏览器按「混合内容」拦截。
-#   实测（.workbuddy/tools/mixed_content_probe.py v2，无头 Chrome + 真实 HTTP 服务）：
-#     A1 http 顶层  + http iframe (LAN IP)      => CONTENT_MARK_FOUND  ✅
-#     A2 https 顶层 + https iframe (LAN IP)     => CONTENT_MARK_FOUND  ✅
-#     A3 https 顶层 + http  iframe (LAN IP)     => NO_CONTENT_DOCUMENT ❌ 被拦截
-#     A4 https 顶层 + http  iframe (127.0.0.1)  => NO_CONTENT_DOCUMENT ❌ 被拦截
-#   ⇒ 内网走**顶层跳转**（浏览器直接导航到 http://host:port/）⇒ 根本不产生 iframe
-#      ⇒ 没有混合内容 ⇒ 内网一定能打开。
+# ★★★ 为什么「以新的浏览器页面打开」不需要 window.open：
+#   fnOS 桌面在 open_type=url 时执行的是
+#     window.open(承载页, '_blank', 'noopener')
+#   ⇒ 承载页**自己就在一个新标签页/新窗口**里
+#   ⇒ 承载页只需 location.replace 掉**自己这个标签页** ⇒ 目标就在新页面呈现
+#   ⇒ fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location，
+#      v1.2.13 曾因 window.top.location.replace 把整个桌面顶掉）
+#   ⚠️ 承载页内部**不能**再 window.open：自动执行时无用户手势 ⇒ 被弹窗拦截 ⇒ 返回 null。
+#      （实测：无头 Chrome 下 window.open(url,'_blank') 返回 null；
+#        真实用户点击 <a target="_blank"> 才开得出新 target）
 #
 # ★ 为什么判断依据是「浏览器地址」而不是服务端探测：
 #   承载页与 fnOS 桌面**同源**（/cgi/ThirdParty/<app>/index.cgi 与桌面同 host）
@@ -1145,98 +1073,52 @@ SHELL_HTML = """<!doctype html>
 <title>{title}</title>
 <style>
   html,body{{margin:0;padding:0;height:100%;background:#0b0b0f}}
-  /* ===== iframe 承载区 ===== */
-  /* 🔴 iframe 是 replaced element：Chrome 对 fixed 定位的 iframe 用
-     `inset` 计算高度会退化成默认 150px（实测 top:40 + bottom:0 仍只有 150px 高）。
-     → 必须**显式给 height**。标题栏化后不再需要给顶部留白 → 100% 铺满。 */
-  #fw{{position:fixed;top:0;left:0;right:0;width:100%;height:100%;border:0;display:block;background:#fff}}
-
-  /* ===== 兜底工具条（仅当注入原生标题栏失败时才显示）===== */
-  #bar{{
-    position:fixed;top:0;left:0;right:0;z-index:2147483647;height:36px;
-    display:none;align-items:center;gap:10px;padding:0 10px 0 12px;
-    box-sizing:border-box;
-    background:rgba(20,20,24,.72);
-    border-bottom:1px solid rgba(255,255,255,.12);
-    font:500 13px/1 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;
-    color:#f2f2f5;
-  }}
-  #bar.fallback{{display:flex}}
-  #bar .spacer{{flex:1 1 auto;min-width:8px}}
-  #bar .btn{{
-    flex:0 0 auto;height:25px;padding:0 10px;border-radius:7px;box-sizing:border-box;
-    display:inline-flex;align-items:center;gap:5px;
-    font:500 12px/1 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
-    color:#f2f2f5;text-decoration:none;cursor:pointer;white-space:nowrap;
-    background:rgba(255,255,255,.10);
-    border:1px solid rgba(255,255,255,.16);
-    transition:background .16s ease,border-color .16s ease,transform .12s ease;
-  }}
-  #bar .btn:hover{{background:rgba(255,255,255,.20);border-color:rgba(255,255,255,.30)}}
-  #bar .btn.primary{{background:rgba(90,200,250,.20);border-color:rgba(90,200,250,.45)}}
-  #bar .ico{{font-size:12px;line-height:1}}
+  #msg{{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+        flex-direction:column;gap:8px;color:#f2f2f5;
+        font:400 14px/1.6 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;
+        text-align:center;padding:24px;box-sizing:border-box}}
 </style>
 </head>
 <body>
-<div id="bar">
-  <span class="spacer"></span>
-  <a id="btnReload" class="btn" href="#" title="重新加载"><span class="ico">&#8635;</span><span class="lbl">刷新</span></a>
-  <a id="btnPop" class="btn primary" href="{target}" target="_blank" rel="noopener noreferrer" title="在浏览器新标签页打开"><span class="ico">&#8599;</span><span class="lbl">新标签页</span></a>
-</div>
-<iframe id="fw" src="about:blank" allow="clipboard-read; clipboard-write"></iframe>
-<div id="noweb" style="display:none;position:fixed;inset:0;z-index:2147483646;
-     align-items:center;justify-content:center;flex-direction:column;gap:10px;
-     background:#0b0b0f;color:#f2f2f5;font:400 14px/1.6 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;
-     text-align:center;padding:24px;box-sizing:border-box">
+<div id="msg">
   <div style="font-size:30px">&#9888;</div>
-  <div style="font-weight:600;font-size:15px">外网访问未配置</div>
-  <div style="opacity:.72;max-width:420px">当前是通过外网地址访问，但这个应用没有配置外网 URL。<br>
-    请在 FnStyle 的「Docker 应用」里发布时填写外网 URL，或在内网环境下使用。</div>
+  <div style="font-weight:600;font-size:15px">{title}</div>
+  <div style="opacity:.72;max-width:420px" id="msgText"></div>
 </div>
 <script>
 (function(){{
-  // 🔴 v1.2.8：内网直连端口（由打包时注入）
+  /* ================================================================
+     ★★★ v1.2.20 极简承载页（老板 2026-12-08 拍板）
+     ================================================================
+     契约只有一条：
+       外网 ⇒ 用外网 URL，**新浏览器页面**打开
+       内网 ⇒ 用内网地址，**新浏览器页面**打开
+
+     之前那套（标题栏按钮注入 / 兜底黑条 / iframe 承载区 / realm 委托 /
+     EXT_MODE 内嵌模式 / pending 跳转标记 / trimDesktop.openApp）
+     **全部删除** —— 承载页只负责「判断内外网 + 替换自己这个标签页」，别的什么都不做。
+     刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T。
+  */
+
+  // 内网直连端口（打包时注入）
   var PORT = {port_js};
   // 外网 URL（老板录入；空串 = 未配置）
   var EXT = {target_js};
-  // 🔴🔴🔴 v1.2.12：外网是否允许被 iframe 内嵌（**发布时由服务端探测并固化**）。
-  //   'embed' = 允许内嵌（默认，保持 v1.2.8~v1.2.11 行为）
-  //   'top'   = **禁止内嵌**（响应头带 X-Frame-Options: DENY 或
-  //             CSP frame-ancestors 'none'）⇒ 必须顶层跳转，否则永远白屏。
-  var EXT_MODE = '{ext_mode}';
-  // 内网地址判定用的主机名（由打包时注入；通常是容器/主机的固定域名或 IP）
+  // 内网地址白名单（打包时注入）
   var LAN_HOSTS = {lan_hosts_js};
 
-  var fw = document.getElementById('fw');
-  var bar = document.getElementById('bar');
-  var noweb = document.getElementById('noweb');
-  var btnReload = document.getElementById('btnReload');
-  var btnPop = document.getElementById('btnPop');
-
-  // 外网 URL 可能为空 ⇒ 按钮的 href 要动态给
-  function popUrl() {{
-    if (isLan()) return lanUrl();
-    return EXT || (PORT ? lanUrl() : '#');
-  }}
-  function setPopHref() {{
-    try {{ btnPop.setAttribute('href', popUrl()); }} catch(e) {{}}
-  }}
-
-  /* ================================================================
-     ★★★ v1.2.8：判断「内网还是外网」——依据浏览器地址
-     ================================================================
+  /* ---------- 内外网判定 -------------------------------------------
      判据（按优先级）：
-       ① location.hostname 命中 LAN_HOSTS 里的内网地址 ⇒ 内网
-       ② 否则看是否**私有网段 / 本机名** ⇒ 内网
+       ① location.hostname 命中 LAN_HOSTS ⇒ 内网
+       ② 私有网段 / 本机名 ⇒ 内网
        ③ 其余 ⇒ 外网
-     ⚠️ 只看 location.hostname（浏览器地址栏里的主机名），
-        不看后端 —— 因为「内网/外网」对服务端来说是同一台机器。
+     ⚠️ 只看 location.hostname（浏览器地址栏里的主机名）——
+        对服务端来说内外网是同一台机器，只有浏览器知道自己在哪。
   */
   function isPrivateHost(h) {{
     if (!h) return false;
     h = String(h).toLowerCase().replace(/^\\[|\\]$/g, '');
     if (h === 'localhost' || h === '::1') return true;
-    // RFC1918 私有网段
     var m = h.match(/^(\\d{{1,3}})\\.(\\d{{1,3}})\\.(\\d{{1,3}})\\.(\\d{{1,3}})$/);
     if (m) {{
       var a = +m[1], b = +m[2];
@@ -1245,7 +1127,6 @@ SHELL_HTML = """<!doctype html>
       if (a === 172 && b >= 16 && b <= 31) return true;
       return false;
     }}
-    // fnOS 常见的内网主机名（.local / .lan / .home.arpa）
     if (/\\.(local|lan|home\\.arpa|internal)$/.test(h)) return true;
     return false;
   }}
@@ -1253,704 +1134,65 @@ SHELL_HTML = """<!doctype html>
   function isLan() {{
     var h = location.hostname;
     if (!h) return false;
-    var i;
-    for (i = 0; i < LAN_HOSTS.length; i++) {{
+    for (var i = 0; i < LAN_HOSTS.length; i++) {{
       if (LAN_HOSTS[i] && String(LAN_HOSTS[i]).toLowerCase() === h.toLowerCase()) return true;
     }}
     return isPrivateHost(h);
   }}
 
-  // 内网直连地址：用**当前浏览器访问的主机名** + 容器端口
+  // 内网直连地址：当前浏览器访问的主机名 + 容器端口
   // ⚠️ 用 location.hostname 而不是固定 IP ⇒ 内网用 IP 访问、用内网域名访问都通
   function lanUrl() {{
+    if (!PORT) return '';
     return 'http://' + location.hostname + ':' + PORT + '/';
   }}
 
-  /* 🔴🔴🔴 v1.2.10 关键修复：内网跳转**必须延后到注入完成之后**。
+  function targetUrl() {{
+    if (isLan()) return lanUrl();
+    return EXT || '';
+  }}
 
-     事故原理（老板 2026-12-06 实测：内网「有的有按钮、有的没有」）：
-       旧顺序是  load() → location.replace(lanUrl()) → 注册 setTimeout(tick,30)
-       `location.replace()` 是**异步导航**：当前脚本跑完、tick 已注册，
-       但**导航通常在 30ms 内就完成了 document 卸载**
-       ⇒ tick() 执行时承载页 document 已销毁 ⇒ **注入从未发生**
-       ⇒ 内网窗口**没有**「刷新/新标签页」按钮（竞态 ⇒ 时有时无）。
-
-     ⇒ 正解：内网**先注入、后跳转**（jumpLan() 可被延后调用），
-       跳转前的 tick() 成功注入即完成使命；跳转后按钮留在**顶层文档**里
-       （节点属顶层 realm ⇒ 不随 iframe 卸载而消失）⇒ 老板仍可点。
+  /* ---------- 打开目标（**新浏览器页面**）---------------------------
+     ⚠️ 这里用 location.replace，而不是 window.open：
+       · fnOS 桌面在 open_type=url 时已经用
+         `window.open(承载页, '_blank')` 把承载页开在**新标签页**里
+         ⇒ 承载页所在的那个标签页**本身就是新浏览器页面**
+       · 承载页只需把**自己这个标签页**换成目标 ⇒ 目标就在新页面呈现
+       · fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location）
+     ⚠️ 不用 window.open 再开一页：自动执行时无用户手势 ⇒ 被弹窗拦截 ⇒ 返回 null。
+       （实测：无头 Chrome 下 window.open(url,'_blank') 返回 null；真实点击 <a target="_blank"> 才开得出）
   */
-  var lanJumpDone = false;
-  var pendingLanJump = false;   // v1.2.10：内网待跳转标记（注入成功后才跳）
-
-  /* 🔴🔴🔴 v1.2.14：**顶层跳转的正确姿势**（v1.2.13 的 escapeToTop 是错的）。
-
-     ★★★ v1.2.13 的致命缺陷（老板 2026-12-07 实测「点开后直接在本浏览器打开外网url了」）：
-       v1.2.13 的兜底路径是 `window.top.location.replace(url)`。
-       ⇒ **整个 fnOS 桌面被替换成外网 URL**（老板抱怨的现象，一模一样）。
-       ★ 为什么①（trimDesktop.openApp）没走到？
-         **浏览器访问 fnOS 桌面时 `window.trimDesktop` 根本不存在**
-         （Playwright 实测真实桌面 has_trimDesktop=false）
-         ⇒ ① 是死代码 ⇒ 100% 落到② ⇒ 必被顶掉。
-       ★ 为什么非跳出 iframe 不可？
-         **fnOS 桌面的「应用窗口」本身就是 iframe**（bundle: `jsx('iframe',{{src:l}})`）
-         ⇒ 承载页必然在 iframe 内 ⇒ 跳出 iframe 只能替换顶层。
-
-     ⇒ v1.2.14 的正解：**entry 改用 `open_type=url`**
-       （见 desktop_entry.register_desktop_entry）
-       ⇒ 桌面走 `window.open(承载页,'_blank')`（浏览器模式）
-                或 `trimDesktop.openApp({{url}})`（fnOS 客户端模式）
-       ⇒ **承载页本身就是顶层文档** ⇒ 承载页里的 location.replace
-          就是**真正的顶层跳转** ⇒ 桌面完全不受影响 ✅
-
-     ⇒ 本函数随之改造（v1.2.14）：
-       ① 客户端模式（trimDesktop 存在）⇒ openApp（在 fnOS 窗口内打开，不动桌面）
-       ② **顶层文档** ⇒ 自身 location.replace（浏览器新标签页场景）
-       ③ ⚠️ **仍在 iframe 内**（老 entry 未重发布 / 客户端 openApp 失败）
-          ⇒ 绝**不能**用 window.top.location.replace（会把整个桌面顶掉！）
-          ⇒ 退而用自身 location.replace（只换 iframe 自己）⇒ 至少不会毁掉桌面。
-             此时若目标是 XFO 禁止内嵌的 ⇒ 白屏（但**桌面安全**），
-             属于「必须重新发布桌面图标让 entry 升级成 open_type=url」的可诊断信号。
-  */
-  function escapeToTop(url) {{
+  function openTarget(url) {{
     if (!url) return false;
-    // ① 首选：fnOS 桌面官方 API（仅 fnOS 客户端模式存在）
-    try {{
-      var td = null;
-      try {{ td = window.top && window.top.trimDesktop; }} catch(e0) {{ td = null; }}
-      if (td && typeof td.openApp === 'function') {{
-        td.openApp({{
-          appName: '{appname}',
-          title: {title_js},
-          icon: '',
-          url: url
-        }});
-        return true;
-      }}
-    }} catch(e1) {{ /* 继续走兜底 */ }}
-
-    // ② 本文档**就是顶层**（open_type=url ⇒ 浏览器新标签页打开承载页）
-    //    ⚠️ v1.2.14 实测结论：**不能用 window.open** ——
-    //       承载页是被桌面 `window.open` 打开的 ⇒ **自身没有用户手势**
-    //       ⇒ 承载页再调 window.open 会被浏览器**弹窗拦截**（实测返回 null）
-    //       ⇒ 只能 `location.replace`（浏览器标签页导航到目标）
-    //       ★ 关键：这是**浏览器标签页内部导航** ⇒ **fnOS 桌面完全不受影响** ✅
-    //         （v1.2.13 的 `window.top.location.replace` 是把**桌面**顶掉，
-    //           这里替换的是承载页自己所在的标签页 —— 两者天差地别）
-    //    🔴🔴🔴 v1.2.19（老板 2026-12-07 定案）：顶层时**直接把自己替换成目标**
-    //       ⇒ 标签页里就是**干净的目标应用本体** ⇒ 顶部没有我加的黑条
-    //       ⇒ 刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T
-    var isTop = false;
-    try {{ isTop = (window.top === window.self); }} catch(e2) {{ isTop = false; }}
-    if (isTop) {{
-      try {{ location.replace(url); return true; }} catch(e3) {{}}
-      try {{ location.href = url; return true; }} catch(e4) {{}}
-      return false;
-    }}
-
-    // ③ ⚠️ 仍在 iframe 内 ⇒ **禁止**碰 window.top.location
-    //    （那会把整个 fnOS 桌面替换掉 —— v1.2.13 的事故）
-    //    ⇒ 只导航自己（最多白屏，不毁桌面）
-    try {{ location.replace(url); return true; }} catch(e5) {{}}
-    try {{ location.href = url; return true; }} catch(e6) {{}}
+    try {{ location.replace(url); return true; }} catch(e) {{}}
+    // 兜底：某些浏览器对 replace 的 CSP 限制会抛错 ⇒ 退化为 href 跳转
+    try {{ location.href = url; return true; }} catch(e2) {{}}
     return false;
   }}
 
-  function jumpLan() {{
-    if (lanJumpDone) return;
-    lanJumpDone = true;
-    escapeToTop(lanUrl());
+  function fail(text) {{
+    var el = document.getElementById('msgText');
+    if (el) el.textContent = text;
   }}
 
-  /* 🔴🔴🔴 v1.2.12：外网「禁止内嵌」时走**顶层跳转**。
-     事故原理（老板 2026-12-07 实测：trackferry 桌面图标打不开）：
-       外网应用响应头带 X-Frame-Options: DENY / CSP frame-ancestors 'none'
-       ⇒ 任何 iframe 套它都会被浏览器拒绝 ⇒ 承载页的 fw.src = EXT 永远白屏。
-     ⚠️ v1.2.12 只把 `location.replace` 当成「顶层跳转」⇒ **实际只换了 iframe 自己** ⇒ 白屏依旧
-     ⇒ v1.2.13 改为 escapeToTop()（跳出 iframe）。
-     ⚠️ 同样**先注入、后跳转**：按钮注入完成再导航，避免 v1.2.10 的竞态。
-  */
-  var extJumpDone = false;
-  var pendingExtJump = false;   // v1.2.12：外网待跳转标记
-  function jumpExt() {{
-    if (extJumpDone) return;
-    extJumpDone = true;
-    escapeToTop(EXT);
-  }}
-
-  /* 🔴🔴🔴 v1.2.19：承载页是**顶层文档**（entry 已改 open_type=url）时的处理。
-     ★ 场景（v1.2.14 后的标准形态）：
-       浏览器模式：桌面 `window.open(承载页,'_blank')` ⇒ 承载页是**新标签页的顶层**
-       客户端模式：桌面 `trimDesktop.openApp({{url:承载页}})` ⇒ 承载页在 fnOS 窗口的 iframe 里
-
-     ★★★ 核心设计（v1.2.19 修正了 v1.2.14 的**第三个错误**）：
-       老板 2026-12-07 实测截图：外网点桌面图标 ⇒ 浏览器新标签页**顶部多出一条
-       黑色工具条**（我的兜底条）⇒ 老板原话：
-         「你真是乱搞啊，为什么外网打开会在页面顶部加这样一个标签？
-           你这不是以窗口方式打开的啊。」
-       ⇒ 根因：v1.2.14 在顶层时 **showFallback() + 承载页留在原地当壳**
-          ⇒ 那条黑条就暴露在页面顶部 ⇒ 老板要的「以窗口方式打开」没做到。
-       ⇒ v1.2.19 定案（老板拍板「完全去掉，顶层直接跳目标」）：
-         · **顶层** ⇒ 承载页**直接把自己替换成目标应用**（location.replace）
-           ⇒ 标签页里就是干净的目标应用本体 ⇒ **顶部零 UI 装饰** ✅
-           ⇒ 刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T
-           ⇒ 桌面完全不受影响 ✅
-         · **iframe 内**（fnOS 客户端模式的 fnOS 应用窗口）⇒ 保持 v1.2.14 老路：
-           注入 fnOS 原生标题栏按钮；注入失败才用兜底条（那里是唯一按钮入口）。
-    */
-  function isTopDoc() {{
-    try {{ return (window.top === window.self); }} catch(e) {{ return false; }}
-  }}
-
-  function load() {{
-    // 🔴🔴🔴 v1.2.19：**顶层文档 ⇒ 直接把自己替换成目标应用**（老板 2026-12-07 定案）
-    //
-    //   事故现场：老板外网点桌面图标 ⇒ 浏览器新标签页**顶部多了一条黑色工具条**
-    //   （我的兜底条：刷新 / 新标签页）⇒ 老板原话：「你真是乱搞啊，为什么外网打开
-    //   会在页面顶部加这样一个标签？你这不是以窗口方式打开的啊。」
-    //   ⇒ 根因：v1.2.14 为了在浏览器里保住那两个按钮，让承载页**留在顶层当壳**
-    //      ⇒ 顺带把兜底条也露了出来 ⇒ 顶部多一条自制黑边（截图里那条黑条）。
-    //   ⇒ v1.2.19 定案（老板拍板）：**内外网一致，顶层直接跳目标，零 UI 装饰**。
-    //      刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T ⇒ 不需要自制按钮。
-    //
-    //   ⚠️ 只在**顶层**这样做；iframe 内（fnOS 客户端模式的 fnOS 应用窗口）
-    //      仍走老路 —— 那里的兜底条是老板唯一的按钮入口，**不能删**。
-    if (isTopDoc()) {{
-      var tgt = isLan() ? lanUrl() : (EXT || '');
-      if (!tgt) {{
-        // 外网且未配置外网 URL ⇒ 保留「未配置」提示（必要信息，不是装饰）
-        noweb.style.display = 'flex';
-        fw.style.display = 'none';
-        setPopHref();
-        return;
-      }}
-      // ★ 顶层没有 fnOS 标题栏可注入 ⇒ 不存在「先注入后跳转」的约束 ⇒ 直接跳
-      //   ⚠️ 跳不动（极少见：浏览器策略拦截）才退到兜底条 ⇒ 正常路径**永不出现黑条**
-      if (!escapeToTop(tgt)) {{
-        showFallback();
-      }}
+  function boot() {{
+    var url = targetUrl();
+    if (!url) {{
+      fail(isLan()
+        ? '内网直连端口未配置，请检查该应用的发布配置。'
+        : '外网访问未配置。请在 FnStyle 的「Docker 应用」里发布时填写外网 URL，或在内网环境下使用。');
       return;
     }}
-    if (isLan()) {{
-      // ★ 内网：**顶层跳转**（不能 iframe 内嵌明文 HTTP ⇒ 混合内容会被拦截）
-      //   ⚠️ v1.2.10：跳转延后，由 tick() 在**注入成功后**触发。
-      //      若注入始终失败（找不到本窗口标题栏），兜底条会接管，
-      //      此时再跳（避免停在空白承载页）。
-      pendingLanJump = true;
-      return;
-    }}
-    // 外网：iframe 内嵌老板录入的外网 URL
-    if (!EXT) {{
-      noweb.style.display = 'flex';
-      fw.style.display = 'none';
-      setPopHref();
-      return;
-    }}
-    // 🔴 v1.2.12：外网应用**禁止被内嵌** ⇒ 顶层跳转，否则 iframe 永远白屏
-    if (EXT_MODE === 'top') {{
-      pendingExtJump = true;
-      return;
-    }}
-    try {{ fw.src = EXT; }} catch(e) {{}}
-    setPopHref();
+    // 把承载页所在的这个新标签页换成目标应用。
+    // ⚠️ 不调 window.close()：目标已在本页呈现，关掉会连目标一起关。
+    openTarget(url);
   }}
 
-  // 🔴🔴🔴 v1.2.14：**顶层 / iframe 内统一走 load()**。
-  //
-  // ⚠️⚠️⚠️ **v1.2.13 的隐藏 bug（本次一并修掉）**：
-  //   旧代码是 `if (window.top === window.self) {{ ...; return; }}`
-  //   ⇒ 这个 `return` 处于 **IIFE 顶层** ⇒ **直接终止整个 <script>**
-  //   ⇒ 后面的 `setTimeout(tick, 30)` **根本没注册**
-  //   ⇒ tick() 从不执行 ⇒ 兜底工具条不显示、pending 跳转不触发。
-  //   ★ 这就是「顶层直接访问承载页时，什么都不发生」的根因。
-  //
-  // ⇒ v1.2.14：**顶层与 iframe 内走完全相同的 load()**，
-  //    差异只体现在 escapeToTop() 内部（顶层→window.open；iframe内→仅导航自己）
-  //    与 tick() 内部（顶层→立即 showFallback 并消费 pending）。
-  load();
-
-  /* ================================================================
-     注入 fnOS 原生窗口标题栏（老板要求：按钮放到「缩小」图标左侧）
-     ================================================================
-     承载页 /cgi/ThirdParty/<app>/index.cgi 与桌面**同源** → 可直接操作
-     window.top.document（同源策略允许 iframe 访问父页 DOM）。
-
-     标题栏结构（2026-11-28 实测）：
-       .trim-ui__app-layout--header            （h=44，flex justify-between）
-         ├ .trim-ui__app-layout--header-title  （左侧：图标 + 应用名）
-         └ .flex.items-center                   （右侧：控制按钮组 w=138）
-              ├ div (46px) 最小化  x=1112
-              ├ div (46px) 最大化  x=1158
-              └ div (46px) 关闭    x=1204
-     → 做法：在控制按钮组**前面** insertBefore 两个按钮 → 视觉上就在「缩小」左侧。
-
-     🔴🔴 2026-11-29 老板实测纠错：**按钮会跑到别的窗口去**。
-        原实现用 `window.top.document.querySelector('.trim-ui__app-layout--header')`
-        —— 取的是**整个文档里第一个** header。fnOS 桌面是**多窗口并存**的
-        （截图里 FnStyle 窗口 + OpenList 窗口同时开着），哪个窗口的 iframe
-        先执行、DOM 里谁排前面，都是**时序/顺序决定**的 ⇒
-        按钮被注入到「另一个窗口」的标题栏上。
-        图1：OpenList 有按钮 / FnStyle 空；图2：反过来 —— 典型的不确定行为。
-
-     ✅ 正解（三级精确定位，逐级降级）：
-        ① 首选 `window.frameElement` —— 承载页自己所在的 iframe 元素，
-           它的**父链**里一定能找到「装着本 iframe 的那个窗口容器」；
-           找到该容器内的 header ⇒ 100% 精确，不可能跑到别的窗口。
-        ② 退而求其次：按**应用标题文本**在所有 header 里匹配
-           （fnOS 标题栏左侧就是应用名）。
-        ③ 都不行 ⇒ **宁可不注入**（保持窗口干净），
-           也不要乱注到别的窗口去 —— 宁可少个按钮，不可按钮错位。
-     */
-  var INJECT_ID = '__shell_actions__{appname}';
-  /* 🔴 v1.2.11：所属窗口容器的标记属性（每壳专属，避免跨壳串扰） */
-  var OWNER_ATTR = 'data-shell-owner-{appname}';
-  var MY_TITLE = {title_js};
-  /* 🔴🔴🔴 v1.2.8.1 关键修复：标记属性必须**每个壳专属**。
-     ⚠️ 旧实现用 `data-shell-actions`（**所有壳共用**）做清理锚点：
-          var strays = d.querySelectorAll('[data-shell-actions]');
-          if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) 删除
-        ⇒ **每个壳都会把「别的壳」的按钮当成「跑到别的窗口去的残留」删掉**
-        ⇒ 后打开的窗口删掉先打开窗口的按钮
-        ⇒ 而先打开的那个窗口 `settled=true` 不会重新注入
-        ⇒ **现象：只有最后打开的那个容器窗口有「刷新/新标签页」按钮**。
-     ⇒ 正解：标记属性带 appname（`data-shell-actions-<appname>`），
-        清理时**只查自己的** ⇒ 各窗口互不干扰。
-     ⚠️ 与 FnStyle 主应用的 `titlebar-actions.js` 同款做法：
-        主应用用 `data-fnstyle-actions`（专属）⇒ 不会碰壳的按钮。 */
-  var MARK_ATTR = 'data-shell-actions-{appname}';
-  /* 🔴🔴🔴 v1.2.8.1：realm 令牌（同主应用 titlebar-actions.js）。
-     iframe reload ⇒ 旧 realm 销毁，但顶层文档里的按钮节点还活着
-     ⇒ 只按 id 判「已存在就跳过」会让旧按钮**点击静默失效**
-     ⇒ 用令牌区分「本 realm 建的」与「上个 realm 建的」。 */
-  var REALM_TOKEN = 'r' + Date.now().toString(36) +
-                    Math.random().toString(36).slice(2, 8);
-  var REALM_ATTR = 'data-shell-realm';
-
-  function doc() {{
-    try {{ return window.top.document; }} catch(e) {{ return null; }}
+  if (document.readyState === 'loading') {{
+    document.addEventListener('DOMContentLoaded', boot);
+  }} else {{
+    boot();
   }}
-
-  /* ① 从本 iframe 往上找：找到包含本 iframe 的窗口容器 */
-  function findOwningWindow() {{
-    var d = doc();
-    if (!d) return null;
-    var fe = null;
-    try {{ fe = window.frameElement; }} catch(e) {{ fe = null; }}
-    if (!fe) return null;
-    var node = fe;
-    var guard = 0;
-    while (node && guard < 30) {{
-      guard++;
-      // 命中窗口容器：内部含 app-layout--header
-      if (node.querySelector && node.querySelector('.trim-ui__app-layout--header')) {{
-        return node;
-      }}
-      node = node.parentNode;
-    }}
-    return null;
-  }}
-
-  function findHeader() {{
-    var d = doc();
-    if (!d) return null;
-
-    // ① 精确：自身所属窗口容器里的 header
-    var own = findOwningWindow();
-    if (own) {{
-      var h = own.querySelector('.trim-ui__app-layout--header');
-      if (h) return h;
-    }}
-
-    // ② 降级：按标题文本匹配
-    var all = d.querySelectorAll('.trim-ui__app-layout--header');
-    for (var i = 0; i < all.length; i++) {{
-      var t = all[i].querySelector('.trim-ui__app-layout--header-title');
-      var txt = t ? (t.textContent || '').replace(/\\s+/g, '') : '';
-      if (txt && MY_TITLE && txt.indexOf(MY_TITLE.replace(/\\s+/g, '')) >= 0) {{
-        return all[i];
-      }}
-    }}
-
-    // ③ 绝不兜底到「第一个 header」—— 那正是按钮跑错窗口的元凶
-    return null;
-  }}
-
-  function buildActions(ownerEl) {{
-    // 用**顶层文档**建元素 → 样式与 fnOS 原生栏一致，不受本页 CSS 影响
-    var d = window.top.document;
-    var wrap = d.createElement('div');
-    wrap.id = INJECT_ID;
-    wrap.className = 'flex items-center shrink-0';
-    wrap.setAttribute(MARK_ATTR, '1');
-    wrap.setAttribute(REALM_ATTR, REALM_TOKEN);
-
-    /* 🔴🔴🔴 v1.2.10：点击处理必须**不依赖承载页 realm**。
-
-       事故原理（老板 2026-12-06 实测「有的点击后没有反应」）：
-         按钮节点建在**顶层文档**（属顶层 realm），
-         但 `addEventListener` 的**闭包**捕获的是承载页 realm 的
-         `load` / `popUrl` / `isLan` ⇒ 内网跳转后**承载页 realm 被销毁**
-         ⇒ 闭包里的引用全部失效 ⇒ **点击静默无反应**（不报错、不弹窗）。
-       ⚠️ 这与规则 87 的 realm 令牌是**两个独立的坑**：
-           87 管「旧节点留在顶层」（节点realm 错），
-           本条管「事件闭包属已销毁 realm」（闭包realm 错）。
-
-       ⇒ 正解：把行为参数写进 **data- 属性**，
-         事件处理函数只依赖 `window.top`（顶层 realm，永不销毁），
-         且用**顶层 document 的事件委托**（挂在顶层 document 上）。
-    */
-    var ACT_NS = '__shellact_{appname}';
-    d.documentElement.setAttribute(ACT_NS + '-port', String(PORT));
-    d.documentElement.setAttribute(ACT_NS + '-ext', EXT || '');
-    d.documentElement.setAttribute(ACT_NS + '-hosts', JSON.stringify(LAN_HOSTS || []));
-    /* 🔴🔴🔴 v1.2.11：把「本窗口的 iframe 元素」也登记到顶层。
-       「刷新」要刷新的是**本窗口的内容**，不是整个 fnOS 桌面顶层。
-       ⇒ 顶层委托靠它找到对应的 iframe（跨域安全：只操作 DOM 属性，不读 contentWindow）。 */
-    try {{
-      var fe = window.frameElement;
-      if (fe) {{
-        d.documentElement.setAttribute(ACT_NS + '-frame-id', fe.id || '');
-        // 无 id 时给一个唯一标记，便于顶层定位
-        if (!fe.id) {{
-          fe.setAttribute(ACT_NS + '-frame', '1');
-          d.documentElement.setAttribute(ACT_NS + '-frame-attr', ACT_NS + '-frame');
-        }}
-      }}
-    }} catch(e5) {{}}
-
-    function mkBtn(title, innerHTML, action) {{
-      var b = d.createElement('div');
-      b.className = 'flex h-full items-center shrink-0 cursor-pointer px-[10px]';
-      b.setAttribute('title', title);
-      b.setAttribute('role', 'button');
-      b.setAttribute('data-shell-action', action);
-      b.setAttribute('data-shell-ns', ACT_NS);
-      /* 🔴 v1.2.11：标记所属窗口容器 ⇒ 顶层委托能定位到「本窗口的 iframe」
-         ⇒ 「刷新」只刷本窗口内容，不刷整个桌面。
-         ⚠️ 标记的是**容器元素**，不是按钮自身 ⇒ closest() 会从按钮往上找到容器。 */
-      if (ownerEl && ownerEl.setAttribute) {{
-        if (!ownerEl.getAttribute(OWNER_ATTR)) {{
-          ownerEl.setAttribute(OWNER_ATTR, ACT_NS);
-        }}
-        b.setAttribute('data-shell-owner', ACT_NS);
-      }}
-      b.innerHTML = innerHTML;
-      return b;
-    }}
-
-    // 图标 + 文字（fnOS 原生栏是浅色底，文字继承原生颜色）
-    var icoReload = '<span style="display:inline-flex;align-items:center;margin-right:4px;font-size:13px;line-height:1">&#8635;</span>';
-    var icoPop    = '<span style="display:inline-flex;align-items:center;margin-right:4px;font-size:13px;line-height:1">&#8599;</span>';
-    var s1 = '<span style="font-size:13px;line-height:1;white-space:nowrap">刷新</span>';
-    var s2 = '<span style="font-size:13px;line-height:1;white-space:nowrap">新标签页</span>';
-
-    wrap.appendChild(mkBtn('重新加载', icoReload + s1, 'reload'));
-    wrap.appendChild(mkBtn('在浏览器新标签页打开', icoPop + s2, 'pop'));
-    return wrap;
-  }}
-
-  /* 🔴 v1.2.10：顶层事件委托（挂在**顶层 document**）。
-     ⇒ 事件处理只依赖顶层 realm ⇒ 承载页跳转销毁后**按钮依然可用**。
-
-     ⚠️⚠️⚠️ v1.2.10 关键坑：**realm 销毁时，浏览器会丢弃该 realm 注册的事件监听器**。
-       事故原理（老板 2026-12-06 实测「点击后没反应」）：
-         iframe reload ⇒ 旧承载页 realm 被销毁
-         ⇒ 旧 realm 注册在**顶层 document** 上的委托监听器**被浏览器丢弃**
-         ⇒ 新 realm 执行 ensureDelegation()，但看到 `data-shell-delegated=1`
-            （旧 realm 留下的标记还在 documentElement 上）⇒ **跳过注册**
-         ⇒ 顶层 document 上**再无任何委托** ⇒ 点按钮**完全没反应**
-         ⚠️ 且不报错、不弹窗，纯静默失败。
-       ⇒ 正解：标记必须**带 realm 令牌**（和 87 的 realm 令牌同款思路）：
-         令牌不匹配 ⇒ 说明当前 realm 没注册过 ⇒ **重新注册**。
-  */
-  function ensureDelegation() {{
-    var d = doc();
-    if (!d) return;
-    var DELEG_ATTR = 'data-shell-delegated';
-    // ★ 令牌 = **本 realm 身份**（realm 级常量，不是每次新生成）
-    //   ⇒ 同一 realm 重复调用不会重复注册；realm 换了（reload）就重新注册。
-    var myToken = REALM_TOKEN;
-    var cur = d.documentElement.getAttribute(DELEG_ATTR);
-    if (cur && cur === myToken) return;   // 本 realm 已注册 ⇒ 不重复注册
-
-    /* 🔴🔴🔴🔴🔴 v1.2.11 关键修复：**委托必须由【顶层 realm】注册**。
-
-       事故原理（老板 2026-12-06 23:11 实测「内网点击没反应」）：
-         v1.2.10 的委托是**在 iframe（承载页）realm 里**执行
-         `d.addEventListener('click', …)`（d = window.top.document）注册的
-         ⇒ 监听器函数对象属于 **iframe realm**
-         ⇒ 内网 `location.replace()` 整页跳转 ⇒ **iframe realm 被销毁**
-         ⇒ **浏览器会丢弃该 realm 注册在顶层 document 上的监听器**
-         ⇒ 内网窗口点按钮 → **完全没反应**（不报错、不弹窗）
-
-       ★ 实测 A/B 定案（无头浏览器，同源 HTTP 服务）：
-           ① iframe realm 往顶层 document 注册监听器 → 导航后 **不触发** ❌
-           ② 顶层 realm 自己注册监听器         → 导航后 **仍触发** ✅
-         ⇒ 正解：**让顶层 realm 执行注册动作**。
-
-       ⇒ 实现：把注册代码以**字符串**形式交给顶层 realm 执行
-         （顶层 realm 执行顶层 document.addEventListener ⇒
-            监听器函数对象属顶层 realm ⇒ iframe 导航/realm 销毁都不影响它）。
-       ⇒ 顶层 realm 永不销毁 ⇒ 监听器永久存活 ⇒ 内网跳转后按钮照样能点。
-    */
-    var handlerSrc = "(function(){{" +
-      "var d = document;" +
-      "if (d.documentElement.getAttribute('" + DELEG_ATTR + "') === " +
-        JSON.stringify(myToken) + ") return;" +
-      "d.documentElement.setAttribute('" + DELEG_ATTR + "', " + JSON.stringify(myToken) + ");" +
-      "d.addEventListener('click', function(e){{" +
-        "var t = e.target;" +
-        "while (t && t !== d.documentElement){{" +
-          "if (t.getAttribute && t.getAttribute('data-shell-action')) break;" +
-          "t = t.parentNode;" +
-        "}}" +
-        "if (!t || !t.getAttribute || !t.getAttribute('data-shell-action')) return;" +
-        "e.preventDefault();" +
-        "var ns = t.getAttribute('data-shell-ns') || '';" +
-        "var act = t.getAttribute('data-shell-action');" +
-        "var root = d.documentElement;" +
-        "var port = parseInt(root.getAttribute(ns + '-port') || '0', 10) || 0;" +
-        "var ext = root.getAttribute(ns + '-ext') || '';" +
-        "var hosts = [];" +
-        "try {{ hosts = JSON.parse(root.getAttribute(ns + '-hosts') || '[]'); }} catch(e2) {{}}" +
-        // ★ 内外网判定在**顶层 realm** 内自算（顶层 location 永不变）
-        "var h = (window.location && window.location.hostname) || '';" +
-        "var lan = false;" +
-        "for (var i = 0; i < hosts.length; i++){{" +
-          "if (hosts[i] && String(hosts[i]).toLowerCase() === String(h).toLowerCase()) {{ lan = true; break; }}" +
-        "}}" +
-        "if (!lan){{" +
-          "var hh = String(h).toLowerCase();" +
-          "if (hh === 'localhost' || hh === '::1' ||" +
-              "/^10\\./.test(hh) || /^192\\.168\\./.test(hh) ||" +
-              "/^172\\.(1[6-9]|2\\d|3[01])\\./.test(hh) ||" +
-              "/\\.(local|lan|home\\.arpa|internal)$/.test(hh)) {{ lan = true; }}" +
-        "}}" +
-        "var lanUrl = 'http://' + h + ':' + port + '/';" +
-        "if (act === 'reload'){{" +
-          // 🔴🔴🔴 v1.2.11：刷新**本窗口内容**，不是整个 fnOS 桌面。
-          //   旧实现 `window.top.location.reload()` ⇒ 刷新整个桌面顶层（老板实测报错）。
-          //   正解：找到**本窗口的 iframe** → 重新赋值 src（跨域安全，只操作 DOM 属性）。
-          "var fe = root.getAttribute(ns + '-frame-id');" +
-          "var fattr = root.getAttribute(ns + '-frame-attr') || '';" +
-          "var fr = null;" +
-          "if (fe) fr = d.getElementById(fe);" +
-          "if (!fr && fattr) fr = d.querySelector('[' + fattr + ']');" +
-          // ★ 兜底：按 data-shell-owner 的**值**找窗口容器（每壳专属）
-          "if (!fr) {{" +
-            "var own = null;" +
-            "var els = d.querySelectorAll('[data-shell-owner]');" +
-            "for (var q = 0; q < els.length; q++) {{" +
-              "if (els[q].getAttribute('data-shell-owner') === ns) {{ own = els[q]; break; }}" +
-            "}}" +
-            "if (own && own.querySelector) fr = own.querySelector('iframe');" +
-          "}}" +
-          "if (fr) {{" +
-            "try {{ fr.src = fr.src; }} catch(er) {{}}" +
-          "}} else {{" +
-            // 找不到 iframe ⇒ 退而重载**承载页自身**（顶层同源导航），仍不刷新整个桌面
-            "try {{ window.location.reload(); }} catch(er2) {{}}" +
-          "}}" +
-        "}} else {{" +
-          "var url = lan ? lanUrl : (ext || lanUrl);" +
-          "try {{ window.open(url, '_blank', 'noopener'); }} catch(e4) {{}}" +
-        "}}" +
-      "}}, false);" +
-    "}})();";
-
-    var ok = false;
-    try {{
-      // ★ 在**顶层 realm** 执行 ⇒ 监听器函数对象属顶层 realm ⇒ iframe 导航不影响
-      var w = window.top;
-      var fn = w.eval ? w.eval(handlerSrc) : null;
-      if (!fn) {{
-        // 顶层 eval 不可用 ⇒ 退路：注入 <script> 到顶层文档
-        var sc = d.createElement('script');
-        sc.textContent = handlerSrc;
-        (d.head || d.documentElement).appendChild(sc);
-        if (sc.parentNode) sc.parentNode.removeChild(sc);
-      }}
-      ok = true;
-    }} catch(e6) {{
-      ok = false;
-    }}
-    if (!ok) {{
-      // ⚠️ 兜底：直接在当前 realm 注册（跨 realm 会被丢弃，但至少当前能用）
-      try {{
-        d.documentElement.setAttribute(DELEG_ATTR, myToken);
-        d.addEventListener('click', function(e) {{ /* 见上方 handlerSrc 同逻辑 */ }}, false);
-      }} catch(e7) {{}}
-    }}
-  }}
-
-  function tryInject() {{
-    var d = doc();
-    if (!d) return false;
-    ensureDelegation();   // 🔴 v1.2.10：先确保顶层事件委托已挂上
-    var hdr = findHeader();
-    if (!hdr) return false;
-    // 右区 = header 里含 svg 的那个子元素（即控制按钮组）
-    var titleEl = hdr.querySelector('.trim-ui__app-layout--header-title');
-    var ctrlZone = null;
-    for (var i = 0; i < hdr.children.length; i++) {{
-      var c = hdr.children[i];
-      if (c !== titleEl && c.querySelector('svg')) {{ ctrlZone = c; break; }}
-    }}
-    if (!ctrlZone) return false;
-
-    // 🔴🔴 清理**跑到别的窗口**去的残留按钮（老板 2026-11-29 实测）。
-    //    ⚠️🔴🔴 v1.2.8.1：**只查自己的专属标记**（MARK_ATTR 带 appname）。
-    //       旧实现查 `[data-shell-actions]`（所有壳共用）
-    //       ⇒ 每个壳把别的壳的按钮当残留删掉
-    //       ⇒ 只有最后一个打开的窗口有按钮（老板 2026-12-06 实测反馈）。
-    //    ⚠️🔴🔴🔴 v1.2.10：**同 id 多节点**必须全量清理。
-    //       旧实现用 `d.getElementById(INJECT_ID)` 取「现有的那一个」
-    //       ⇒ 同 id 存在多个时**只返回第一个** ⇒ 其余重复节点永远清不掉
-    //       ⇒ 哑按钮（旧 realm 建的、点击静默失效）留在标题栏上
-    //       ⇒ 老板点到的可能是哑的那个 ⇒ 「点击后没反应」。
-    var strays = d.querySelectorAll('[' + MARK_ATTR + ']');
-    var myNodes = [];
-    for (var j = 0; j < strays.length; j++) {{
-      var st = strays[j];
-      if (st.id !== INJECT_ID || st.parentNode !== ctrlZone) {{
-        if (st.parentNode) st.parentNode.removeChild(st);
-      }} else {{
-        myNodes.push(st);          // ← 记下**本窗口内**所有同 id 节点
-      }}
-    }}
-
-    // 🔴🔴🔴 v1.2.8.1：跨 realm 判定（照抄 FnStyle 主应用 titlebar-actions.js 的做法）。
-    //   事故原理（主应用 2026-11-30 已踩过）：
-    //     iframe 一旦 reload，**旧文档的 realm 被销毁**，
-    //     但它在**顶层文档**里建的那组按钮还活着
-    //     （节点属顶层 realm，事件闭包属**已销毁的旧 realm**）。
-    //     新文档脚本若只判断「id 存在就跳过」⇒ 旧按钮**点击静默失效**
-    //     （老板体感：点一次刷新后，刷新/新标签页按钮就废了）。
-    //   ⇒ 用 realm 令牌区分「我建的」与「上个 realm 建的」，
-    //     后者一律重建。
-    //   ⚠️ v1.2.10：**逐个**判定（不能只判第一个）⇒ 任意一个不是本 realm 的
-    //     就整组重建，杜绝「哑按钮 + 活按钮并存」。
-    var needRebuild = false;
-    for (var m = 0; m < myNodes.length; m++) {{
-      if (myNodes[m].getAttribute(REALM_ATTR) !== REALM_TOKEN) {{ needRebuild = true; break; }}
-    }}
-    if (needRebuild) {{
-      for (var m2 = 0; m2 < myNodes.length; m2++) {{
-        if (myNodes[m2].parentNode) myNodes[m2].parentNode.removeChild(myNodes[m2]);
-      }}
-      myNodes = [];
-    }}
-    // 本 realm 且已在正确位置 → 幂等返回（不重复叠加）
-    if (myNodes.length === 1) return true;
-    // 同 id 出现多个（即使都是本 realm）⇒ 只留一个，其余清掉
-    for (var m3 = 1; m3 < myNodes.length; m3++) {{
-      if (myNodes[m3].parentNode) myNodes[m3].parentNode.removeChild(myNodes[m3]);
-    }}
-    if (myNodes.length === 1) return true;
-    /* 🔴 v1.2.11：把「所属窗口容器」传给 buildActions
-       ⇒ 按钮上带 data-shell-owner ⇒ 顶层委托能定位到**本窗口的 iframe**
-       ⇒ 「刷新」只刷本窗口内容，不刷整个 fnOS 桌面。
-       ⚠️ owner 取「含本 iframe 的窗口容器」⇒ 优先 findOwningWindow()，
-         退路用 header 的祖先链（至少要能 querySelector('iframe')）。 */
-    var ownerEl = findOwningWindow();
-    if (!ownerEl) {{
-      // 退路：从 header 往上找第一个含 iframe 的祖先
-      var up = hdr;
-      var guard = 0;
-      while (up && guard < 12) {{
-        guard++;
-        if (up.querySelector && up.querySelector('iframe')) {{ ownerEl = up; break; }}
-        up = up.parentNode;
-      }}
-    }}
-    var acts = buildActions(ownerEl);
-    // 🔴 插到控制按钮组**最前面** → 落在「最小化」按钮左侧
-    ctrlZone.insertBefore(acts, ctrlZone.firstChild);
-    return true;
-  }}
-
-  var tries = 0;
-  var settled = false;
-  function showFallback() {{
-    if (settled) return;
-    settled = true;
-    // 🔴 兜底工具条只在**确实找不到本窗口标题栏**时显示。
-    // ⚠️⚠️ v1.2.19（老板 2026-12-07）：**顶层路径绝不能调它** ——
-    //   顶层时调它 ⇒ 页面顶部多出一条黑色工具条（老板截图里的那条黑边）
-    //   ⇒ 老板原话「你真是乱搞啊……你这不是以窗口方式打开的啊」。
-    //   ⇒ 顶层路径改为**直接跳目标**，本函数只在「iframe 内找不到标题栏」
-    //      或「顶层跳转被浏览器拦截」时兜底出现。
-    bar.classList.add('fallback');
-    fw.style.top = '36px';
-    fw.style.height = 'calc(100% - 36px)';
-  }}
-
-  function tick() {{
-    tries++;
-    // 🔴🔴🔴 v1.2.19：**顶层文档 ⇒ 直接跳目标，不显示任何自制 UI**。
-    //   事故现场（老板 2026-12-07）：外网打开时页面**顶部多了一条黑色工具条**
-    //   ⇒ 老板原话「你真是乱搞啊……你这不是以窗口方式打开的啊」。
-    //   ⇒ 根因：v1.2.14 在顶层时 showFallback() + 保留承载页当壳
-    //      ⇒ 那条黑条（刷新/新标签页）就暴露在页面顶部。
-    //   ⇒ v1.2.19 定案（老板拍板）：**内外网一致，顶层直接跳目标，零 UI 装饰**。
-    //      刷新用浏览器自带 F5/⌘R，新标签页用浏览器自带 ⌘T。
-    //
-    //   ⚠️ 注意：**不能再在这里 showFallback()** —— 那正是黑条的来源。
-    //      load() 已在顶层路径直接调 escapeToTop() ⇒ 这里只需消费 pending 标记。
-    if (isTopDoc()) {{
-      // ⚠️ 顶层时没有 fnOS 标题栏可注入 ⇒ 不能等注入成功
-      //   ⇒ 直接消费 pending 标记（escapeToTop 内部走 location.replace，**换掉本页**）
-      if (pendingLanJump) {{ jumpLan(); return; }}
-      if (pendingExtJump) {{ jumpExt(); return; }}
-      // 外网可内嵌 ⇒ 承载页自己当壳（fw.src=EXT）
-      return;
-    }}
-    if (tryInject()) {{
-      bar.classList.remove('fallback');   // 注入成功 → 隐藏兜底工具条，iframe 铺满
-      fw.style.top = '0';
-      fw.style.height = '100%';
-      settled = true;
-      // 🔴🔴🔴 v1.2.10：内网 —— **注入成功后才跳转**。
-      //    按钮节点建在顶层文档里 ⇒ iframe 卸载也不消失 ⇒ 老板仍可点。
-      if (pendingLanJump) {{
-        // ⚠️ 微延迟：让本次 DOM 变更先提交，避免导航把注入结果一起带走
-        setTimeout(jumpLan, 50);
-      }}
-      // 🔴🔴🔴 v1.2.12：外网「禁止内嵌」—— 同样**注入成功后才跳转**。
-      if (pendingExtJump) {{
-        setTimeout(jumpExt, 50);
-      }}
-      return;
-    }}
-    if (tries < 40) {{
-      setTimeout(tick, 150);
-    }} else {{
-      // 40 × 150ms = 6s 仍未找到标题栏 → 启用兜底工具条
-      showFallback();
-      // 🔴🔴 v1.2.12：兜底工具条接管后，**该跳的还是要跳**
-      //    （否则外网禁止内嵌的应用会停在空承载页）。
-      if (pendingLanJump) {{ setTimeout(jumpLan, 50); }}
-      if (pendingExtJump) {{ setTimeout(jumpExt, 50); }}
-      // 🔴🔴 2026-11-29 修正：超时后**继续低频重试**。
-      //    原实现超时就永久放弃 —— 「首次打开」时 fnOS 窗口还没建好，
-      //    标题栏往往 6s 后才出现 ⇒ 首次永远降级、重开却正常，
-      //    这正是老板截图里两次打开表现不一致的另一半原因。
-      //    改成：超时后降级 + 每 2s 再试一次，成功就把兜底条收回去。
-      setTimeout(function() {{ tick(); }}, 2000);
-    }}
-  }}
-  setTimeout(tick, 30);
-
-  btnReload.addEventListener('click', function(e) {{
-    e.preventDefault();
-    // 🔴 v1.2.10：内网已跳转到应用本体 ⇒「刷新」应刷新**应用本体**，
-    //    而不是再走一次 load()（那只会置位 pendingLanJump 而不跳）。
-    // 🔴 v1.2.12：外网禁止内嵌时同样已跳走 ⇒ 同样直接刷新应用本体。
-    if (isLan() || (EXT_MODE === 'top' && EXT)) {{
-      try {{ location.reload(); }} catch(e) {{ if (isLan()) jumpLan(); else jumpExt(); }}
-    }}
-    else {{ load(); }}
-  }});
-  btnPop.addEventListener('click', function(e) {{ e.preventDefault(); window.open(popUrl(), '_blank', 'noopener'); }});
 }})();
 </script>
 </body>
@@ -1958,9 +1200,8 @@ SHELL_HTML = """<!doctype html>
 """
 
 
-def cgi_redirect(appname, title, target, port=None, lan_hosts=None,
-                 ext_mode="embed"):
-    """同源 CGI 承载页（v1.2.8：按浏览器地址自行判断内外网）。
+def cgi_redirect(appname, title, target, port=None, lan_hosts=None):
+    """同源 CGI 承载页（v1.2.20 极简版：只判断内外网 + 开新浏览器页面）。
 
     🔴🔴 2026-11-29 老板纠错：**承载页不许在 NAS 上留任何文件**。
        原实现每次访问都往 /vol1/1000/.nas-probe/ 写 cgi-hit-<app>.log
@@ -1969,16 +1210,15 @@ def cgi_redirect(appname, title, target, port=None, lan_hosts=None,
        老板铁律：我在 NAS 上产生的一切文件/缓存，收尾必须全部删除。
 
     v1.2.8：注入 port（内网直连端口）与 lan_hosts（内网地址白名单）。
-    v1.2.12：注入 ext_mode（外网是否允许 iframe 内嵌）。
+    v1.2.20：删掉 ext_mode（承载页不再 iframe 内嵌外网 URL ⇒ 无需判定能否内嵌）。
     """
     body = SHELL_HTML.format(title=title, target=target, appname=appname,
                              target_js=json.dumps(target),
                              title_js=json.dumps(title),
                              port_js=json.dumps(int(port or 0) or 0),
-                             ext_mode=(ext_mode or "embed"),
                              lan_hosts_js=json.dumps(list(lan_hosts or [])))
     return """#!/bin/bash
-# 桌面入口承载页：按浏览器地址自动分流（内网直连 / 外网内嵌）
+# 桌面入口承载页：按浏览器地址自动分流（内网直连 / 外网 URL），开新浏览器页面
 # 🔴 不写任何日志/标记文件 —— 承载页访问不得在 NAS 上留下残留。
 printf 'Content-Type: text/html; charset=utf-8\\r\\n'
 printf 'Cache-Control: no-store\\r\\n\\r\\n'
@@ -2880,7 +2120,7 @@ def _is_meaningful_version(v):
 def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                     icon_png=None, icon_64_png=None,
                     asset_version="", mode=MODE_DIRECT, entry_path="/",
-                    external_url="", lan_hosts=None, ext_mode="embed"):
+                    external_url="", lan_hosts=None):
     """生成壳应用 fpk。
 
     参数：
@@ -2896,20 +2136,17 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
       entry_path  访问路径（默认 "/"）
       external_url 外网 URL（v1.2.3 新增；空串表示未录入）
       lan_hosts 内网地址白名单（v1.2.8 新增；供承载页判断内外网）
-      ext_mode 外网是否允许 iframe 内嵌（v1.2.12 新增）：
-               'embed' = 允许内嵌（默认）；'top' = 禁止内嵌 ⇒ 顶层跳转
 
     返回 (ok, message)
 
-    🔴🔴🔴 v1.2.8：**单图标 + 承载页自行判断内外网**。
-      桌面只留 .main 一个图标（openType=iframe → 本承载页）：
-        内网 → 承载页**顶层跳转** http://<host>:<port>/（直连，无 iframe ⇒ 无混合内容）
-        外网 → 承载页 iframe 内嵌 external_url
+    🔴🔴🔴 v1.2.20：**单图标 + 承载页极简跳转**。
+      桌面只留 .main 一个图标（entry.open_type=url → 桌面 window.open 新标签页）：
+        承载页在新标签页里 location.replace 掉自己 ⇒ 目标在新页面呈现，桌面不受影响
       v1.2.3 曾用 type=url + protocol/port 靠 fnDomain 分流，
       但那样**装不下老板录入的外网 URL**（一个 uri 只能一个地址）⇒ 才有第二个图标。
     🔴🔴🔴 v1.2.3：**已删除同源网关形态**。
       现在只有一条链路：
-        桌面 entry（type=iframe → 承载页 → 内网直连/外网内嵌）
+        桌面 entry（open_type=url → 承载页 → 内网直连 / 外网 URL）
       **全程零代理、零改写** ⇒ SPA 路由基准不可能被污染。
     """
     if not (version or "").strip():
@@ -2960,16 +2197,12 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
                                                     version=version)
     asset_version = (asset_version or "").strip()
 
-    # 🔴🔴🔴🔴🔴 v1.2.8：单图标形态。
+    # 🔴🔴🔴🔴🔴 v1.2.8：单图标形态（v1.2.20 起 open_type 由发布时刷成 url）。
     #
     # ⚠️ v1.2.3 曾用 type="url" + protocol/port 直连（靠 fnDomain 做内外网分流）。
-    #    v1.2.8 改为 **type="iframe" 指向本承载页**：
-    #      · 桌面只有**一个**图标（不再另挂 .web 入口）
-    #      · 承载页按**浏览器地址**自行判断内外网：
-    #          内网 → 顶层跳转 http://<host>:<port>/（直连）
-    #          外网 → iframe 内嵌老板录入的外网 URL
-    #    ⚠️ 内网**必须**用顶层跳转而非 iframe 内嵌：fnOS 桌面顶层是 HTTPS，
-    #      容器端口是明文 HTTP ⇒ HTTPS 内嵌 HTTP 必被混合内容拦截（实测 A3/A4）。
+    #    v1.2.8 起改为**单一承载页**：桌面只有**一个**图标，
+    #      承载页按**浏览器地址**自行判断内外网，
+    #      再把自己这个（fnOS 用 window.open 开出的新）标签页换成目标。
     #    ⚠️ gatewaySocket / gatewayPrefix 仍必须留空 ⇒ 走 CGI 承载页不走网关。
     _epath = (entry_path or "/").strip() or "/"
     if not _epath.startswith("/"):
@@ -3009,31 +2242,22 @@ def build_shell_fpk(appname, title, port, out_path, desc=None, version=None,
         _external = (external_url or "").strip()
         _add_file(tf, "ui/external_url", ("%s\n" % _external).encode("utf-8"))
         # 🔴🔴🔴 v1.2.8：**承载页无条件打包**（不再「有外网 URL 才打」）。
-        #    原因：桌面只有 .main 一个图标，openType=iframe ⇒ 必须有承载页；
-        #          内网靠承载页做顶层跳转，外网靠它内嵌外网 URL。
+        #    原因：桌面只有 .main 一个图标 ⇒ 必须有承载页；
+        #          内网靠承载页开内网地址的新页面，外网靠它开外网 URL 的新页面。
         #    ⇒ 即使老板没填外网 URL，也要有承载页（外网场景显示明确提示）。
-        #
-        # 🔴 实机核查（2026-12-04，NAS 探针）：
-        #   openlist(5244) / lunatv(3000) / pansouweb(8888) 三个容器的
-        #   响应头**均无 X-Frame-Options，也无 CSP frame-ancestors**
-        #   ⇒ 跨源 iframe 内嵌不会被拒。
         #
         # ⚠️ lan_hosts：内网地址白名单（打包时由调用方给）。
         #    留空时承载页仍可按「私有网段 / .local / .lan」自动判断。
         _lan_hosts = list(lan_hosts or [])
-        # 🔴 v1.2.12：外网是否允许 iframe 内嵌（发布时探测并固化）
-        _ext_mode = "top" if (ext_mode == "top") else "embed"
         body = SHELL_HTML.format(title=title, target=_external,
                                  appname=appname,
                                  target_js=json.dumps(_external),
                                  title_js=json.dumps(title),
                                  port_js=json.dumps(int(port) or 0),
-                                 ext_mode=_ext_mode,
                                  lan_hosts_js=json.dumps(_lan_hosts))
         _add_file(tf, "ui/index.cgi",
                   cgi_redirect(appname, title, _external, port=port,
-                               lan_hosts=_lan_hosts,
-                               ext_mode=_ext_mode).encode(), mode=0o755)
+                               lan_hosts=_lan_hosts).encode(), mode=0o755)
         _add_file(tf, "ui/index.html", body.encode(), mode=0o644)
         # 🔴 ui/config 最后写（entries 刚被改写过）
         _add_file(tf, "ui/config",
@@ -3901,30 +3125,21 @@ def publish_to_desktop(container_name, title=None, port=None,
         steps.append("外网 URL：未录入（仅内网直连；外网访问时承载页会提示"
                      "「外网访问未配置」）")
 
-    # 🔴🔴🔴 v1.2.12：探测外网 URL **能否被 iframe 内嵌**。
-    #   事故（2026-12-07 老板实测：trackferry 桌面图标打不开，其他三个正常）：
-    #     外网窗口是 fnOS 桌面里的 iframe，承载页把外网 URL **再套一层 iframe**
-    #     ⇒ 外层框的 ancestor 链已有桌面这一层 ⇒ 外网应用若声明
-    #       X-Frame-Options: DENY / CSP frame-ancestors 'none'
-    #     就会拒绝被内嵌 ⇒ iframe 永远停在 about:blank ⇒ 打不开。
-    #   实测：trackferry 两个头都有；openlist / pansou / tv 都没有 ⇒ 只有它坏。
-    #   ⇒ 探测到禁止内嵌 ⇒ 壳切成「顶层跳转」模式（与内网同一条路径）。
-    _ext_mode = "embed"
-    if _ext_url:
-        _embed_ok, _embed_reason = probe_external_embeddable(_ext_url)
-        if _embed_ok:
-            steps.append("外网 URL 内嵌检查：允许被 iframe 内嵌")
-        else:
-            _ext_mode = "top"
-            steps.append("外网 URL 内嵌检查：⚠️ 禁止被 iframe 内嵌（%s）"
-                         % _embed_reason)
-            steps.append("→ 该应用将改为**顶层跳转**打开（否则窗口会一直白屏）")
+    # 🔴🔴🔴 v1.2.20：**删掉「外网 URL 能否被 iframe 内嵌」的探测**。
+    #   v1.2.12 之所以要探测：承载页把外网 URL **再套一层 iframe**，
+    #   目标若声明 X-Frame-Options: DENY / CSP frame-ancestors 'none'
+    #   就会被拒 ⇒ iframe 永远停在 about:blank ⇒ 白屏。
+    #   ★ v1.2.20 极简版：承载页**不再内嵌任何东西**，
+    #     只做 location.replace ⇒ 目标在**顶层文档**里加载
+    #     ⇒ **完全不受 XFO / CSP 限制**
+    #     ⇒ 这个探测与 ext_mode 机制整体失去意义 ⇒ 全部删除。
+    #   （省掉一次发布时的外网 HTTP 探测 ⇒ 发布更快、无网络依赖。）
 
     # 🔴🔴🔴 v1.2.8：内网地址白名单（供承载页判断「内网还是外网」）。
     #   为什么需要：承载页只读 location.hostname ⇒ 若老板用**内网域名**
     #   （如 nas.192.168.1.10 / fnos-nas.local / 企业 mDNS 名）访问，
     #   且该域名不是私有网段字面量 ⇒ 光靠 isPrivateHost() 会**漏判成外网**
-    #   ⇒ 承载页会去内嵌老板的外网 URL ⇒ 内网访问反而绕远路。
+    #   ⇒ 承载页会去开老板的外网 URL ⇒ 内网访问反而绕远路。
     #   ⇒ 把 NAS 自身的主机名 + 本机所有 IP 都写进白名单。
     _lan_hosts = collect_lan_hosts()
     if _lan_hosts:
@@ -3938,8 +3153,7 @@ def publish_to_desktop(container_name, title=None, port=None,
                               mode=_mode,
                               entry_path=_labels["path"] or "/",
                               external_url=_ext_url,
-                              lan_hosts=_lan_hosts,
-                              ext_mode=_ext_mode)
+                              lan_hosts=_lan_hosts)
     steps.append("生成安装包：%s" % msg)
     if asset_version:
         steps.append("资产版本号：%s（静态资源 URL 追加 ?v=，强制回源）"

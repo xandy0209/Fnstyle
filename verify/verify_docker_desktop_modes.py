@@ -312,7 +312,14 @@ def main():
           repr(by.get("ui/external_url")))
     html = by.get("ui/index.html", b"").decode("utf-8", "replace")
     check("承载页内嵌外网 URL", ext in html)
-    check("承载页含 iframe", "<iframe" in html)
+    # 🔴 v1.2.20：承载页**不再内嵌任何内容** ⇒ 无 iframe、无黑条、无自制按钮
+    check("承载页**不含** iframe（v1.2.20 极简：只做 location.replace）",
+          "<iframe" not in html)
+    check("承载页**不含**顶部黑条元素（id=bar）", 'id="bar"' not in html)
+    check("承载页**不含**自制按钮（刷新 / 新标签页）",
+          "btnReload" not in html and "btnPop" not in html)
+    check("承载页用 location.replace 跳转（不在页内再开一页）",
+          "location.replace(" in html)
     cgi = by.get("ui/index.cgi", b"").decode("utf-8", "replace")
     check("index.cgi 输出 text/html", "text/html" in cgi)
     check("index.cgi 含外网 URL", ext in cgi)

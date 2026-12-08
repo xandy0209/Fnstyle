@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.2.19 专项回归：承载页在【顶层文档】形态下是否真的「以窗口方式打开」。
+"""v1.2.20 专项回归：承载页在【顶层文档】形态下是否真的「以新的浏览器页面打开」。
 
-★ 背景（老板 2026-12-07 反馈 —— 带截图）
+★★★ 老板 2026-12-08 拍板
 --------------------------------------------------------------------------
-  「你真是乱搞啊，为什么外网打开会在页面顶部加这样一个标签？
-    你这不是以窗口方式打开的啊。」
+  「docker 应用发布桌面后，在外网时直接使用配置的外网 url 以新的浏览器页面打开，
+    在内网时直接使用内网地址以新的浏览器页面打开。
+    其他的多余逻辑操作（代码）都删除，保障应用的轻量化和整洁。」
 
-  ⇒ 截图：浏览器新标签页**顶部多出一条黑色工具条**（我的兜底条：刷新/新标签页）
-  ⇒ 老板要的是「点开就是一个**干净的目标应用窗口/标签页**」
-  ⇒ 老板拍板定案：「完全去掉，顶层直接跳目标」+「内外网一致」
+★ 新标签页的语义来源（本文件的核心认知）
+--------------------------------------------------------------------------
+  fnOS 桌面在 entry.open_type=url 时执行的是
+      window.open(承载页, '_blank', 'noopener')
+  ⇒ 承载页**自己就在一个新标签页/新窗口**里
+  ⇒ 承载页只需 `location.replace(目标)` 把自己这个标签页换成目标
+  ⇒ fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location，
+     v1.2.13 曾因 window.top.location.replace 把整个桌面顶掉）
+  ⚠️ 承载页内部**不能**再 window.open：自动执行时无用户手势 ⇒ 被弹窗拦截 ⇒ 返回 null。
+     （实测：无头 Chrome 下 window.open(url,'_blank') 返回 null；
+       真实用户点击 <a target="_blank"> 才开得出新 target）
 
 ★ 为什么必须用 CDP，不能只用 --dump-dom
 --------------------------------------------------------------------------
@@ -17,28 +26,23 @@
   ⇒ 顶层 DOM 是个 40 字节空壳（实测）
   ⇒ ⇒ **无法证明「目标页真的渲染出来了」**
   ⇒ 而「承载页元素消失」只能证明「承载页卸载了」，
-     不能区分「跳到了目标页」与「跳到了错误页/错误页」。
+     不能区分「跳到了目标页」与「跳到了错误页」。
 
   ★ CDP 能在跳转**之后**取到：
     - 真实的 location.href（最终 URL）
     - 渲染完成的 DOM（能看到目标页的 marker）
     - 页面标题
-  ⇒ 这才是「以窗口方式打开」的**决定性证据**。
+  ⇒ 这才是「以新的浏览器页面打开」的**决定性证据**。
 
 ★ 判据（三条同时成立才算通过）
 --------------------------------------------------------------------------
   ① 最终 URL 是**目标应用**的 URL（不是承载页 URL）
   ② 渲染后的 DOM 含目标应用的 marker（EXT_TARGET_LOADED）
-  ③ DOM 里**没有**承载页自己的元素（#bar / #fw / #noweb）
+  ③ DOM 里**没有**承载页自己的元素（#msg / #msgText）
      ⇒ 顶部没有那条黑色工具条（老板的原话）
 
-★ 两种宿主形态都要验（验证盲区铁律）
---------------------------------------------------------------------------
-  ① 顶层文档（open_type=url）⇒ 桌面 window.open(承载页,'_blank')
-     ⇒ v1.2.19：**直接把自己替换成目标** ⇒ 干净的目标窗口 ✅
-  ② 桌面 iframe 内（open_type=iframe）⇒ 桌面建 fnOS 应用窗口
-     ⇒ 老路：注入 fnOS 原生标题栏按钮；注入失败才用兜底条
-     ⇒ ⚠️ 新逻辑绝不能误伤这条路径（否则窗口白屏）
+★ 本模块同时是 CDP 客户端的**公共实现**（verify_shell_minimal.py 依赖这里的
+  CDP / WS / free_port）⇒ 别删这三个符号。
 
 ★ 为什么全程用本地 HTTP server，不用真外网 URL
 --------------------------------------------------------------------------
@@ -51,7 +55,6 @@ import http.server
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -64,9 +67,7 @@ UI = os.path.join(ROOT, "app", "ui")
 sys.path.insert(0, UI)
 sys.path.insert(0, os.path.join(ROOT, "verify"))
 
-import verify_shell_topdoc_behavior as V  # noqa: E402
-
-CHROME = V.CHROME
+CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
 PASS = []
 FAIL = []
@@ -198,33 +199,78 @@ def free_port():
     return p
 
 
-def serve_with_ported_target(ext_mode="embed", host="ext.example.com",
-                              shell_only=False):
+# ---------------------------------------------------------------------------
+# 页面素材
+# ---------------------------------------------------------------------------
+PROBE_TARGET_HTML = (
+    "<!doctype html><html><head><meta charset='utf-8'></head>"
+    "<body style='margin:0;font:14px sans-serif'>"
+    "<span id='marker'>EXT_TARGET_LOADED</span></body></html>"
+)
+
+DESKTOP_HTML = """<!doctype html><html><head><meta charset="utf-8"></head>
+<body style="margin:0;background:#123">
+<span id="deskmarker">DESKTOP_ALIVE</span>
+<div id="win" style="position:fixed;inset:40px;border:2px solid #fff">
+<iframe id="appframe" src="/shell" style="width:100%;height:100%;border:0"></iframe>
+</div>
+</body></html>"""
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    shell_html = ""
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="text/html; charset=utf-8"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        if p == "/shell":
+            self._send(200, self.shell_html)
+        elif p == "/target":
+            self._send(200, PROBE_TARGET_HTML)
+        elif p == "/desktop":
+            self._send(200, DESKTOP_HTML)
+        else:
+            self._send(404, "nf")
+
+
+def build_shell_html(port, ext_url, lan_hosts):
+    """用**真实的** SHELL_HTML（别手抄一份）。"""
+    import docker_desktop as dd
+    return dd.SHELL_HTML.format(
+        title="probe",
+        target=ext_url,
+        appname="fnstyle-dk-probe",
+        target_js=json.dumps(ext_url),
+        title_js=json.dumps("probe"),
+        port_js=json.dumps(int(port)),
+        lan_hosts_js=json.dumps(list(lan_hosts or [])),
+    )
+
+
+def serve_with_ported_target(host="ext.example.com"):
     """起 server 并返回 (httpd, port, ext_url)。
 
     ★★ 关键：ext_url **必须显式带端口** ——
-      Chrome resolver 规则写的是 `MAP <host> 127.0.0.1`（**不带端口**）
+      Chrome resolver 规则若写 `MAP <host> 127.0.0.1`（**不带端口**）
       ⇒ 域名默认解析到 **80** ⇒ 目标页若不带端口 ⇒ 连接被拒
       ⇒ Chrome 显示 `chrome-error://chromewebdata/` ⇒ 探针假红（环境错，不是代码错）。
-      ⇒ 承载页 URL 与目标 URL **都**要带端口。
     """
     port = free_port()
     ext_url = "http://%s:%d/target" % (host, port)
-    shell = V.build_shell_html(5244, ext_url, ["nas.local"], ext_mode=ext_mode)
-    if not shell_only:
-        shell = V.instrument(shell)
+    shell = build_shell_html(5244, ext_url, ["nas.local"])
 
-    class H(V.Handler):
+    class H(Handler):
         shell_html = shell
-
-        def do_GET(self):
-            p = self.path.split("?")[0]
-            if p == "/shell":
-                self._send(200, self.shell_html)
-            elif p == "/target":
-                self._send(200, V.PROBE_TARGET_HTML)
-            else:
-                self._send(404, "nf")
 
     httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), H)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -234,8 +280,8 @@ def serve_with_ported_target(ext_mode="embed", host="ext.example.com",
 def chrome_with_cdp(url, resolver=None, wait=4.0, port=None):
     """启动带 CDP 的无头 Chrome，返回 (proc, cdp, cleanup)。"""
     port = port or free_port()
-    prof = "/tmp/_v1219_cdp_prof"
-    shutil.rmtree(prof, ignore_errors=True)
+    prof = "/tmp/_v1220_window_prof"
+    subprocess.run(["rm", "-rf", prof], check=False)
     cmd = [CHROME, "--headless=new", "--disable-gpu", "--no-sandbox",
            "--user-data-dir=%s" % prof,
            "--remote-debugging-port=%d" % port]
@@ -291,39 +337,49 @@ def stop(proc, cdp):
             pass
 
 
+def cdp_eval(cdp, expr, timeout=20):
+    """⚠️ CDP.cmd() 已剥掉外层 {"id":..,"result":{..}}，
+       返回的就是 Runtime.evaluate 的 result 对象：
+         {"result": {"type":"string","value":"..."}}
+       ⇒ 这里只能再剥**一层** result，多剥会拿到 None。
+    """
+    r = cdp.cmd("Runtime.evaluate",
+                {"expression": expr, "returnByValue": True,
+                 "awaitPromise": True}, timeout=timeout)
+    inner = (r or {}).get("result") or {}
+    if inner.get("subtype") == "error":
+        return None
+    return inner.get("value")
+
+
 # ---------------------------------------------------------------------------
 # E 段：顶层 + 外网 ⇒ 最终 URL 是目标应用、DOM 有目标 marker、没有黑条
 # ---------------------------------------------------------------------------
-def case_top_to_target(ext_mode="embed", host="ext.example.com", tag="E"):
-    section("%s 顶层文档 + 外网 %s ⇒ 以窗口方式打开（跳到目标本体）"
-            % (tag, ext_mode))
-    httpd, port, ext_url = serve_with_ported_target(ext_mode=ext_mode, host=host)
+def case_top_to_target(host="ext.example.com", tag="E"):
+    section("%s 顶层文档 + 外网 ⇒ 以新的浏览器页面打开（跳到目标本体）" % tag)
+    httpd, port, ext_url = serve_with_ported_target(host=host)
     proc = cdp = None
     try:
-        resolver = "MAP %s 127.0.0.1" % host
+        resolver = "MAP %s 127.0.0.1:%d" % (host, port)
         proc, cdp = chrome_with_cdp("http://%s:%d/shell" % (host, port),
                                     resolver=resolver, wait=4.0)
-        url = cdp.cmd("Runtime.evaluate",
-                      {"expression": "location.href", "returnByValue": True})
-        href = (url.get("result") or {}).get("value") or ""
-        dom = cdp.cmd("Runtime.evaluate",
-                      {"expression": "document.documentElement.outerHTML",
-                       "returnByValue": True})
-        html_now = (dom.get("result") or {}).get("value") or ""
-        title = cdp.cmd("Runtime.evaluate",
-                        {"expression": "document.title", "returnByValue": True})
-        tval = (title.get("result") or {}).get("value") or ""
+        href = cdp_eval(cdp, "location.href")
+        html_now = cdp_eval(cdp, "document.documentElement.outerHTML")
+        tval = cdp_eval(cdp, "document.title")
 
-        ck("/target" in href and ":%d" % port in href,
-           "%s1 最终 URL 是目标应用（不是承载页）" % tag,
-           "href=%r" % href)
-        ck("EXT_TARGET_LOADED" in html_now,
+        ck("/target" in (href or "") and ":%d" % port in (href or ""),
+           "%s1 最终 URL 是目标应用（不是承载页）" % tag, "href=%r" % href)
+        ck("EXT_TARGET_LOADED" in (html_now or ""),
            "%s2 目标应用真的渲染出来了（DOM 含目标 marker）" % tag,
-           "dom 长度=%d title=%r" % (len(html_now), tval))
-        ck('id="bar"' not in html_now and "刷新" not in html_now
-           and "新标签页" not in html_now,
+           "dom 长度=%d title=%r" % (len(html_now or ""), tval))
+        ck('id="msg"' not in (html_now or "")
+           and "刷新" not in (html_now or "")
+           and "新标签页" not in (html_now or ""),
            "%s3 顶部没有自制黑色工具条（老板截图里那条黑边已消失）" % tag,
-           "dom 前 160 字=%r" % html_now[:160])
+           "dom 前 160 字=%r" % (html_now or "")[:160])
+        ck("<iframe" not in (html_now or ""),
+           "%s4 承载页不再内嵌 iframe（目标在顶层文档加载 ⇒ 不受 XFO 限制）" % tag,
+           "dom 前 160 字=%r" % (html_now or "")[:160])
     except Exception as e:
         ck(False, "%s 顶层跳目标实测（异常）" % tag, repr(e))
     finally:
@@ -332,25 +388,24 @@ def case_top_to_target(ext_mode="embed", host="ext.example.com", tag="E"):
 
 
 # ---------------------------------------------------------------------------
-# F 段：iframe 内形态 ⇒ 顶层新逻辑**不能**误伤（否则窗口白屏）
+# F 段：iframe 内形态 ⇒ 承载页**只替换自己**，桌面顶层完全不受影响
 # ---------------------------------------------------------------------------
 def case_iframe_not_broken():
-    section("F 桌面 iframe 嵌套形态（老路没被顶层逻辑误伤）")
+    section("F 桌面 iframe 嵌套形态（承载页被套在 iframe 里）")
     host = "ext2.example.com"
     port = free_port()
     ext_url = "http://%s:%d/target" % (host, port)
-    shell = V.build_shell_html(5244, ext_url, ["nas.local"], ext_mode="embed")
-    shell = V.instrument(shell)
+    shell = build_shell_html(5244, ext_url, ["nas.local"])
 
-    class DHandler(V.Handler):
+    class DHandler(Handler):
         def do_GET(self):
             p = self.path.split("?")[0]
             if p == "/shell":
                 self._send(200, shell)
             elif p == "/target":
-                self._send(200, V.PROBE_TARGET_HTML)
+                self._send(200, PROBE_TARGET_HTML)
             elif p == "/desktop":
-                self._send(200, V.DESKTOP_HTML)
+                self._send(200, DESKTOP_HTML)
             else:
                 self._send(404, "nf")
 
@@ -358,23 +413,19 @@ def case_iframe_not_broken():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     proc = cdp = None
     try:
-        resolver = "MAP %s 127.0.0.1" % host
+        resolver = "MAP %s 127.0.0.1:%d" % (host, port)
         proc, cdp = chrome_with_cdp("http://%s:%d/desktop" % (host, port),
                                     resolver=resolver, wait=4.0)
-        url = cdp.cmd("Runtime.evaluate",
-                      {"expression": "location.href", "returnByValue": True})
-        href = (url.get("result") or {}).get("value") or ""
-        dom = cdp.cmd("Runtime.evaluate",
-                      {"expression": "document.documentElement.outerHTML",
-                       "returnByValue": True})
-        html_now = (dom.get("result") or {}).get("value") or ""
+        href = cdp_eval(cdp, "location.href")
+        html_now = cdp_eval(cdp, "document.documentElement.outerHTML")
         ck(href.endswith("/desktop"),
-           "F1 假桌面顶层 URL 没被换掉（iframe 内形态未被顶层跳转误伤）",
-           "href=%r" % href)
-        ck("DESKTOP_ALIVE" in html_now,
+           "F1 假桌面顶层 URL 没被换掉（桌面**没被顶掉**）", "href=%r" % href)
+        ck("DESKTOP_ALIVE" in (html_now or ""),
            "F2 假桌面仍在（桌面安全）")
-        ck('id="appframe"' in html_now,
+        ck('id="appframe"' in (html_now or ""),
            "F3 承载页 iframe 仍在（窗口没白屏）")
+        ck("EXT_TARGET_LOADED" not in (html_now or ""),
+           "F4 桌面顶层仍是桌面本体（没被目标页顶替）")
     except Exception as e:
         ck(False, "F iframe 内形态实测（异常）", repr(e))
     finally:
@@ -391,10 +442,10 @@ def case_reverse():
     host = "ext3.example.com"
     port = free_port()
 
-    class GH(V.Handler):
+    class GH(Handler):
         def do_GET(self):
             if self.path.split("?")[0] == "/target":
-                self._send(200, V.PROBE_TARGET_HTML)
+                self._send(200, PROBE_TARGET_HTML)
             else:
                 self._send(404, "nf")
 
@@ -402,48 +453,52 @@ def case_reverse():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     proc = cdp = None
     try:
-        resolver = "MAP %s 127.0.0.1" % host
+        resolver = "MAP %s 127.0.0.1:%d" % (host, port)
         proc, cdp = chrome_with_cdp("http://%s:%d/target" % (host, port),
                                     resolver=resolver, wait=2.0)
-        dom = cdp.cmd("Runtime.evaluate",
-                      {"expression": "document.body.innerText",
-                       "returnByValue": True})
-        txt = (dom.get("result") or {}).get("value") or ""
-        ck("EXT_TARGET_LOADED" in txt,
-           "G1 目标页本身可访问（排除目标页坏的混淆）", txt[:80])
+        txt = cdp_eval(cdp, "document.body.innerText")
+        ck("EXT_TARGET_LOADED" in (txt or ""),
+           "G1 目标页本身可访问（排除目标页坏的混淆）", (txt or "")[:80])
     except Exception as e:
         ck(False, "G1 目标页可访问（异常）", repr(e))
     finally:
         stop(proc, cdp)
         httpd.shutdown()
 
-    # G2：承载页**不带**跳 target 的配置时（外网未配置 URL）
-    #   ⇒ 应显示「未配置」提示（必要信息，不是装饰）
+    # G2：承载页**不带**外网 URL 时 ⇒ 应显示「未配置」提示（不跳、不空白）
     host2 = "ext4.example.com"
-    html = V.build_shell_html(5244, "", ["nas.local"], ext_mode="embed")
-    httpd2, port2 = V.serve(html)
+    httpd2, port2, _ = serve_with_ported_target(host=host2)
+    # ⚠️ 必须**在起 server 之前**覆盖 shell_html：
+    #   serve_with_ported_target 内部已经把 shell_html 写进 Handler 子类了
+    #   ⇒ 之后再改基类属性不生效。
+    Handler.shell_html = build_shell_html(5244, "", ["nas.local"])
+    httpd2.shutdown()
+    # 重新起一个用「未配置」承载页的 server
+    class H2(Handler):
+        shell_html = build_shell_html(5244, "", ["nas.local"])
+
+    port3 = free_port()
+    httpd3 = http.server.ThreadingHTTPServer(("0.0.0.0", port3), H2)
+    threading.Thread(target=httpd3.serve_forever, daemon=True).start()
     proc = cdp = None
     try:
-        resolver = "MAP %s 127.0.0.1" % host2
-        proc, cdp = chrome_with_cdp("http://%s:%d/shell" % (host2, port2),
+        resolver = "MAP %s 127.0.0.1:%d" % (host2, port3)
+        proc, cdp = chrome_with_cdp("http://%s:%d/shell" % (host2, port3),
                                     resolver=resolver, wait=2.5)
-        dom = cdp.cmd("Runtime.evaluate",
-                      {"expression": "document.body.innerText",
-                       "returnByValue": True})
-        txt = (dom.get("result") or {}).get("value") or ""
-        ck("外网访问未配置" in txt,
-           "G2 外网未配置 URL 时显示必要提示（没跳、没空白）", txt[:100])
+        txt = cdp_eval(cdp, "document.body.innerText")
+        ck("外网访问未配置" in (txt or ""),
+           "G2 外网未配置 URL 时显示必要提示（没跳、没空白）", (txt or "")[:100])
     except Exception as e:
         ck(False, "G2 未配置提示（异常）", repr(e))
     finally:
         stop(proc, cdp)
-        httpd2.shutdown()
+        httpd3.shutdown()
 
 
 def main():
-    print("v1.2.19 承载页【顶层 ⇒ 以窗口方式打开】实测（CDP 口径）")
-    case_top_to_target(ext_mode="embed", host="ext.example.com", tag="E")
-    case_top_to_target(ext_mode="top", host="deny.example.com", tag="E")
+    print("v1.2.20 承载页【顶层 ⇒ 以新的浏览器页面打开】实测（CDP 口径）")
+    case_top_to_target(host="ext.example.com", tag="E")
+    case_top_to_target(host="deny.example.com", tag="F")
     case_iframe_not_broken()
     case_reverse()
     print("\n" + "=" * 60)
@@ -453,7 +508,7 @@ def main():
         for f in FAIL:
             print("   - " + f)
         return 1
-    print("✅ 顶层已以「干净的目标窗口」方式打开，顶层新逻辑未误伤 iframe 内形态")
+    print("✅ 顶层已以「干净的目标页面」方式打开，桌面未被顶掉")
     return 0
 
 
