@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.20
+version             = 1.2.21
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.20：承载页极简化——外网用配置的外网 URL、内网用内网地址，都以「新的浏览器页面」打开，其余多余逻辑全部删除。① 老板要求（2026-12-08）——「docker 应用发布桌面后，在外网时直接使用配置的外网 url 以新的浏览器页面打开，在内网时直接使用内网地址以新的浏览器页面打开。其他的多余逻辑操作（代码）都删除，保障应用的轻量化和整洁。」② 新标签页的语义来源 —— fnOS 桌面在 entry.open_type=url 时执行 window.open(承载页,'_blank')，承载页自己就在新标签页里，故只需 location.replace 把**自己这个标签页**换成目标，fnOS 桌面那个标签页完全不受影响（绝不碰 window.top.location，v1.2.13 曾因此把整个桌面顶掉）；承载页内部不再 window.open，因自动执行无用户手势必被弹窗拦截（实测返回 null）。③ 删除清单 —— 标题栏按钮注入 / 兜底黑条 / iframe 承载区 / realm 委托 / EXT_MODE 内嵌模式 / pending 跳转标记 / jumpLan / jumpExt / tick / escapeToTop / showFallback / trimDesktop.openApp 分支，以及 probe_external_embeddable 与 ext_mode 整条传递链（承载页不再内嵌任何内容 ⇒ 外网 URL 直接在顶层文档加载 ⇒ 完全不受 X-Frame-Options / CSP frame-ancestors 限制）。④ 验证 —— 新增 verify/verify_shell_minimal.py（43 项：静态极简性 + CDP 真实点击模拟桌面点图标 + 外网/内网/未配置行为 + 桌面未被顶掉）；重写 verify_shell_lan_split.py（45 项）、verify_shell_window_mode.py（14 项）、verify_shell_topdoc_behavior.py（18 项）指向新模型；修正 verify_docker_desktop_modes.py 的 iframe 断言；全量回归 51/51 通过。
-checksum              = 69099df6fb7e5fd169ca9ff158409536
+changelog          = 1.2.21：Docker 应用发布后，列表中直接显示已配置的外网地址。① 老板需求（2026-12-08）——「Docker 应用发布后在列表中显示所配置的外网地址。」② 缺口定位 —— 后端早已回填 externalUrl（读已安装壳的 ui/external_url），但前端 published 分支把「外网 URL」输入框整段隐藏 ⇒ 老板看不到自己录了什么。③ 实现 —— 新增 extAddrRow()：已发布时在端口行下方显示「外网地址」行，有地址则渲染为可点链接（target=_blank + rel=noopener，新标签页打开），未配置则明确写「外网地址：未配置」（不留空让人猜）；未发布时**不重复显示**（下方已有可编辑输入框）。④ 安全 —— 前端加协议白名单，只渲染 http/https（数据源可能是手工改过的文件），非 http(s) 一律按未配置处理。⑤ 布局 —— 外网地址放在 .di-main 内而非 .di-action（长 URL 会撑爆 flex 容器内在尺寸 ⇒ 窄屏反向溢出把「更新入口/撤下」挤出可视区，规则 80 同款坑），CSS 用 overflow-wrap:anywhere + word-break:break-all + min-width:0 允许折行。⑥ 验证 —— 新增 verify/verify_docker_ext_addr_display.py（50 项：源码静态 7 + 真实 load→api→render 链路 3 视口 × 14 + 伪协议防御 3），全绿。
+checksum              = 693e91ba541d8a35ef4eac655e050670
