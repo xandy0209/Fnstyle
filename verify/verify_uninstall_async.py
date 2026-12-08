@@ -289,5 +289,19 @@ def main():
     return 0 if passed == len(results) else 1
 
 
+def _cleanup_sandbox():
+    """跑完清掉沙箱（**无论成败**）——否则 /tmp 会一直堆着探针残留。
+
+    ⚠️ v1.2.22：原先只在**下次运行开头**清理（build()/cgi_checks() 里的
+       `if SANDBOX.exists(): _safe_rmtree(...)`）⇒ **跑完不删** ⇒ 每跑一次
+       /tmp 就多一份残留 ⇒ 违反收尾纪律。
+    """
+    _safe_rmtree(str(S))
+
+
 if __name__ == '__main__':
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    finally:
+        _cleanup_sandbox()
+

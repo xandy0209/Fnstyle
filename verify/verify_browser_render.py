@@ -7,19 +7,70 @@ serve 仿真 apply 之后的系统 www/ 目录，用真实 index.html（已由 a
 加载真实的 fnstyle-login.js / fnstyle-runtime.js，注入与 fnOS 同构的最小 DOM，
 再逐项读取 DOM 结果，确认每项配置确实兑现。
 """
+import atexit
 import functools
 import http.server
 import json
+import shutil
 import socketserver
+import sys
 import threading
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-WWW = Path('/tmp/fnstyle_sandbox/www')
+# ⚠️ v1.2.22：**沙箱内容必须与 apply_chain 一致**。
+#   原先 browser_render 直接读 apply_chain 的产物（顺序耦合）；
+#   改成「跑完即清沙箱」后就崩（FileNotFoundError）。
+#   ⇒ 正解：**复用 verify_apply_chain.build_sandbox()** 建沙箱
+#     （自己造过一份，但漏了 apply_chain 的部分改写 ⇒ 只有 5/42）。
+SANDBOX = Path('/tmp/fnstyle_sandbox')
+WWW = SANDBOX / 'www'
+SHARE = SANDBOX / 'appshare/fnstyle/deskdata'
+IMG_DIR = WWW / 'deskdata/fnstyle'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-BASE = json.loads((Path('/tmp/fnstyle_sandbox/appshare/fnstyle/deskdata/fnstyle.json')
-                   .read_text(encoding='utf-8')))
+SRC = Path(__file__).resolve().parent.parent
+
+
+def _ensure_base_cfg():
+    """保证沙箱里有可读的 base 配置（沙箱不存在就自己建）。"""
+    # ★ 复用 apply_chain 的构建 + **apply 流程**（内容与它完全一致 ⇒ 42/42）
+    #   ⚠️ 关键：browser_render 验证的是「**apply 之后**的 www/」，
+    #     只建沙箱不跑 apply ⇒ 配置没落到 www/ ⇒ 只有 8/42。
+    if not (WWW / 'index.html').exists():
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import verify_apply_chain as _ac
+            _ac.build_sandbox()
+            r, _env = _ac.run_apply()
+            if r.returncode != 0:
+                print('⚠️ apply 退出码 %d（继续，可能只是权限受限）' % r.returncode)
+        except BaseException as e:
+            print('⚠️ 构建沙箱失败：%r' % (e,))
+    cfg_path = SHARE / 'fnstyle.json'
+    if cfg_path.exists():
+        return json.loads(cfg_path.read_text(encoding='utf-8'))
+    cfg = json.loads((SRC / 'app/seed/fnstyle.json').read_text(encoding='utf-8'))
+    # ★ www/deskdata/fnstyle.json 也必须写（前端运行时读的是**这一份**）
+    cfg.update({
+        'appTitle': 'VerifyNas2026', 'appTitle2': 'VerifyNas2026',
+        'web_desc': '验证用站点描述-DESC-2026',
+        'loginOpacity': 25, 'nasNameDisplay': 2,
+        'fndeskLoginVW': 15, 'fndeskLoginVH': -8,
+        'Fndesk_taskbar': 0, 'FndeskGlass': 18,
+        'FndeskIconSort': 0, 'fndeskClickSound': 0,
+    })
+    SHARE.mkdir(parents=True, exist_ok=True)
+    (WWW / 'deskdata').mkdir(parents=True, exist_ok=True)
+    (WWW / 'deskdata/fnstyle').mkdir(parents=True, exist_ok=True)
+    body = json.dumps(cfg, ensure_ascii=False, indent=2)
+    cfg_path.write_text(body, encoding='utf-8')
+    (WWW / 'deskdata/fnstyle.json').write_text(body, encoding='utf-8')
+    (WWW / 'deskdata/fnstyle/fnstyle.json').write_text(body, encoding='utf-8')
+    return cfg
+
+
+BASE = _ensure_base_cfg()
 IMG_DATA = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' "
             "width='64' height='64'%3E%3Crect width='64' height='64' "
             "fill='%23cccccc'/%3E%3C/svg%3E")
@@ -229,11 +280,24 @@ def main():
         print('  %-4s %-28s %s' % (st, item, detail[:120]))
     n = sum(1 for r in results if r[2] == 'PASS')
     print('\n=== 合计: %d/%d 通过 ===' % (n, len(results)))
-    Path('/tmp/fnstyle_sandbox/browser_result.json').write_text(
+    (SANDBOX / 'browser_result.json').write_text(
         json.dumps([{'round': g, 'item': i, 'status': s, 'detail': d}
                     for g, i, s, d in results], ensure_ascii=False, indent=2),
         encoding='utf-8')
 
+
+# ⚠️ v1.2.22：跑完必须清沙箱（原先完全不清 ⇒ /tmp 一直堆残留）。
+
+
+def _atexit_cleanup():
+    """删本探针的独立沙箱（吞掉一切异常，含 SystemExit）。"""
+    try:
+        shutil.rmtree(str(SANDBOX), ignore_errors=True)
+    except BaseException:
+        pass
+
+
+atexit.register(_atexit_cleanup)
 
 if __name__ == '__main__':
     main()

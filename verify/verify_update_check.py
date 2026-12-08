@@ -249,5 +249,20 @@ def main():
     sys.exit(0 if passed == total else 1)
 
 
+# ⚠️ v1.2.22：跑完必须清沙箱（原先完全不清 ⇒ /tmp 一直堆残留）。
+import atexit  # noqa: E402
+import shutil  # noqa: E402
+
+
+def _atexit_cleanup():
+    """删 /tmp/fnstyle_vercheck_share（吞掉一切异常，含 SystemExit）。"""
+    try:
+        shutil.rmtree('/tmp/fnstyle_vercheck_share', ignore_errors=True)
+    except BaseException:
+        pass
+
+
+atexit.register(_atexit_cleanup)
+
 if __name__ == "__main__":
     main()

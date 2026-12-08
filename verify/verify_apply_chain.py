@@ -332,5 +332,19 @@ def main():
         encoding='utf-8')
 
 
+# ⚠️ v1.2.22：跑完必须清沙箱。原先只在**下次运行开头**清理 ⇒ 跑完必留残留。
+# 用 atexit 注册 ⇒ 覆盖所有退出路径（正常 return / sys.exit / 异常）。
+import atexit  # noqa: E402
+
+
+def _atexit_cleanup():
+    try:
+        _safe_rmtree(str(S))
+    except BaseException:
+        pass
+
+
+atexit.register(_atexit_cleanup)
+
 if __name__ == '__main__':
     main()
