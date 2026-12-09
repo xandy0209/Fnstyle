@@ -60,6 +60,18 @@ _RANGE_SECONDS = {
     "24h": 86400, "7d": 604800, "all": 0,
 }
 
+# 系统清理模块（系统工具 → 系统清理卡片）。
+# ⚠️ import 失败必须降级为「清理不可用」，绝不能让整个应用起不来。
+_CLEANUP = None
+_CLEANUP_IMPORT_ERROR = ""
+try:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import cleanup as _cleanup
+    _CLEANUP = _cleanup
+except Exception as _e:  # pragma: no cover
+    _CLEANUP_IMPORT_ERROR = str(_e)
+    print("[cleanup] 清理模块加载失败：%s" % _e, flush=True)
+
 # ----------------------------- 路径配置 -----------------------------
 UI_DIR = os.environ.get("FNSTYLE_UI_DIR", "/var/apps/fnstyle/target/ui")
 CGI_SCRIPT = os.path.join(UI_DIR, "index.cgi")
@@ -593,6 +605,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._handle_docker_unpublish()
             self._send_json(405, {"success": False, "error": "该接口需要 POST"})
             return True
+        # ---------- 系统清理（系统工具 → 系统清理卡片）----------
+        if p == "/api/cleanup/scan":
+            return self._handle_cleanup_scan()
+        if p == "/api/cleanup/execute":
+            if self.command == "POST":
+                return self._handle_cleanup_execute()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
+        if p == "/api/cleanup/kinds":
+            return self._handle_cleanup_kinds()
+        if p == "/api/cleanup/scope":
+            if self.command == "POST":
+                return self._handle_cleanup_scope_save()
+            return self._handle_cleanup_scope_get()
+        if p == "/api/cleanup/history":
+            return self._handle_cleanup_history()
         return False
 
     def _handle_storage_scan(self):
@@ -783,6 +811,112 @@ class Handler(BaseHTTPRequestHandler):
                                      "（同名 Docker 容器与数据未受影响）" % pkg)
                                     if ok else (msg or "撤下失败"),
                          "detail": msg})
+        return True
+
+    # ---------------- 系统清理 ----------------
+    # ⚠️ 清理模块的所有风险判定都在**服务端**完成：
+    #    default_checked 由后端按 risk 置位 ⇒ 绕过 UI 直接调 API
+    #    也拿不到「默认勾选高风险项」的权力。
+    def _cleanup_unavailable(self):
+        self._send_json(503, {
+            "success": False,
+            "error": "系统清理能力不可用：%s"
+                     % (_CLEANUP_IMPORT_ERROR or "未知原因")})
+        return True
+
+    def _handle_cleanup_scan(self):
+        """扫描垃圾（GET，只读）。
+
+        可选 query：?kinds=kind1,kind2 —— 只扫指定类别。
+        ★ 本接口**只读**，不碰任何写操作。
+        """
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1]
+                                  if "?" in self.path else "")
+        kinds = None
+        raw = (q.get("kinds", [""])[0] or "").strip()
+        if raw:
+            kinds = [k.strip() for k in raw.split(",") if k.strip()]
+        try:
+            res = _CLEANUP.api_scan(kinds)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200, res)
+        return True
+
+    def _handle_cleanup_execute(self):
+        """执行清理（POST，写）。
+
+        body: {"items": [{"kind": "...", "path": "...", "arg": "..."}, ...]}
+        ⚠️ 每项在删除前会再校验一次保护名单 + 路径形态（后端强制）。
+        """
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        items = (body or {}).get("items")
+        if not isinstance(items, list):
+            self._send_json(400, {"success": False, "error": "缺少 items 参数"})
+            return True
+        try:
+            res = _CLEANUP.api_execute(items)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200, res)
+        return True
+
+    def _handle_cleanup_kinds(self):
+        """类别元信息（GET）。"""
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            self._send_json(200, _CLEANUP.api_kinds())
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+        return True
+
+    def _handle_cleanup_scope_get(self):
+        """读取扫描范围配置（GET）。"""
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            self._send_json(200, _CLEANUP.api_scope_get())
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+        return True
+
+    def _handle_cleanup_scope_save(self):
+        """保存扫描范围配置（POST）。"""
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        try:
+            res = _CLEANUP.api_scope_save((body or {}).get("scope")
+                                          if isinstance(body, dict) else {})
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200, res)
+        return True
+
+    def _handle_cleanup_history(self):
+        """清理历史（GET）。"""
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            self._send_json(200, _CLEANUP.api_history())
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
         return True
 
     def _handle_docker_refresh(self):

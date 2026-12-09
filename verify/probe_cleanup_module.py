@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""系统清理模块 —— 专项探针（v1.2.23）。
+
+背景：
+    老板要求在本软件的系统工具标签页新增「系统清理」卡片，能清理飞牛 NAS 上的
+    四类垃圾（应用清理残留 / AI 工具操作残留 / Docker 残留垃圾 / 系统相关垃圾），
+    并提供分类选择。
+
+本探针在**本地沙箱**（临时目录模拟卷结构）里验证后端 cleanup.py 的关键契约：
+    [A] 分类覆盖   —— 老板点名的 4 大组 × 23 个 kind 全部有扫描实现与执行分派
+    [B] 扫描只读   —— scan 全程不改盘
+    [C] 风险在服务端 —— default_checked 由后端按 risk 置位，高风险项默认不勾
+    [D] 保护路径   —— /var/apps、本应用自身、宿主 @app* 一律不可删
+    [E] 路径形态白名单 —— 传不对形态的 path 一律拒绝（防跨目录删除）
+    [F] 路径穿越   —— `..` 在归一化之前就被拦下
+    [G] 精确分派   —— 执行按 kind 走，不靠「展示文案 / 路径前缀」猜
+    [H] 清理闭环   —— 执行后再扫，目标确实消失（不是「报告成功、再扫还在」）
+
+跑法：
+    python3 verify/probe_cleanup_module.py
+"""
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+ROOT = "/Volumes/SSD-Data/trae/FnOsApp"
+UI = os.path.join(ROOT, "app", "ui")
+sys.path.insert(0, UI)
+
+PASS = []
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        PASS.append(name)
+        print("  ✓ %s" % name)
+    else:
+        FAIL.append(name)
+        print("  ✗ %s  %s" % (name, extra))
+
+
+def section(title):
+    print("\n=== %s ===" % title)
+
+
+# ---------------------------------------------------------------------------
+# 沙箱：模拟一个 vol1
+# ---------------------------------------------------------------------------
+VOL = None
+
+
+def mkd(rel):
+    full = os.path.join(VOL, rel)
+    os.makedirs(full, exist_ok=True)
+    return full
+
+
+def mkf(rel, content="x"):
+    full = os.path.join(VOL, rel)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(content)
+    return full
+
+
+def build_sandbox():
+    """搭出各类垃圾的样本。
+
+    ⚠️ 目录必须建成**真目录**：早期把空壳建成普通文件，导致扫描器
+       （它只认目录）不命中 —— 那是测试样本的问题，不是代码的问题。
+    """
+    global VOL
+    VOL = tempfile.mkdtemp(prefix="probe_cl_")
+    vol = VOL
+    # --- A 应用卸载残留 ---
+    mkd("@appmeta/gone-app")
+    mkd("@appdata/gone-app/data"); mkf("@appdata/gone-app/data/x", "d")
+    mkd("@appconf/gone-app")
+    mkd("@apphome/gone-app")
+    mkd("@appshare/gone-app/deskdata")
+    # --- 正在运行的应用（**不该**被当成残留）---
+    mkd("@appmeta/fnstyle-dk-live")
+    # --- B AI 工具操作残留 ---
+    mkd("1000/.nas-probe/x")
+    mkf("1000/fnstyle_1.2.0_all.fpk", "f")
+    mkf("1000/probe152.sh", "#!/bin/sh")
+    # --- 老板自己的业务文件（**不该**被当成垃圾）---
+    mkf("1000/mydata.txt", "keep")
+    # --- 助手自身 var（软链形态，模拟 fnOS 的软链矩阵）---
+    # ⚠️ 必须造出**真实软链**：助手 var 在 fnOS 上是指向卷上 @appdata 的软链，
+    #    _self_var_roots() 靠 realpath 解出真实落点 ⇒ 不造软链测不到。
+    mkd("@appdata/fnstyle/var/tmp")
+    try:
+        os.symlink(os.path.join(vol, "@appdata", "fnstyle", "var"),
+                   os.path.join(vol, "selfvar"))
+    except OSError:
+        pass
+    # --- A 应用中心残留 ---
+    mkd("appcenter-downloads/foo-1.0-tpk/a")
+    mkd("appcenter-downloads/upload/20261209123456")
+    # --- C Docker 残留 ---
+    mkd("docker/overlay2")          # 系统目录，不该命中
+    mkd("docker/deadshell")         # 空壳目录，应命中
+    mkd("docker/myapp/data")        # 非空目录，不该命中
+    return vol
+
+
+def install_fakes(C):
+    """把卷枚举 / 应用清单 / 数据目录替换成沙箱版本。"""
+    C.list_volumes = lambda: [VOL]
+    C.glob_volumes = lambda: [VOL]
+    C.list_installed_apps = lambda: {"fnstyle-dk-live"}
+    C.proc_exe_apps = lambda: {"fnstyle-dk-live"}
+    # 数据目录也指向沙箱 —— 否则 save_scope 会往真实路径写盘
+    C._data_dir = lambda: VOL
+    # 助手自身 var 根：沙箱里用真实软链模拟 fnOS 的软链矩阵
+    C._self_var_roots = lambda: [os.path.realpath(
+        os.path.join(VOL, "@appdata", "fnstyle", "var"))]
+
+
+def main():
+    import cleanup as C
+
+    section("[A] 分类覆盖：老板点名的 4 组 × 全部 kind")
+    group_keys = [g["key"] for g in C.GROUPS]
+    check("分组为 4 大组（app/ai/docker/system）",
+          group_keys == ["app", "ai", "docker", "system"], group_keys)
+    check("kind 总数 = 23", len(C.KINDS) == 23, len(C.KINDS))
+    check("每个 kind 都在 KIND_ORDER 里",
+          set(C.KINDS) == set(C.KIND_ORDER),
+          set(C.KINDS) ^ set(C.KIND_ORDER))
+    missing_scanner = [k for k in C.KINDS if k not in C.SCANNERS]
+    check("每个 kind 都有扫描器", not missing_scanner, missing_scanner)
+    missing_timeout = [k for k in C.KINDS if k not in C.KIND_TIMEOUT]
+    check("每个 kind 都有独立超时", not missing_timeout, missing_timeout)
+
+    vol = build_sandbox()
+    try:
+        install_fakes(C)
+
+        section("[A2] 每个 kind 都有执行路径白名单")
+        # ⚠️ 必须用**沙箱真实卷路径**测（_vol_prefixes 已被替换成 tmp 目录）。
+        legal = {
+            "app_meta_shell": VOL + "/@appmeta/x",
+            "app_data_residue": VOL + "/@appdata/x",
+            "app_conf_residue": VOL + "/@appconf/x",
+            "app_home_residue": VOL + "/@apphome/x",
+            "app_shares_orphan": VOL + "/@appshare/x",
+            "appcenter_download": VOL + "/appcenter-downloads/x",
+            "appcenter_upload": VOL + "/appcenter-downloads/upload/20260101000000",
+            # ⚠️ ai_probe_dir 的白名单靠**列举**用户目录下的隐藏项来匹配
+            #    ⇒ 样本必须是沙箱里真实存在的隐藏目录
+            "ai_probe_dir": VOL + "/1000/.nas-probe",
+            "ai_probe_fpk": VOL + "/1000/fnstyle_1.0.0_all.fpk",
+            # ⚠️ ai_tmp_out 走 realpath ⇒ 宿主 /var/apps 是保护区，
+            #    合法形态是「助手自身 var 下、软链解到卷上的临时目录」
+            "ai_tmp_out": VOL + "/@appdata/fnstyle/var/tmp",            "ai_shell_scratch": VOL + "/1000/probe1.sh",
+            "docker_dangling_image": "image:abc123",
+            "docker_dangling_volume": "volume:abc",
+            "docker_stopped": "container:abc123",
+            "docker_build_cache": "docker:buildcache",
+            "docker_logs": VOL + "/docker/containers/abc/abc-json.log",
+            "docker_dead_dirs": VOL + "/docker/deadshell",
+            "sys_tmp_old": "/tmp/x",
+            "sys_var_tmp": "/var/tmp/x",
+            "sys_coredump": "/var/lib/systemd/coredump/x",
+            "sys_log_old": "/var/log/messages",
+            "sys_var_log_old": "/var/log/apt/x.log",
+            "sys_fpk_old": VOL + "/app.fpk",
+        }
+        unhandled = []
+        for k in C.KINDS:
+            p = legal.get(k)
+            if p is None:
+                unhandled.append((k, "缺少合法样本"))
+                continue
+            ok, why = C._path_allowed(k, p)
+            if not ok:
+                unhandled.append((k, why))
+        check("每个 kind 都有执行路径白名单", not unhandled, unhandled)
+        section("[B] 扫描命中 + 只读性")
+        before = snapshot(VOL)
+        items, errs = C.scan_all()
+        after = snapshot(VOL)
+        check("扫描无报错", not errs, errs)
+        check("扫描过程未改盘（只读）", before == after)
+
+        by = {}
+        for it in items:
+            by.setdefault(it["kind"], []).append(os.path.basename(it["path"]))
+
+        expect_hit = {
+            "app_meta_shell": "gone-app",
+            "app_data_residue": "gone-app",
+            "app_conf_residue": "gone-app",
+            "app_home_residue": "gone-app",
+            "app_shares_orphan": "gone-app",
+            "ai_probe_dir": ".nas-probe",
+            "ai_probe_fpk": "fnstyle_1.2.0_all.fpk",
+            "ai_shell_scratch": "probe152.sh",
+            "appcenter_download": "foo-1.0-tpk",
+            "appcenter_upload": "20261209123456",
+            "docker_dead_dirs": "deadshell",
+        }
+        for kind, want in expect_hit.items():
+            got = by.get(kind, [])
+            check("命中 %s -> %s" % (kind, want), want in got, got)
+
+        section("[C] 误报防护：运行中应用 / 用户文件 / 非空目录 / Docker 系统目录")
+        leaks = []
+        for kind, names in by.items():
+            for bad in ("fnstyle-dk-live", "mydata.txt", "myapp", "overlay2"):
+                if bad in names:
+                    leaks.append((kind, bad))
+        check("零误报（运行中应用 / 用户文件 / 非空目录 / Docker 系统目录）",
+              not leaks, leaks)
+
+        section("[D] 风险判定在服务端")
+        safe_on = [i for i in items
+                   if i["risk"] == "safe" and not i["default_checked"]]
+        caution_on = [i for i in items
+                      if i["risk"] == "caution" and i["default_checked"]]
+        check("safe 项默认勾选", not safe_on, safe_on[:2])
+        check("caution 项默认不勾选", not caution_on, caution_on[:2])
+        # 直接构造也要成立
+        i1 = C._mk_item("sys_tmp_old", "/tmp/a", "x", 1, "safe")
+        i2 = C._mk_item("app_data_residue", "/vol1/@appdata/a", "x", 1, "caution")
+        check("_mk_item 按 risk 置位 default_checked",
+              i1["default_checked"] is True and i2["default_checked"] is False)
+
+        section("[E] 保护路径不可删")
+        protected = ["/var/apps", "/var/apps/fnstyle", "/usr/local/apps/@appcenter/x",
+                     "/usr/local/apps/@appdata/x", "/usr/local/apps/@appconf/x",
+                     "/usr/local/apps/@apphome/x", "/usr/local/apps/@appmeta/x",
+                     "/etc", "/usr/bin", "/proc/1", "/boot/x",
+                     "/vol1/1000/fnstyle-dk-x", "/vol1/1000/fnstyle"]
+        bad = [p for p in protected if not C.is_protected(p)]
+        check("保护名单覆盖 %d 条" % len(protected), not bad, bad)
+        ok, msg, _ = C.execute_one("sys_tmp_old", "/etc/passwd")
+        check("execute_one 拒绝 /etc/passwd", not ok, msg)
+        ok, msg, _ = C.execute_one("app_data_residue", "/var/apps/fnstyle")
+        check("execute_one 拒绝 /var/apps/fnstyle", not ok, msg)
+
+        section("[F] 路径形态白名单 + 路径穿越")
+        shape_cases = [
+            ("app_meta_shell", VOL + "/@appmeta/foo", True),
+            ("app_meta_shell", VOL + "/@appdata/foo", False),
+            ("appcenter_upload", VOL + "/appcenter-downloads/upload/20261209123456", True),
+            ("appcenter_upload", VOL + "/appcenter-downloads/upload/abc", False),
+            ("docker_dead_dirs", VOL + "/docker/overlay2", False),
+            ("docker_logs", VOL + "/docker/containers/abc/abc-json.log", True),
+            ("docker_logs", VOL + "/docker/containers/abc/other.log", False),
+            ("sys_log_old", "/var/log/messages", True),
+            ("sys_log_old", "/var/log/apt/history.log", False),
+            ("sys_var_log_old", "/var/log/apt/history.log", True),
+            ("sys_var_log_old", "/var/log/messages", False),
+        ]
+        for kind, path, want in shape_cases:
+            got, why = C._path_allowed(kind, path)
+            check("形态 %s %s" % (kind, path), got == want, "got=%s %s" % (got, why))
+        # 路径穿越：必须在归一化之前拦
+        trav = ["/vol1/@appdata/x/../../../etc/passwd", "/tmp/../etc/shadow",
+                "/vol1/../../root/.ssh/id_rsa"]
+        for path in trav:
+            ok, msg, _ = C.execute_one("app_data_residue", path)
+            check("穿越被拒 %s" % path, not ok, msg)
+        check("is_protected 自身也拦 `..`",
+              C.is_protected("/tmp/../etc/shadow") is True)
+
+        section("[G] 执行按 kind 精确分派")
+        # docker 类不得被「通用文件删除」分支吞掉
+        ok, msg, _ = C.execute_one("docker_dangling_image", "image:NOTVALID!!")
+        check("非法镜像 ID 被拒", not ok, msg)
+        ok, msg, _ = C.execute_one("docker_dangling_volume", "volume:a/b")
+        check("非法卷名被拒", not ok, msg)
+        ok, msg, _ = C.execute_one("docker_stopped", "container:XYZ")
+        check("非法容器 ID 被拒", not ok, msg)
+        ok, msg, _ = C.execute_one("evil_kind", "/tmp/x")
+        check("未知 kind 被拒", not ok, msg)
+        # 构建缓存必须带 -a（CowButler 1.0.52 的坑）
+        src = open(os.path.join(UI, "cleanup.py"), encoding="utf-8").read()
+        check("builder prune 带 -a（否则 shared 缓存删不掉）",
+              '"builder", "prune", "-a", "-f"' in src)
+
+        section("[H] 清理闭环：执行后再扫，目标确实消失")
+        # ⚠️ 只有**默认勾选的 safe 类**会被执行；caution 类默认不勾 ⇒ 应仍在。
+        #    这正是设计意图（高风险项要人工确认），不是残留 bug。
+        safe_kinds = [k for k, (_, _, risk) in C.KINDS.items() if risk == "safe"]
+        picked = [i for i in items if i["default_checked"]
+                  and i["path"].startswith(VOL)]
+        res = C.api_execute([{"kind": i["kind"], "path": i["path"]} for i in picked])
+        check("执行无失败", res["failed"] == 0,
+              [r for r in res["results"] if not r["ok"]][:2])
+        items2, _ = C.scan_all()
+        by2 = {}
+        for it in items2:
+            by2.setdefault(it["kind"], []).append(os.path.basename(it["path"]))
+        still_safe = []
+        for kind, want in expect_hit.items():
+            if kind in safe_kinds and want in by2.get(kind, []):
+                still_safe.append((kind, want))
+        check("safe 类清理后再扫：目标已消失（不是「报告成功、再扫还在」）",
+              not still_safe, still_safe)
+        # caution 类因为默认不勾，应当仍在（未被误删）
+        caution_kept = []
+        for kind, want in expect_hit.items():
+            if kind not in safe_kinds and want not in by2.get(kind, []):
+                caution_kept.append((kind, want))
+        check("caution 类未被误删（默认不勾，须人工确认）",
+              not caution_kept, caution_kept)
+
+        section("[I] 范围配置白名单化")
+        ok, data = C.save_scope({"scan_roots": ["/vol1", "relative", "/vol1"],
+                                 "exclude_paths": ["nope", "/vol2"],
+                                 "clean_default_mode": "bogus",
+                                 "unknown_field": "x"})
+        check("save_scope 成功", ok)
+        check("路径白名单：只留绝对路径", data["scan_roots"] == ["/vol1"],
+              data["scan_roots"])
+        check("去重生效", data["exclude_paths"] == ["/vol2"], data["exclude_paths"])
+        check("非法 mode 回落 conservative",
+              data["clean_default_mode"] == "conservative",
+              data["clean_default_mode"])
+        check("未知字段被丢弃", "unknown_field" not in data, list(data))
+    finally:
+        shutil.rmtree(VOL, ignore_errors=True)
+
+    print("\n" + "=" * 60)
+    print("通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))
+    if FAIL:
+        for f in FAIL:
+            print("  FAIL: %s" % f)
+        return 1
+    print("全部通过 ✅")
+    return 0
+
+
+def snapshot(root):
+    """目录树快照（路径 -> (类型, 大小)）。用于验证「扫描不改盘」。"""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for d in dirnames:
+            p = os.path.join(dirpath, d)
+            out[p] = ("dir", 0)
+        for f in filenames:
+            p = os.path.join(dirpath, f)
+            try:
+                out[p] = ("file", os.path.getsize(p))
+            except OSError:
+                out[p] = ("file", -1)
+    return out
+
+
+if __name__ == "__main__":
+    sys.exit(main())

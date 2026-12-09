@@ -24,7 +24,7 @@ set -uo pipefail
 # ------------------------- 版本与更新检查 -------------------------
 # ⚠️ 必须与 manifest 的 version 保持一致（自动更新靠它判断「是否比线上新」）。
 # GitHub 发布新版本时，两处都要改：manifest 的 version + 本常量。
-APP_VERSION="1.2.22"
+APP_VERSION="1.2.23"
 
 # ----------------------------- 路径配置 -----------------------------
 # APP_ROOT 是 fnOS 安装后创建的标准软链：
@@ -2548,6 +2548,57 @@ PY
             fi
             rm -f "$AL_FILE"
         fi
+        exit 0
+        ;;
+
+    /api/cleanup/scan|/api/cleanup/execute|/api/cleanup/kinds|/api/cleanup/scope|/api/cleanup/history)
+        # 系统清理（系统工具 → 系统清理卡片）
+        #
+        # ⚠️ 为什么转发到 9910 而不是 CGI 自己实现：
+        #   清理逻辑在 cleanup.py（Python 标准库实现），需要线程池并发扫描、
+        #   原子写、docker CLI 调用 —— 纯 bash 做不了。
+        #   所以统一转发给本机 9910 的 Python 服务（同 /api/storage/* 的做法）。
+        #
+        # ⚠️ 扫描是**只读**的，但耗时可能到几十秒 ⇒ 超时给足。
+        CL_PATH="${REL#/api/cleanup}"
+        CL_URL="http://127.0.0.1:9910/api/cleanup${CL_PATH}"
+        CL_FILE="${TMPDIR:-/tmp}/fnstyle_cleanup.$$"
+
+        if [ "$CL_PATH" = "/execute" ] || [ "$CL_PATH" = "/scope" ]; then
+            # 这两个是写接口：必须 POST + 转发 body
+            if [ "$REQ_METHOD" != "POST" ]; then
+                http_json "405 Method Not Allowed" '{"success":false,"error":"该接口仅支持 POST"}'
+                rm -f "$CL_FILE"
+                exit 0
+            fi
+            CL_BODY=$(read_body)
+            if curl -s --max-time 180 -X POST \
+                 -H "Content-Type: application/json" \
+                 --data-binary "$CL_BODY" \
+                 -o "$CL_FILE" "$CL_URL" 2>/dev/null && [ -s "$CL_FILE" ]; then
+                http_json_file_nobom "200 OK" "$CL_FILE"
+            else
+                http_json "503 Service Unavailable" '{"success":false,"error":"清理服务未就绪，请确认应用服务已启动"}'
+            fi
+        else
+            # 只读接口：GET 直接转发（scan 支持 ?kinds=...）
+            case "$REL" in
+                /api/cleanup/scan)
+                    CL_KINDS=$(query_get "$QUERY" kinds)
+                    CL_KINDS=$(url_decode "$CL_KINDS")
+                    case "$CL_KINDS" in
+                        ""|*"/"*".."*|*","*".."*) : ;;
+                        *) CL_URL="${CL_URL}?kinds=${CL_KINDS}" ;;
+                    esac
+                    ;;
+            esac
+            if curl -s --max-time 180 -o "$CL_FILE" "$CL_URL" 2>/dev/null && [ -s "$CL_FILE" ]; then
+                http_json_file_nobom "200 OK" "$CL_FILE"
+            else
+                http_json "503 Service Unavailable" '{"success":false,"error":"清理服务未就绪，请确认应用服务已启动"}'
+            fi
+        fi
+        rm -f "$CL_FILE"
         exit 0
         ;;
 

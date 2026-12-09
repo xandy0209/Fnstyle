@@ -5904,6 +5904,143 @@ html.mon-scroll-lock .content-scroll {
   line-height: 1.55;
 }
 
+/* ------------------------------ 系统清理卡片 ------------------------------
+   v1.2.23 新增。设计约定：
+     · 分组切换用 .cl-tabs / .cl-tab（横向可滚动，避免 4 个分组挤爆窄屏）。
+     · 结果项是 <label>，整行可点勾选 —— 比「窄复选框 + 文字」好点。
+     · 风险徽章两种：safe（安全）/ caution（需确认）。
+     · 路径用等宽字体小字，方便用户看清到底要删什么。
+   ========================================================================== */
+.cl-tabs {
+  display: flex;
+  gap: .4rem;
+  margin-bottom: .6rem;
+  flex-wrap: wrap;
+}
+.cl-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  padding: .3rem .6rem;
+  font-size: .76rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.cl-tab:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.cl-tab.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  color: var(--text-primary);
+}
+.cl-tab-cnt {
+  font-size: .7rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.cl-tab.active .cl-tab-cnt { color: var(--text-secondary); }
+
+.cleanup-list {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  max-height: 460px;
+  overflow-y: auto;
+}
+.cl-empty {
+  padding: 1.1rem .5rem;
+  text-align: center;
+  font-size: .78rem;
+  color: var(--text-muted);
+}
+.cl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: .6rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  cursor: pointer;
+  transition: border-color .15s, background-color .15s;
+}
+.cl-row:hover { border-color: var(--border-strong); }
+.cl-row.checked {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+}
+.cl-cb {
+  margin: .15rem 0 0;
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cl-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
+.cl-title {
+  font-size: .8rem;
+  color: var(--text-primary);
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: wrap;
+}
+.cl-sub {
+  font-size: .73rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.cl-path {
+  font-size: .68rem;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+  line-height: 1.4;
+}
+.cl-size {
+  flex: 0 0 auto;
+  font-size: .76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-top: .1rem;
+}
+.cl-risk {
+  font-size: .66rem;
+  padding: .05rem .38rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.cl-risk.safe {
+  border-color: color-mix(in srgb, var(--success, #2e7d32) 40%, var(--border));
+  color: var(--success, #2e7d32);
+}
+.cl-risk.caution {
+  border-color: color-mix(in srgb, var(--warning, #b8860b) 45%, var(--border));
+  color: var(--warning, #b8860b);
+}
+.btn.danger {
+  border-color: color-mix(in srgb, var(--danger, #c0392b) 45%, var(--border));
+  color: var(--danger, #c0392b);
+}
+.btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #c0392b) 12%, transparent);
+}
+
 .docker-list {
   display: flex;
   flex-direction: column;

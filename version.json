@@ -1,11 +1,11 @@
 {
-  "version": "1.2.22",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.22/fnstyle_1.2.22_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.22/fnstyle_1.2.22_all.fpk",
-  "changelog": "1.2.22：全量代码清理与结构标准化（老板需求 2026-12-08 ——「全部重头核实清理该软件的代码，清理冗余的、无效的代码，使其软件整体代码结构整洁、清晰，标准」）。① 死代码清理 —— CSS 删除 46 个死规则块 + 1 个失效 @keyframes（−228 行）：风扇/电压/温度/核心/磁盘表格/SMART 徽章等区块在 v1.1.32~1.1.44 陆续改为 kv 键值表后遗留的样式；Python 删除唯一真死函数 cmd/restore_system.py:is_app_entry 及其常量 APP_ENTRY_NAMES。② 结构标准化 —— 新增 app/ui/fnstyle_paths.py 作为运行时数据目录解析的**单一权威来源**，消除 5 个模块里逐字符相同的 _data_dir() 样板（history_collect / monitor_thresholds / power_tariff / monitor_collect / monitor_alerts，共 65 行重复）；各模块保留薄封装以保留 monkeypatch 可替换点（verify_alerts_notify.py 依赖它验证去抖状态持久化），解析口径与行为**逐项实测等价**。③ 探针重写（规则 83「删形态须连带重写仍指向旧模型的探针」实际触发）—— verify_monitor_render.js 的 8 条过时正向断言、verify_tariff_panel.js / verify_tariff_panel_scope.js 的 3 条旧 UI 模型断言（电价设置已于 v1.1.84 迁到「配置管理」抽屉）全部改为反向断言；另修正 3 条正则距离上限失效的既有断言。④ ★★ 修复 6 个探针长期假红（本次最重要的发现）—— 根因是**本机配了系统代理** ⇒ Chrome 对非 .local 的假域名走代理通道 ⇒ --host-resolver-rules 的 MAP 规则被绕过 ⇒ 页面落 chrome-error://；正解是 Chrome 启动参数加 --no-proxy-server（实测加前 ext.example.com 100% 打不开、加后立即命中）。这 6 个探针自加入起从未真正跑绿过，此前「53/53 通过」的记录是失真的（实为 47/53）。现 6 个全绿（43/18/14/45/31 项断言），全量回归 53/53 真绿。⑤ 仓库瘦身 —— dist/ 的 30 个历史安装包（45MB）本质是构建产物，不该入库；已把 30 个版本全部补传为 GitHub Release asset（字节数逐个核对一致，含源码未入 git 的 v1.1.112），删除 dist/ 并加入 .gitignore；verify/ 下 16 张探针输出截图（4.7MB）同样移出索引（正式归档位置是 docs/shots/）。⑥ 部署脚本 —— verify/deploy_v1107.sh 硬编码已删除的 dist/fnstyle_1.1.107_all.fpk，改造为版本无关的 verify/deploy_nas.sh（版本号从 manifest 读、fpk 自动定位）。⑦ 工具改进 —— verify/probe_runtime_css_usage.py 内置**覆盖率闸门**（<60% 明确标为不可信并说明原因）并修掉动态前缀提取的两个 bug（拆词元导致 th 误配 theme-*；未排除 id 拼接导致 thr-* 误判动态）。⑧ 验证 —— 全量回归 53/53 通过、失败 0、超时 0。",
-  "sha256": "43ecefb1ab57f95face10102d7087d6335b8af76142425aa48d27d2e91a49ffd",
-  "md5": "e1daa6a435860933e3950e100925ed15",
-  "size": 1676367,
-  "releaseDate": "2026-12-08T09:23:24Z",
-  "publishedAt": "2026-12-08T09:23:24Z"
+  "version": "1.2.23",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.23/fnstyle_1.2.23_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.23/fnstyle_1.2.23_all.fpk",
+  "changelog": "1.2.23：新增「系统清理」卡片（老板需求 2026-12-09 ——「在本软件的系统工单标签页中新增系统清理卡片，对飞牛nas系统的相关垃圾进行清理的能力，至少包含应用清理残留、AI工具操作残留的各类垃圾、docker残留垃圾以及系统相关的垃圾，提供分类垃圾清理的选择等」）。① 落位说明 —— 全仓无「工单」字样，现有标签页为 personalize/themes/monitor/tools 四个 ⇒ 「系统工具」标签页是唯一系统管理类落位，与既有 Docker 卡片同页。② 后端新增 app/ui/cleanup.py —— 4 大分组 × 23 个 kind（应用清理残留 7 类 / AI 工具操作残留 4 类 / Docker 残留垃圾 6 类 / 系统相关垃圾 6 类），卷枚举以 /proc/mounts 挂载点为准（排除 vol00 与只读挂载，ops 规则 78），卸载残留覆盖 @appmeta/@appconf/@apphome/@appdata/@appshare 共 5 处（ops 规则 47/84.8）。③ 三条安全铁律 —— 扫描只读、执行才写；风险判定在服务端（default_checked 由后端按 risk 置位，绕过 UI 也删不掉高风险项）；执行按 kind 精确分派（吸取 CowButler 1.0.52 用 docker:xxx 假路径匹配导致 Docker 项永远空转的教训，builder prune 强制带 -a 否则 shared 缓存删不掉）；新增路径形态白名单 + 保护路径黑名单，路径穿越在归一化之前拦截。④ 路由 —— fnstyle_server.py 5 个端点（scan/execute/kinds/scope/history）+ index.cgi 同步转发（fnOS 直连 CGI 通道）。⑤ 前端新增 app/ui/static/js/cleanup.js 与 #cleanupCard —— 分组切换、逐项勾选、风险徽章（安全/需确认）、清理后自动复查（避免「报告成功、再扫还在」）。⑥ 探针 verify/probe_cleanup_module.py 54 项断言全绿；全量回归零回归（基线对比法逐项核对）。",
+  "sha256": "46051cc8ace6df2070ce3b81bd746682050f0f094d249df7e9fa541d9719af73",
+  "md5": "c01168b48a3faf29c93298fe19fda906",
+  "size": 1700700,
+  "releaseDate": "2026-12-09T15:51:54Z",
+  "publishedAt": "2026-12-09T15:51:54Z"
 }

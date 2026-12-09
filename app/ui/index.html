@@ -26,7 +26,7 @@
          ⚠️ v1.1.104：原 #tbOpenExternal（「在新页面打开」↗ 箭头按钮）已删除 ——
             与窗口标题栏的「新标签页」功能重复（老板 2026-11-30 实机截图后要求去掉）。 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.2.22</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.2.23</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -369,6 +369,46 @@
         </div>
       </div>
     </div>
+
+    <!-- ============ 系统清理 ============ -->
+    <div class="card tools-card" id="cleanupCard" data-card-id="tools-cleanup">
+      <header>
+        <h2><span class="tools-ico" aria-hidden="true">🧹</span> 系统清理</h2>
+        <span class="spacer"></span>
+        <button class="btn sm" id="btnCleanupScan" type="button">开始扫描</button>
+        <button class="btn sm" id="btnCleanupReset" type="button" hidden>取消全选</button>
+        <button class="btn sm danger" id="btnCleanupExec" type="button" disabled>清理选中项</button>
+        <button class="btn sm icon-btn card-fold" type="button"
+                data-card-fold="tools-cleanup" title="收起" aria-label="收起"
+                aria-expanded="true">
+          <svg class="fold-ico" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </header>
+      <div class="body">
+        <div class="tools-sub">
+          分类扫描飞牛 NAS 上的各类垃圾：应用卸载残留、AI 工具操作残留、
+          Docker 残留与系统垃圾。先扫描、再按类别勾选，确认后才执行删除。
+        </div>
+        <div class="tools-status" id="cleanupStatusLine">尚未扫描。点击「开始扫描」检查可清理项。</div>
+
+        <!-- 分组切换 -->
+        <div class="cl-tabs" id="cleanupTabs" hidden></div>
+
+        <!-- 结果列表 -->
+        <div id="cleanupList" class="cleanup-list">
+          <div class="cl-empty">扫描结果会显示在这里。</div>
+        </div>
+
+        <div class="tools-foot">
+          说明：默认只勾选「安全」项，「需确认」项需手动勾选；
+          正在运行的应用与本应用自身的数据永远不会被清理。
+          删除操作不可撤销，请确认后再执行。
+        </div>
+      </div>
+    </div>
   </div>
 
 </div><!-- /.wrap -->
@@ -602,6 +642,10 @@
      ⚠️ 必须在 app.js **之后**加载 —— 它要用 app.js 挂在 window 上的
      FnStyleToast（提示样式统一），并在切到「系统工具」标签时被调用。 -->
 <script src="static/js/docker-desktop.js"></script>
+<!-- 🧹 系统工具：系统清理。
+     ⚠️ 同样必须在 app.js 之后加载（要用 window.FnStyleToast）。
+     依赖 cleanup.js 自身的 api() 封装（带 AbortController 超时）。 -->
+<script src="static/js/cleanup.js"></script>
 <!-- 🧭 fnOS 原生窗口标题栏注入：「刷新」+「新标签页」（v1.1.104）
      与私人手册（PrivateBook v1.2.7）同款做法 ——
      往 fnOS 窗口标题栏的右上角控制按钮组里插两枚按钮。

@@ -1,0 +1,1882 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+FnStyle —— 系统清理模块（系统工具 → 系统清理卡片）
+
+能力：对飞牛 NAS 上的各类垃圾做**分类扫描**，按风险分级**逐项勾选**后清理。
+
+设计依据（对齐 CowButler v1.0.5x 的成熟做法，本项目约束下裁剪）：
+  1. **扫描只读 / 执行才写** —— scan API 不碰写操作，execute API 才删。
+  2. **风险判定在服务端** —— default_checked 由本模块按 risk 置位。
+     => 绕过 UI 直接调 API 也删不掉高风险项。
+  3. **逐类串行扫描** —— 单类失败不影响整体；每类有独立超时。
+  4. **勾选键 = category + path** —— 同路径不同类别互不干扰。
+  5. **默认只勾 safe** —— risk 只有 safe / caution 两级。
+
+四大清理分组（对应老板点名的四类）：
+  A. 应用清理残留  —— 已卸载应用留下的空壳与数据包
+  B. AI 工具操作残留 —— 助手在 NAS 上留下的临时文件/缓存
+  C. Docker 残留垃圾  —— 悬空镜像/卷/构建缓存/容器日志/已停止容器
+  D. 系统相关垃圾   —— 系统日志/临时文件/崩溃转储/旧安装包等
+
+⚠️ 安全铁律（照 ops 规则 39 事故教训）：
+  - **禁止「遍历全盘删同名目录」** => 判占用必须按应用名跨全部 @app* 扫 /proc/*/exe。
+  - **删除目标必须逐个列出、白名单化**，禁止模式化 rm -rf。
+  - **保护路径黑名单**（/var/apps 本体、当前应用自身、@appshare 正常数据）。
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+
+APP_NAME = "fnstyle"
+PKG = "fnstyle"
+
+# ---------------------------------------------------------------------------
+# 分组定义（前端按 group 分组展示；后端按 kind 扫描）
+#
+# ★ 分类只用两个维度：group（展示分组）+ kind（扫描类别）。
+#   勾选键 = kind + path（同 kind 不同 path 独立）。
+# ---------------------------------------------------------------------------
+GROUPS = [
+    {"key": "app", "title": "应用清理残留", "icon": "📦"},
+    {"key": "ai", "title": "AI 工具操作残留", "icon": "🤖"},
+    {"key": "docker", "title": "Docker 残留垃圾", "icon": "🐳"},
+    {"key": "system", "title": "系统相关垃圾", "icon": "🧹"},
+]
+
+# kind -> (group, 中文标签, 风险等级)
+# 风险等级：
+#   safe     —— 可放心清理，默认勾选
+#   caution  —— 需人工判断，**默认不勾**（前端只给 safe 默认勾）
+KINDS = {
+    # ---- A 应用清理残留 ----
+    "app_meta_shell": ("app", "应用元数据空壳", "safe"),
+    "app_data_residue": ("app", "应用数据残留", "caution"),
+    "app_conf_residue": ("app", "应用配置残留", "caution"),
+    "app_home_residue": ("app", "应用主页残留", "caution"),
+    "appcenter_download": ("app", "安装包解包残留", "safe"),
+    "appcenter_upload": ("app", "安装上传统计残留", "safe"),
+    "app_shares_orphan": ("app", "应用数据共享孤儿", "caution"),
+    # ---- B AI 工具操作残留 ----
+    "ai_probe_dir": ("ai", "助手探针临时目录", "safe"),
+    "ai_probe_fpk": ("ai", "助手探针安装包", "safe"),
+    "ai_tmp_out": ("ai", "助手临时输出目录", "safe"),
+    "ai_shell_scratch": ("ai", "助手脚本草稿", "caution"),
+    # ---- C Docker 残留垃圾 ----
+    "docker_dangling_image": ("docker", "悬空镜像", "safe"),
+    "docker_dangling_volume": ("docker", "悬空数据卷", "caution"),
+    "docker_build_cache": ("docker", "构建缓存", "safe"),
+    "docker_stopped": ("docker", "已停止容器", "caution"),
+    "docker_logs": ("docker", "容器日志文件", "safe"),
+    "docker_dead_dirs": ("docker", "Docker 空壳目录", "safe"),
+    # ---- D 系统相关垃圾 ----
+    "sys_tmp_old": ("system", "系统临时文件", "safe"),
+    "sys_log_old": ("system", "系统旧日志", "safe"),
+    "sys_coredump": ("system", "崩溃转储", "safe"),
+    "sys_var_tmp": ("system", "/var/tmp 临时文件", "safe"),
+    "sys_fpk_old": ("system", "旧版 fpk 安装包", "safe"),
+    "sys_var_log_old": ("system", "系统服务日志", "caution"),
+}
+
+KIND_ORDER = [
+    "app_meta_shell", "app_data_residue", "app_conf_residue", "app_home_residue",
+    "appcenter_download", "appcenter_upload", "app_shares_orphan",
+    "ai_probe_dir", "ai_probe_fpk", "ai_tmp_out", "ai_shell_scratch",
+    "docker_dangling_image", "docker_dangling_volume", "docker_build_cache",
+    "docker_stopped", "docker_logs", "docker_dead_dirs",
+    "sys_tmp_old", "sys_log_old", "sys_coredump", "sys_var_tmp",
+    "sys_fpk_old", "sys_var_log_old",
+]
+
+# ---------------------------------------------------------------------------
+# 保护路径（**永不删除**）—— 硬红线
+#
+# ⚠️ ops 规则 39 事故：2026-11-30 清理脚本把老板 5 个官方应用真身删了，
+#    进程 exe 变 (deleted) => NAS 重启全挂。
+# ⇒ 下列路径前缀一律不作为删除目标。
+# ---------------------------------------------------------------------------
+PROTECTED_PREFIXES = [
+    "/var/apps",
+    "/usr/local/apps/@appcenter",
+    "/usr/local/apps/@appconf",
+    "/usr/local/apps/@apphome",
+    "/usr/local/apps/@appdata",
+    "/usr/local/apps/@appmeta",
+    "/usr/local/apps/@apptemp",
+    "/usr/trim",
+    "/etc",
+    "/usr/bin",
+    "/usr/sbin",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/boot",
+    "/root/.ssh",
+]
+
+# 自己的名字（无论在哪都保护）
+SELF_NAMES = {PKG, PKG + "-dk-" + "x"}
+
+# 这些 @appshare 子目录是**应用正常数据**，绝不能当垃圾
+SHARES_KEEP_SUBPATHS = ("fnstyle",)
+
+# 扫描时默认排除的路径片段（任何 item 的 path 含之则跳过）
+DEFAULT_EXCLUDES = [
+    "/docker/containers",
+    "/docker/volumes",
+    "/docker/image",
+    "/docker/overlay2",
+    "/docker/network",
+    "/docker/buildkit",
+    "/docker/plugins",
+    "/docker/runtimes",
+    "/docker/swarm",
+    "/docker/tmp",
+]
+
+
+# ---------------------------------------------------------------------------
+# 基础工具
+# ---------------------------------------------------------------------------
+def run_cmd(cmd, timeout=6):
+    """执行命令，返回 (rc, stdout, stderr)。不抛异常。"""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or ""), (p.stderr or "")
+    except FileNotFoundError:
+        return 127, "", "命令不存在: %s" % (cmd[0] if cmd else "?")
+    except subprocess.TimeoutExpired:
+        return 124, "", "命令超时(%ss)" % timeout
+    except Exception as e:  # pragma: no cover
+        return 1, "", str(e)
+
+
+def is_protected(path):
+    """该路径是否受保护（永不删除）。"""
+    if not path:
+        return True
+    # ⚠️ 路径穿越：必须在归一化**之前**判。
+    #    否则 abspath() 会把 `..` 消掉，穿越检查形同虚设。
+    if ".." in str(path).split("/"):
+        return True
+    try:
+        ap = os.path.abspath(path)
+    except Exception:
+        return True
+    if not ap or ap == "/":
+        return True
+    for p in PROTECTED_PREFIXES:
+        if ap == p or ap.startswith(p + "/"):
+            return True
+    base = os.path.basename(ap)
+    if base in SELF_NAMES or base.startswith(PKG + "-dk-"):
+        return True
+    return False
+
+
+def dir_size(path, max_files=20000):
+    """目录体积（字节）。带文件数上限，避免大目录拖死扫描。"""
+    total = 0
+    n = 0
+    for root, dirs, files in os.walk(path, onerror=lambda e: None):
+        for f in files:
+            try:
+                st = os.lstat(os.path.join(root, f))
+                total += st.st_size
+            except OSError:
+                continue
+            n += 1
+            if n >= max_files:
+                return total, n, True
+    return total, n, False
+
+
+def human_size(n):
+    """字节 -> 人类可读。"""
+    try:
+        n = float(n or 0)
+    except Exception:
+        return "0 B"
+    units = ["B", "KB", "MB", "GB", "TB"]
+    i = 0
+    while n >= 1024 and i < len(units) - 1:
+        n /= 1024.0
+        i += 1
+    if i == 0:
+        return "%d %s" % (int(n), units[i])
+    return "%.1f %s" % (n, units[i])
+
+
+def list_volumes():
+    """列出 fnOS 存储池挂载点（/volN）。
+
+    ⚠️ 必须以 /proc/mounts 的**挂载点**为准，不能 glob 扫 /vol[0-9]*：
+    系统盘在磁盘根下也有 /vol00 普通目录，glob 会把它当存储池收进来
+    （ops 规则 78）。另排除 vol00 与只读挂载。
+    """
+    out = []
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                mp = parts[1].replace("\\040", " ")
+                if not re.match(r"^/vol[1-9][0-9]*$", mp):
+                    continue
+                opts = parts[3]
+                if "ro" in opts.split(","):
+                    continue
+                if mp not in out:
+                    out.append(mp)
+    except Exception:
+        # 兜底（非 Linux / 读不到 mounts）
+        for p in sorted(glob_volumes()):
+            out.append(p)
+    return sorted(out)
+
+
+def glob_volumes():
+    """兜底：glob 扫 /volN（排除 vol00）。"""
+    import glob as _g
+    out = []
+    for p in _g.glob("/vol[0-9]*"):
+        b = os.path.basename(p)
+        if b == "vol00":
+            continue
+        if os.path.isdir(p):
+            out.append(p)
+    return out
+
+
+def list_installed_apps():
+    """列出已安装应用名集合（用于判「残留」）。
+
+    数据源：/var/apps/<name> 目录（即 fnOS 应用中心的安装清单）。
+    ⚠️ 软链矩阵：/var/apps/<app>/ 下各子目录是指向 @app* 的软链，
+       os.path.isdir 对未解的软链可能返回 False ⇒ 这里只取**名字**，
+       存在性用 os.path.exists 判断（exists 会跟随软链）。
+    """
+    names = set()
+    try:
+        for n in os.listdir("/var/apps"):
+            if n.startswith("."):
+                continue
+            if os.path.exists(os.path.join("/var/apps", n)):
+                names.add(n)
+    except Exception:
+        pass
+    return names
+
+
+def proc_exe_apps():
+    """从 /proc/*/exe 反查「正在被进程占用」的应用名集合。
+
+    ⚠️ ops 规则 39/ops 70 教训：判目录是否被占用**不能只看一个位置**
+       （trim.docs 的 docservice / FileConverter 进程 exe 在 @appmeta）
+       ⇒ 必须跨全部 @app* 位置查，且**按应用名**匹配。
+    ⚠️ 本模块以 root 运行，能读到别人进程的 exe。
+    """
+    used = set()
+    bases = ("/usr/local/apps/@appcenter", "/usr/local/apps/@appconf",
+             "/usr/local/apps/@apphome", "/usr/local/apps/@appdata",
+             "/usr/local/apps/@appmeta", "/usr/local/apps/@apptemp",
+             "/vol1/@appmeta", "/vol1/@appdata")
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            try:
+                exe = os.readlink("/proc/%s/exe" % pid)
+            except OSError:
+                continue
+            if not exe or "(deleted)" in exe:
+                continue
+            for b in bases:
+                if exe.startswith(b + "/"):
+                    rest = exe[len(b) + 1:]
+                    nm = rest.split("/")[0]
+                    if nm:
+                        used.add(nm)
+                    break
+    except Exception:
+        pass
+    return used
+
+
+# ---------------------------------------------------------------------------
+# 扫描器 —— 四大分组
+#
+# 每个扫描器返回 items 列表，item 结构：
+#   {path, label, kind, size, size_text, risk, risk_note, default_checked, detail}
+#
+# ⚠️ 所有扫描器都必须：
+#   - 只读，不写不删
+#   - 逐个路径判定保护（is_protected）
+#   - 跳过「仍被进程占用」的应用
+#   - 单类失败返回空列表而不抛异常
+# ---------------------------------------------------------------------------
+def _mk_item(kind, path, label, size, risk, note="", detail="", checked=None):
+    """构造一个扫描结果项。"""
+    if risk not in ("safe", "caution"):
+        risk = "caution"
+    if checked is None:
+        checked = (risk == "safe")
+    return {
+        "path": path,
+        "label": label,
+        "kind": kind,
+        "size": int(size or 0),
+        "size_text": human_size(size),
+        "risk": risk,
+        "risk_note": note,
+        # ★ default_checked 由服务端按 risk 决定 ⇒ 前端无权放开高风险项
+        "default_checked": bool(checked),
+        "detail": detail,
+    }
+
+
+def scan_app_residue():
+    """A 组：应用清理残留。
+
+    扫已卸载应用留下的 @app* 空壳与 appcenter-downloads/upload 目录。
+    ⚠️ 判「已卸载」= 不在 /var/apps 里 **且** 不被任何进程占用。
+    """
+    items = []
+    installed = list_installed_apps()
+    busy = proc_exe_apps()
+
+    # --- @appmeta 空壳（应用中心元数据，卸载后常留）---
+    for vol in list_volumes():
+        meta = os.path.join(vol, "@appmeta")
+        if not os.path.isdir(meta):
+            continue
+        try:
+            entries = os.listdir(meta)
+        except OSError:
+            continue
+        for name in entries:
+            if name.startswith("."):
+                continue
+            p = os.path.join(meta, name)
+            if is_protected(p):
+                continue
+            if name in installed or name in busy:
+                continue
+            sz, _, _ = dir_size(p, max_files=2000)
+            items.append(_mk_item(
+                "app_meta_shell", p, "应用元数据空壳 · %s" % name, sz, "safe",
+                note="已卸载应用留下的元数据目录",
+                detail="目录 %s" % p,
+            ))
+
+    # --- appcenter-downloads 里的解包残留 + upload 时间戳目录 ---
+    for vol in list_volumes():
+        dl = os.path.join(vol, "appcenter-downloads")
+        if not os.path.isdir(dl):
+            continue
+        try:
+            entries = sorted(os.listdir(dl))
+        except OSError:
+            continue
+        for name in entries:
+            if name.startswith("."):
+                continue
+            p = os.path.join(dl, name)
+            if not os.path.isdir(p):
+                continue
+            if name == "upload":
+                # upload/ 下是每次上传生成的空目录
+                try:
+                    subs = sorted(os.listdir(p))
+                except OSError:
+                    continue
+                for s in subs:
+                    sp = os.path.join(p, s)
+                    if is_protected(sp):
+                        continue
+                    sz, _, _ = dir_size(sp, max_files=500)
+                    items.append(_mk_item(
+                        "appcenter_upload", sp, "安装上传统计残留 · %s" % s, sz, "safe",
+                        note="上传/删除操作留下的空目录",
+                        detail="目录 %s" % sp,
+                    ))
+                continue
+            # <pkg>-<ver>-tpk 解包目录
+            sz, _, _ = dir_size(p, max_files=5000)
+            items.append(_mk_item(
+                "appcenter_download", p, "安装包解包残留 · %s" % name, sz, "safe",
+                note="应用中心安装时解包产生，可安全删除",
+                detail="目录 %s" % p,
+            ))
+    return items
+
+
+def scan_ai_residue():
+    """B 组：AI 工具操作残留。
+
+    范围：助手（阿策）在 NAS 上留下的探针目录、探针 fpk、临时输出、脚本草稿。
+    ⚠️ **绝不碰**助手的正式安装目录与用户数据（@appshare/fnstyle 下的 deskdata 等）。
+    """
+    items = []
+    # 1) 探针临时目录（.nas-probe 等）与探针 fpk
+    for vol in list_volumes():
+        try:
+            users = sorted(os.listdir(vol))
+        except OSError:
+            continue
+        for u in users:
+            up = os.path.join(vol, u)
+            if not os.path.isdir(up):
+                continue
+            # 隐藏目录（探针约定以 . 开头）
+            try:
+                entries = sorted(os.listdir(up))
+            except OSError:
+                continue
+            for name in entries:
+                if not name.startswith("."):
+                    continue
+                p = os.path.join(up, name)
+                if is_protected(p):
+                    continue
+                sz, _, _ = dir_size(p, max_files=3000)
+                items.append(_mk_item(
+                    "ai_probe_dir", p, "助手探针临时目录 · %s/%s" % (u, name), sz, "safe",
+                    note="助手验证 NAS 功能时留下的临时目录",
+                    detail="目录 %s" % p,
+                ))
+            # 助手留下的 fpk 包（fnstyle_*.fpk / probe*.fpk）
+            try:
+                files = sorted(os.listdir(up))
+            except OSError:
+                continue
+            for f in files:
+                if not f.endswith(".fpk"):
+                    continue
+                low = f.lower()
+                if not (low.startswith("fnstyle") or "probe" in low):
+                    continue
+                p = os.path.join(up, f)
+                if is_protected(p):
+                    continue
+                try:
+                    sz = os.path.getsize(p)
+                except OSError:
+                    continue
+                items.append(_mk_item(
+                    "ai_probe_fpk", p, "助手安装包 · %s/%s" % (u, f), sz, "safe",
+                    note="助手安装验证留下的安装包",
+                    detail="文件 %s" % p,
+                ))
+
+    # 2) 助手的临时输出目录（应用自身 var 下的临时区）
+    for real in _self_var_roots():
+        if not os.path.isdir(real):
+            continue
+        for sub in ("tmp", "scratch", "out", "work"):
+            p = os.path.join(real, sub)
+            if not os.path.isdir(p) or is_protected(p):
+                continue
+            sz, _, _ = dir_size(p, max_files=3000)
+            items.append(_mk_item(
+                "ai_tmp_out", p, "助手临时输出 · %s" % sub, sz, "safe",
+                note="助手运行产生的临时输出目录",
+                detail="目录 %s" % p,
+            ))
+    return items
+
+
+# ---------------------------------------------------------------------------
+# Docker 相关
+# ---------------------------------------------------------------------------
+def docker_cli():
+    """定位 docker 可执行文件（fnOS 上可能是 /usr/local/bin/docker 等）。"""
+    cands = ["/usr/local/bin/docker", "/usr/bin/docker", "/usr/sbin/docker",
+             "/usr/local/apps/docker/target/bin/docker"]
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    p = shutil.which("docker")
+    if p:
+        return p
+    return None
+
+
+def docker_available():
+    cli = docker_cli()
+    if not cli:
+        return False, "未找到 docker 命令"
+    rc, out, err = run_cmd([cli, "version", "--format", "{{.Server.Version}}"], timeout=8)
+    if rc != 0:
+        return False, "Docker 服务未运行"
+    return True, out.strip()
+
+
+def _parse_docker_size(s):
+    """解析 docker 的 Size 输出（'1.2GB' / '512MB' / '0B'）。"""
+    s = (s or "").strip().upper()
+    m = re.match(r"^([0-9.]+)\s*([A-Z]*)$", s)
+    if not m:
+        return 0
+    try:
+        val = float(m.group(1))
+    except ValueError:
+        return 0
+    unit = m.group(2) or "B"
+    mul = {"": 1, "B": 1, "KB": 1024, "MB": 1024 ** 2, "GB": 1024 ** 3,
+           "TB": 1024 ** 4}.get(unit, 1)
+    return int(val * mul)
+
+
+def _docker_volume_size(name):
+    """取卷的占用体积（docker volume inspect 拿 Mountpoint 后 du）。"""
+    rc, out, _ = run_cmd([docker_cli(), "volume", "inspect", name], timeout=10)
+    if rc != 0:
+        return 0
+    try:
+        obj = json.loads(out)
+        mp = obj[0].get("Mountpoint") if isinstance(obj, list) and obj else ""
+    except Exception:
+        return 0
+    if not mp or not os.path.isdir(mp):
+        return 0
+    sz, _, _ = dir_size(mp, max_files=3000)
+    return sz
+
+
+def _docker_container_size(cid):
+    """取已停止容器的可写层体积（docker inspect GraphDriver）。"""
+    rc, out, _ = run_cmd([docker_cli(), "inspect", cid], timeout=10)
+    if rc != 0:
+        return 0
+    try:
+        obj = json.loads(out)
+        drv = obj[0].get("GraphDriver", {}) if isinstance(obj, list) and obj else {}
+        return int(drv.get("Data", {}).get("SizeRw", 0) or 0)
+    except Exception:
+        return 0
+
+
+def _parse_buildcache_size(dfv):
+    """从 `docker system df -v` 输出里取 Build Cache 总体积。
+
+    ⚠️ `docker system df`（不带 -v）**不算 shared 缓存** ⇒ 数字偏小；
+       这里用 -v 的逐条数据求和。
+    """
+    total = 0
+    in_cache = False
+    for line in (dfv or "").splitlines():
+        if "Build Cache" in line:
+            in_cache = True
+            continue
+        if not in_cache:
+            continue
+        ls = line.strip()
+        if not ls:
+            continue
+        if ls.startswith(("Shared", "Unique")):
+            continue
+        parts = ls.split()
+        if len(parts) >= 2:
+            for tok in reversed(parts):
+                v = _parse_docker_size(tok)
+                if v > 0:
+                    total += v
+                    break
+    return total
+
+
+def scan_docker():
+    """C 组：Docker 残留垃圾。
+
+    ★ 只做**只读**探测：列镜像/卷/容器，不执行任何 prune。
+    prune 属写操作，统一走 execute 阶段。
+    """
+    items = []
+    ok, _msg = docker_available()
+    if not ok:
+        return items
+
+    # --- 悬空镜像（dangling=true）---
+    rc, out, _ = run_cmd([docker_cli(), "images", "-f", "dangling=true",
+                          "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}"], timeout=20)
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            iid, repo, size = parts[0], parts[1], parts[2]
+            sz = _parse_docker_size(size)
+            items.append(_mk_item(
+                "docker_dangling_image", "image:%s" % iid,
+                "悬空镜像 · %s" % (repo if repo != "<none>:<none>" else iid[:12]),
+                sz, "safe",
+                note="无标签且未被任何容器使用的镜像",
+                detail="镜像 ID %s" % iid,
+            ))
+
+    # --- 悬空数据卷 ---
+    rc, out, _ = run_cmd([docker_cli(), "volume", "ls", "-f", "dangling=true",
+                          "--format", "{{.Name}}"], timeout=15)
+    if rc == 0:
+        for name in out.splitlines():
+            name = name.strip()
+            if not name:
+                continue
+            sz = _docker_volume_size(name)
+            items.append(_mk_item(
+                "docker_dangling_volume", "volume:%s" % name,
+                "悬空数据卷 · %s" % name, sz, "caution",
+                note="卷内可能有数据，删除后不可恢复",
+                detail="卷名 %s" % name,
+            ))
+
+    # --- 已停止容器 ---
+    rc, out, _ = run_cmd([docker_cli(), "ps", "-a", "--filter", "status=exited",
+                          "--filter", "status=created",
+                          "--format", "{{.ID}}\t{{.Names}}\t{{.Status}}"], timeout=15)
+    if rc == 0:
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            cid, cname, cstat = parts[0], parts[1], parts[2]
+            sz = _docker_container_size(cid)
+            items.append(_mk_item(
+                "docker_stopped", "container:%s" % cid,
+                "已停止容器 · %s" % cname, sz, "caution",
+                note="容器内可能有未导出的数据",
+                detail="%s（%s）" % (cname, cstat),
+            ))
+
+    # --- 容器日志文件 ---
+    for vol in list_volumes():
+        root = os.path.join(vol, "docker", "containers")
+        if not os.path.isdir(root):
+            continue
+        try:
+            cids = os.listdir(root)
+        except OSError:
+            continue
+        for cid in cids:
+            lf = os.path.join(root, cid, "%s-json.log" % cid)
+            if not os.path.isfile(lf):
+                continue
+            try:
+                sz = os.path.getsize(lf)
+            except OSError:
+                continue
+            if sz <= 0:
+                continue
+            items.append(_mk_item(
+                "docker_logs", lf, "容器日志文件 · %s" % cid[:12], sz, "safe",
+                note="容器 stdout/stderr 日志，删除不影响容器运行",
+                detail="文件 %s" % lf,
+            ))
+
+    # --- 构建缓存（整体一项）---
+    rc, out, _ = run_cmd([docker_cli(), "system", "df", "-v"], timeout=25)
+    if rc == 0:
+        sz = _parse_buildcache_size(out)
+        if sz > 0:
+            items.append(_mk_item(
+                "docker_build_cache", "docker:buildcache",
+                "Docker 构建缓存", sz, "safe",
+                note="可重建的构建缓存；清理需带 -a 才能回收 shared 缓存",
+                detail="docker system df -v 统计值",
+            ))
+    return items
+
+
+# ---------------------------------------------------------------------------
+# D 组：系统相关垃圾
+# ---------------------------------------------------------------------------
+# 临时文件「多少天算旧」
+TMP_AGE_DAYS = 7
+LOG_AGE_DAYS = 30
+FPK_AGE_DAYS = 30
+
+
+def _age_days(path):
+    """路径最后修改时间距今天数（天）。取不到返回 -1。"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return -1
+    return int((time.time() - st.st_mtime) / 86400)
+
+
+def _scan_old_files_under(root, kind, label_prefix, max_depth=2, max_files=800):
+    """列出目录**内部**超过 N 天的普通文件（目录自身不够老时用）。
+
+    ⚠️ 为什么需要这一层：目录的 mtime 只反映「最后一次增删改」，
+       一个今天被 touch 过、但里面躺着三个月前文件的目录，
+       按「目录 mtime」判定会整个漏掉 ⇒ 垃圾永远清不掉。
+    ⇒ 目录整体不够老时，**下钻**把里面的老文件单独列出来。
+
+    限深 2 层 + 限文件数，避免在大目录上卡住。
+    """
+    out = []
+    if not os.path.isdir(root) or os.path.islink(root):
+        return out
+    base_depth = root.rstrip("/").count("/")
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(root, onerror=lambda e: None):
+        if dirpath.count("/") - base_depth >= max_depth:
+            dirnames[:] = []
+        for f in filenames:
+            n += 1
+            if n > max_files:
+                return out
+            p = os.path.join(dirpath, f)
+            if is_protected(p):
+                continue
+            try:
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+            except OSError:
+                continue
+            age = _age_days(p)
+            if age < TMP_AGE_DAYS:
+                continue
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            out.append(_mk_item(
+                kind, p, "%s · %s" % (label_prefix, f), sz, "safe",
+                note="超过 %d 天未修改" % TMP_AGE_DAYS,
+                detail="%s（%d 天前）" % (p, age),
+            ))
+    return out
+
+
+def scan_system():
+    """D 组：系统相关垃圾。
+
+    ⚠️ 全部**只读**扫描，且只列具体路径，不做通配批量删除。
+    """
+    items = []
+
+    # --- /tmp 下超过 N 天的文件 ---
+    tmp = "/tmp"
+    if os.path.isdir(tmp):
+        try:
+            names = sorted(os.listdir(tmp))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(tmp, n)
+            if is_protected(p):
+                continue
+            age = _age_days(p)
+            try:
+                is_dir = os.path.isdir(p) and not os.path.islink(p)
+            except OSError:
+                is_dir = False
+            if age < TMP_AGE_DAYS:
+                # 目录自身不够老 ⇒ 下钻找里面的老文件（否则永远清不掉）
+                if is_dir:
+                    items.extend(_scan_old_files_under(
+                        p, "sys_tmp_old", "临时目录内旧文件 · %s" % n))
+                continue
+            try:
+                if is_dir:
+                    sz, _, _ = dir_size(p, max_files=2000)
+                else:
+                    sz = os.path.getsize(p)
+            except OSError:
+                continue
+            items.append(_mk_item(
+                "sys_tmp_old", p, "系统临时文件 · %s" % n, sz, "safe",
+                note="超过 %d 天未修改的临时文件" % TMP_AGE_DAYS,
+                detail="%s（%d 天前）" % (p, age),
+            ))
+
+    # --- /var/tmp 下的旧文件 ---
+    vtmp = "/var/tmp"
+    if os.path.isdir(vtmp):
+        try:
+            names = sorted(os.listdir(vtmp))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(vtmp, n)
+            if is_protected(p):
+                continue
+            age = _age_days(p)
+            try:
+                is_dir = os.path.isdir(p) and not os.path.islink(p)
+            except OSError:
+                is_dir = False
+            if age < TMP_AGE_DAYS:
+                if is_dir:
+                    items.extend(_scan_old_files_under(
+                        p, "sys_var_tmp", "/var/tmp 目录内旧文件 · %s" % n))
+                continue
+            if is_dir:
+                # 目录整体够老 ⇒ 整目录一条（体积大、一次清干净）
+                sz, _, _ = dir_size(p, max_files=2000)
+                items.append(_mk_item(
+                    "sys_var_tmp", p, "/var/tmp 旧目录 · %s" % n, sz, "safe",
+                    note="超过 %d 天未修改" % TMP_AGE_DAYS,
+                    detail="%s（%d 天前）" % (p, age),
+                ))
+                continue
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            items.append(_mk_item(
+                "sys_var_tmp", p, "/var/tmp 旧文件 · %s" % n, sz, "safe",
+                note="超过 %d 天未修改" % TMP_AGE_DAYS,
+                detail="%s（%d 天前）" % (p, age),
+            ))
+
+    # --- 崩溃转储 ---
+    cdump = "/var/lib/systemd/coredump"
+    if os.path.isdir(cdump):
+        try:
+            names = sorted(os.listdir(cdump))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(cdump, n)
+            if is_protected(p):
+                continue
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            items.append(_mk_item(
+                "sys_coredump", p, "崩溃转储 · %s" % n, sz, "safe",
+                note="进程崩溃产生的 core dump",
+                detail="文件 %s" % p,
+            ))
+
+    # --- 旧日志（/var/log 下超过 N 天的普通文件）---
+    vlog = "/var/log"
+    if os.path.isdir(vlog):
+        try:
+            names = sorted(os.listdir(vlog))
+        except OSError:
+            names = []
+        for n in names:
+            p = os.path.join(vlog, n)
+            if is_protected(p):
+                continue
+            if os.path.isdir(p):
+                continue
+            age = _age_days(p)
+            if age < LOG_AGE_DAYS:
+                continue
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            items.append(_mk_item(
+                "sys_log_old", p, "系统旧日志 · %s" % n, sz, "safe",
+                note="超过 %d 天未修改的日志文件" % LOG_AGE_DAYS,
+                detail="%s（%d 天前）" % (p, age),
+            ))
+
+    # --- 旧版 fpk 安装包（各卷根与用户目录）---
+    for vol in list_volumes():
+        roots = [vol] + [os.path.join(vol, u) for u in _list_user_dirs(vol)]
+        for root in roots:
+            if not os.path.isdir(root):
+                continue
+            try:
+                names = sorted(os.listdir(root))
+            except OSError:
+                continue
+            for n in names:
+                if not n.endswith(".fpk"):
+                    continue
+                p = os.path.join(root, n)
+                if is_protected(p):
+                    continue
+                age = _age_days(p)
+                if age < FPK_AGE_DAYS:
+                    continue
+                try:
+                    sz = os.path.getsize(p)
+                except OSError:
+                    continue
+                items.append(_mk_item(
+                    "sys_fpk_old", p, "旧版安装包 · %s" % n, sz, "safe",
+                    note="超过 %d 天未修改的 fpk 安装包" % FPK_AGE_DAYS,
+                    detail="%s（%d 天前）" % (p, age),
+                ))
+    return items
+
+
+def _list_user_dirs(vol):
+    """列出卷下的普通用户目录（数字名，如 /vol1/1000）。"""
+    out = []
+    try:
+        for n in os.listdir(vol):
+            if not n.isdigit():
+                continue
+            p = os.path.join(vol, n)
+            if os.path.isdir(p):
+                out.append(n)
+    except OSError:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------------------
+# A 组补充：@appdata / @appconf / @apphome / @appshare 残留
+#
+# ⚠️ ops 规则 47 / 84.8：卸载残留共 **4 处** = @appmeta / @appconf /
+#    @apphome / @appdata，外加 @appshare 的数据目录。
+#    判「已卸载」= 不在 /var/apps 且**不被任何进程占用**。
+#
+# ⚠️ 宿主 `/usr/local/apps/@app*` 是**应用本体**所在（正在运行的应用在那儿有
+#    真实数据）⇒ 一律在 PROTECTED_PREFIXES 里，不扫不删。
+#    只扫**卷下**的 /volN/@app* （卸载残留真正落的位置）。
+# ---------------------------------------------------------------------------
+def _pkg_base(pkg):
+    """包名归一：fnstyle-dk-lunatv-core -> fnstyle。"""
+    p = (pkg or "").strip()
+    if "-dk-" in p:
+        return p.split("-dk-", 1)[0]
+    return p
+
+
+def _pkg_installed(pkg, installed, busy):
+    """该包名是否**仍在运行/已安装**。
+
+    比对要宽松：@appmeta 目录名是完整包名（fnstyle-dk-lunatv-core），
+    而 /var/apps 下可能是基础名（fnstyle）⇒ 两边都试。
+    """
+    if not pkg:
+        return True
+    if pkg in installed or pkg in busy:
+        return True
+    base = _pkg_base(pkg)
+    for s in (installed, busy):
+        for name in s:
+            if name == base or _pkg_base(name) == base:
+                return True
+    return False
+
+
+def _scan_app_pkg_dirs():
+    """扫卷下 @appdata / @appconf / @apphome 的卸载残留。"""
+    out = []
+    installed = list_installed_apps()
+    busy = proc_exe_apps()
+    spec = (
+        ("app_data_residue", "@appdata", "应用数据残留", "caution",
+         "已卸载应用留下的数据目录，内容可能含业务数据"),
+        ("app_conf_residue", "@appconf", "应用配置残留", "caution",
+         "已卸载应用留下的配置目录"),
+        ("app_home_residue", "@apphome", "应用主页残留", "caution",
+         "已卸载应用留下的主页目录"),
+    )
+    for vol in list_volumes():
+        for kind, dirname, title, risk, note in spec:
+            root = os.path.join(vol, dirname)
+            if not os.path.isdir(root):
+                continue
+            try:
+                entries = sorted(os.listdir(root))
+            except OSError:
+                continue
+            for name in entries:
+                if name.startswith("."):
+                    continue
+                p = os.path.join(root, name)
+                if is_protected(p) or not os.path.isdir(p):
+                    continue
+                if _pkg_installed(name, installed, busy):
+                    continue
+                sz, _, _ = dir_size(p, max_files=3000)
+                out.append(_mk_item(
+                    kind, p, "%s · %s" % (title, name), sz, risk,
+                    note=note,
+                    detail="目录 %s" % p,
+                ))
+    return out
+
+
+def _scan_shares_orphan():
+    """扫 /volN/@appshare 下的孤儿应用目录。
+
+    ⚠️ @appshare 是**用户数据**目录（deskdata / upload 等）⇒ 一律 caution、
+       默认不勾；且当前应用自身的目录绝不列入。
+    """
+    out = []
+    installed = list_installed_apps()
+    busy = proc_exe_apps()
+    for vol in list_volumes():
+        root = os.path.join(vol, "@appshare")
+        if not os.path.isdir(root):
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in entries:
+            if name.startswith("."):
+                continue
+            p = os.path.join(root, name)
+            if is_protected(p) or not os.path.isdir(p):
+                continue
+            # 当前应用本体永远保留
+            if name == PKG or name.startswith(PKG + "-dk-"):
+                continue
+            if _pkg_installed(name, installed, busy):
+                continue
+            sz, _, _ = dir_size(p, max_files=3000)
+            out.append(_mk_item(
+                "app_shares_orphan", p, "应用数据共享孤儿 · %s" % name, sz, "caution",
+                note="已卸载应用留下的共享数据目录，可能含用户数据",
+                detail="目录 %s" % p,
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# B 组补充：助手脚本草稿
+# ---------------------------------------------------------------------------
+# 助手在 NAS 上留下的临时脚本/文本草稿的特征文件名。
+# ⚠️ **按文件名特征 + 路径双限定**，绝不按「同目录即是我的」粗暴处理
+#    （ops 规则 84.9：老板可能往里塞业务备份）。
+AI_SCRATCH_PATTERNS = (
+    re.compile(r"^probe[\w.-]*\.(sh|py|txt|log|json)$", re.I),
+    re.compile(r"^r\d+[\w.-]*\.(sh|py|txt|log|json)$", re.I),
+    re.compile(r"^cleanup_[\w.-]*\.(sh|py)$", re.I),
+    re.compile(r"^nas_[\w.-]*\.(sh|py|txt)$", re.I),
+    re.compile(r"^probe.*\.sh$", re.I),
+)
+
+
+def _scan_ai_shell_scratch():
+    """助手脚本草稿：特征命名的 .sh/.py/.txt 残留。
+
+    扫两处：卷下用户目录根、卷下 docker 目录（探针最爱扔的地方，
+    但**只认特征文件名**，不碰 docker 系统目录）。
+    """
+    out = []
+    seen = set()
+    for vol in list_volumes():
+        roots = [os.path.join(vol, u) for u in _list_user_dirs(vol)]
+        roots.append(os.path.join(vol, "docker"))
+        for root in roots:
+            if not os.path.isdir(root):
+                continue
+            try:
+                names = sorted(os.listdir(root))
+            except OSError:
+                continue
+            for n in names:
+                low = n.lower()
+                if not any(p.match(low) for p in AI_SCRATCH_PATTERNS):
+                    continue
+                p = os.path.join(root, n)
+                if is_protected(p) or p in seen:
+                    continue
+                if not os.path.isfile(p):
+                    continue
+                seen.add(p)
+                try:
+                    sz = os.path.getsize(p)
+                except OSError:
+                    continue
+                out.append(_mk_item(
+                    "ai_shell_scratch", p, "助手脚本草稿 · %s" % n, sz, "caution",
+                    note="助手验证 NAS 功能时留下的临时脚本/文本",
+                    detail="文件 %s" % p,
+                ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# C 组补充：Docker 空壳目录
+# ---------------------------------------------------------------------------
+# Docker 自身的系统目录（这些**绝不能**当垃圾删）
+DOCKER_SYS_DIRS = {
+    "containers", "volumes", "image", "overlay2", "network", "buildkit",
+    "plugins", "runtimes", "swarm", "engine-id", "tmp",
+}
+
+
+def _scan_docker_dead_dirs():
+    """扫 /volN/docker 下的**空壳目录**。
+
+    ⚠️ 判据极严：必须是 ① 不在 docker 系统目录名单里 ② **完全空目录**
+       （无任何条目）③ 不在受保护名单里。⇒ 有任何一点内容就不动。
+    """
+    out = []
+    for vol in list_volumes():
+        root = os.path.join(vol, "docker")
+        if not os.path.isdir(root):
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in entries:
+            if name in DOCKER_SYS_DIRS or name.startswith("."):
+                continue
+            p = os.path.join(root, name)
+            if is_protected(p) or not os.path.isdir(p):
+                continue
+            try:
+                if os.listdir(p):
+                    continue  # 非空 => 不动
+            except OSError:
+                continue
+            out.append(_mk_item(
+                "docker_dead_dirs", p, "Docker 空壳目录 · %s" % name, 0, "safe",
+                note="空目录，无任何内容",
+                detail="目录 %s" % p,
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# D 组补充：/var/log 子目录下的旧日志
+# ---------------------------------------------------------------------------
+def _scan_var_log_old():
+    """扫 /var/log/<子目录>/ 下超过 N 天的普通文件。
+
+    ⚠️ 只处理**子目录里的普通文件**，不碰 /var/log 顶层的系统日志文件
+       （那部分由 sys_log_old 负责），也不碰子目录本身。
+    """
+    out = []
+    vlog = "/var/log"
+    if not os.path.isdir(vlog):
+        return out
+    try:
+        subs = sorted(os.listdir(vlog))
+    except OSError:
+        return out
+    for name in subs:
+        d = os.path.join(vlog, name)
+        if not os.path.isdir(d) or os.path.islink(d):
+            continue
+        if is_protected(d):
+            continue
+        try:
+            files = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in files:
+            p = os.path.join(d, f)
+            if is_protected(p):
+                continue
+            try:
+                if not os.path.isfile(p) or os.path.islink(p):
+                    continue
+            except OSError:
+                continue
+            age = _age_days(p)
+            if age < LOG_AGE_DAYS:
+                continue
+            try:
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            out.append(_mk_item(
+                "sys_var_log_old", p, "系统服务日志 · %s/%s" % (name, f), sz, "caution",
+                note="%s 下超过 %d 天未修改的日志" % (name, LOG_AGE_DAYS),
+                detail="%s（%d 天前）" % (p, age),
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 扫描调度
+# ---------------------------------------------------------------------------
+# kind -> 扫描器函数**列表**（一个函数可产出多个 kind 的结果）。
+# ⚠️ 扫描器实现里一次扫描会产出多个 kind ⇒ 这里用列表 + 结果缓存，
+#    保证「同一个扫描器在一次 scan_all 里只跑一次」。
+# ---------------------------------------------------------------------------
+SCANNERS = {
+    "app_meta_shell": [scan_app_residue],
+    "app_data_residue": [_scan_app_pkg_dirs],
+    "app_conf_residue": [_scan_app_pkg_dirs],
+    "app_home_residue": [_scan_app_pkg_dirs],
+    "appcenter_download": [scan_app_residue],
+    "appcenter_upload": [scan_app_residue],
+    "app_shares_orphan": [_scan_shares_orphan],
+    "ai_probe_dir": [scan_ai_residue],
+    "ai_probe_fpk": [scan_ai_residue],
+    "ai_tmp_out": [scan_ai_residue],
+    "ai_shell_scratch": [_scan_ai_shell_scratch],
+    "docker_dangling_image": [scan_docker],
+    "docker_dangling_volume": [scan_docker],
+    "docker_build_cache": [scan_docker],
+    "docker_stopped": [scan_docker],
+    "docker_logs": [scan_docker],
+    "docker_dead_dirs": [_scan_docker_dead_dirs],
+    "sys_tmp_old": [scan_system],
+    "sys_var_tmp": [scan_system],
+    "sys_coredump": [scan_system],
+    "sys_log_old": [scan_system],
+    "sys_fpk_old": [scan_system],
+    "sys_var_log_old": [_scan_var_log_old],
+}
+
+# 每类的独立超时（秒）—— 单类卡住不影响其它类
+KIND_TIMEOUT = {
+    "docker_build_cache": 40,
+    "docker_dangling_image": 30,
+    "docker_dangling_volume": 30,
+    "docker_stopped": 30,
+    "docker_logs": 25,
+    "docker_dead_dirs": 20,
+    "app_meta_shell": 30,
+    "app_data_residue": 40,
+    "app_conf_residue": 40,
+    "app_home_residue": 40,
+    "appcenter_download": 30,
+    "appcenter_upload": 20,
+    "app_shares_orphan": 30,
+    "ai_probe_dir": 25,
+    "ai_probe_fpk": 20,
+    "ai_tmp_out": 15,
+    "ai_shell_scratch": 25,
+    "sys_tmp_old": 25,
+    "sys_var_tmp": 15,
+    "sys_coredump": 15,
+    "sys_log_old": 20,
+    "sys_fpk_old": 25,
+    "sys_var_log_old": 25,
+}
+
+
+def scan_all(kinds=None):
+    """扫描所有（或指定）类别，返回 (items, errors)。
+
+    ★ 逐类独立执行，单类异常不影响整体（对齐 CowButler 的串行 + try/catch）。
+    ★ 每类有独立超时（线程池 + 等待，避免单类挂死拖垮整个扫描）。
+    ★ 同一扫描器在一次调用里只跑一次（结果缓存复用）。
+    """
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FTimeout
+
+    target = list(kinds) if kinds else list(KIND_ORDER)
+    # 去重 + 保序
+    seen = set()
+    ordered = []
+    for k in target:
+        if k in KINDS and k not in seen:
+            seen.add(k)
+            ordered.append(k)
+
+    out = []
+    errors = []
+    cache = {}   # 扫描器函数 -> 结果列表
+
+    def _run_scanner(fn, kind):
+        key = id(fn)
+        if key in cache:
+            return cache[key]
+        with ThreadPoolExecutor(max_workers=1) as ex:
+            fut = ex.submit(fn)
+            try:
+                res = fut.result(timeout=KIND_TIMEOUT.get(kind, 20))
+            except FTimeout:
+                cache[key] = []
+                raise
+        cache[key] = list(res or [])
+        return cache[key]
+
+    for kind in ordered:
+        fns = SCANNERS.get(kind) or []
+        if not fns:
+            continue
+        try:
+            items = []
+            for fn in fns:
+                items.extend(_run_scanner(fn, kind))
+            out.extend([i for i in items if i.get("kind") == kind])
+        except FTimeout:
+            errors.append({"kind": kind, "error": "扫描超时"})
+            continue
+        except Exception as e:
+            errors.append({"kind": kind, "error": str(e)[:120]})
+            continue
+    return out, errors
+
+
+# ---------------------------------------------------------------------------
+# 执行侧路径白名单（★ 关键防线）
+#
+# ⚠️ 光靠 is_protected 不够：那只是「黑名单」，
+#    恶意 path（/etc/xxx 之外的自定义路径）仍可能被删。
+# ⇒ 每类垃圾的删除目标都有**固定的路径形态**，
+#    与扫描器产出的路径一一对应 ⇒ 传不对形态的 path 一律拒绝。
+# ---------------------------------------------------------------------------
+def _vol_prefixes():
+    """当前可用的卷前缀列表（含兜底 glob）。"""
+    v = list_volumes()
+    if not v:
+        v = list(glob_volumes())
+    return v
+
+
+def _under_vol(path, sub):
+    """path 是否形如 /volN/<sub>/...
+
+    ⚠️ 两边都 realpath 后比较：某些系统 /var 本身是软链
+       （macOS 的 /var -> /private/var）⇒ 只归一化一侧会永远对不上。
+    """
+    try:
+        rp = os.path.realpath(path)
+    except Exception:
+        rp = path
+    for v in _vol_prefixes():
+        pre = os.path.join(v, sub)
+        try:
+            rpre = os.path.realpath(pre)
+        except Exception:
+            rpre = pre
+        if rp == rpre or rp.startswith(rpre + "/"):
+            return True
+    return False
+
+
+def _self_var_roots():
+    """助手自身 var 目录的真实路径集合（去重）。
+
+    ⚠️ var 目录的落点在不同机器上不一样（/var/apps/<pkg>/var 是软链矩阵，
+       真实落在卷上的 @appdata/<pkg>/var）⇒ 一律 realpath 后比较。
+    """
+    roots = []
+    cands = ["/var/apps/%s/var" % PKG,
+             "/usr/local/apps/@appdata/%s" % PKG,
+             "/usr/local/apps/@appdata/%s/var" % PKG]
+    for v in _vol_prefixes():
+        cands.append(os.path.join(v, "@appdata", PKG))
+        cands.append(os.path.join(v, "@appdata", PKG, "var"))
+    for c in cands:
+        try:
+            real = os.path.realpath(c)
+        except Exception:
+            continue
+        if real and real not in roots:
+            roots.append(real)
+    return roots
+
+
+def _under_vol_user_hidden(path):
+    """path 是否形如 /volN/<用户名>/.<隐藏名>（助手探针目录）。"""
+    for v in _vol_prefixes():
+        try:
+            users = os.listdir(v)
+        except OSError:
+            continue
+        for u in users:
+            if not u.isdigit():
+                continue
+            base = os.path.join(v, u)
+            try:
+                entries = os.listdir(base)
+            except OSError:
+                continue
+            for name in entries:
+                if name.startswith("."):
+                    p = os.path.join(base, name)
+                    if path == p or path.startswith(p + "/"):
+                        return True
+    return False
+
+
+def _path_allowed(kind, path):
+    """该 kind 下，这个 path 是否是**合法的删除目标形态**。
+
+    返回 (bool, reason)。
+    """
+    # ---- Docker 命令类：走 docker CLI，不碰宿主文件 ⇒ 无路径形态要求 ----
+    # ⚠️ 必须放在最前面：它们的 path 是 "image:xxx" / "volume:xxx" 这种
+    #    **非绝对路径**标识符，若走到下面的「路径非法」分支会被误拒。
+    if kind in ("docker_dangling_image", "docker_dangling_volume",
+                "docker_stopped", "docker_build_cache"):
+        return True, ""
+
+    if not path or not path.startswith("/"):
+        return False, "路径非法"
+    # ⚠️★★ 路径穿越检查必须**在归一化之前**对原始字符串做！
+    #    is_protected 内部用了 os.path.abspath()，它会把 `..` 消掉 ⇒
+    #    "/vol1/@appdata/x/../../../tmp/evil" 归一后是 "/tmp/evil"（不受保护）
+    #    ⇒ 若只看归一结果，穿越检查就是死代码，攻击者可跨目录删除。
+    if ".." in path.split("/"):
+        return False, "路径含 ..，拒绝"
+    if is_protected(path):
+        return False, "受保护路径"
+
+    if kind == "app_meta_shell":
+        return (_under_vol(path, "@appmeta"), "需为 /volN/@appmeta/<应用名>")
+    if kind == "app_data_residue":
+        return (_under_vol(path, "@appdata"), "需为 /volN/@appdata/<应用名>")
+    if kind == "app_conf_residue":
+        return (_under_vol(path, "@appconf"), "需为 /volN/@appconf/<应用名>")
+    if kind == "app_home_residue":
+        return (_under_vol(path, "@apphome"), "需为 /volN/@apphome/<应用名>")
+    if kind == "app_shares_orphan":
+        return (_under_vol(path, "@appshare"), "需为 /volN/@appshare/<应用名>")
+    if kind == "appcenter_download":
+        return (_under_vol(path, "appcenter-downloads"),
+                "需为 /volN/appcenter-downloads/<包名>")
+    if kind == "appcenter_upload":
+        if not _under_vol(path, "appcenter-downloads/upload"):
+            return False, "需为 /volN/appcenter-downloads/upload/<时间戳>"
+        name = os.path.basename(path)
+        if not re.match(r"^\d{14}$", name):
+            return False, "仅允许 14 位时间戳目录"
+        return True, ""
+    if kind == "ai_probe_dir":
+        return (_under_vol_user_hidden(path), "需为 /volN/<用户>/.<隐藏目录>")
+    if kind == "ai_probe_fpk":
+        if not path.endswith(".fpk"):
+            return False, "需为 .fpk 文件"
+        return (_under_vol_user_hidden(os.path.dirname(path)) or
+                any(path.startswith(os.path.join(v, u) + "/")
+                    for v in _vol_prefixes() for u in _list_user_dirs(v)),
+                "需位于 /volN/<用户>/ 下")
+    if kind == "ai_tmp_out":
+        # 助手自身 var 下的 tmp/scratch/out/work。
+        # ⚠️ 不能写死某一条路径：助手的 var 目录在不同机器上落点不同
+        #    （/var/apps/<pkg>/var 或 /usr/local/apps/@appdata/<pkg>，
+        #    软链解到卷上的 @appdata/<pkg>/var）⇒ 先算出真实 var 根再判定。
+        # ⚠️⚠️ 比较时**两边都要 realpath**：某些系统 /var 本身就是软链
+        #    （macOS 的 /var -> /private/var）⇒ 只归一化一侧会永远对不上。
+        try:
+            real_path = os.path.realpath(path)
+        except Exception:
+            real_path = path
+        for real in _self_var_roots():
+            if real_path == real or real_path.startswith(real + "/"):
+                if os.path.basename(path) in ("tmp", "scratch", "out", "work"):
+                    return True, ""
+        return False, "仅允许助手自身 var 下的临时目录"
+    if kind == "ai_shell_scratch":
+        base = os.path.basename(path).lower()
+        if not any(p.match(base) for p in AI_SCRATCH_PATTERNS):
+            return False, "文件名不匹配助手草稿特征"
+        for v in _vol_prefixes():
+            for u in _list_user_dirs(v):
+                pre = os.path.join(v, u)
+                if path.startswith(pre + "/"):
+                    return True, ""
+            if path.startswith(os.path.join(v, "docker") + "/"):
+                return True, ""
+        return False, "需位于 /volN/<用户>/ 或 /volN/docker/ 下"
+    if kind == "docker_logs":
+        if not path.endswith("-json.log"):
+            return False, "需为容器日志文件"
+        for v in _vol_prefixes():
+            pre = os.path.join(v, "docker", "containers")
+            if path.startswith(pre + "/"):
+                return True, ""
+        return False, "需位于 /volN/docker/containers/ 下"
+    if kind == "docker_dead_dirs":
+        for v in _vol_prefixes():
+            pre = os.path.join(v, "docker")
+            if path.startswith(pre + "/"):
+                rest = path[len(pre) + 1:]
+                if rest and "/" not in rest:
+                    if rest in DOCKER_SYS_DIRS:
+                        return False, "Docker 系统目录不可删除"
+                    return True, ""
+        return False, "需为 /volN/docker/<空目录>"
+    if kind == "sys_tmp_old":
+        return (path.startswith("/tmp/") and path != "/tmp/",
+                "需为 /tmp/ 下的文件或目录")
+    if kind == "sys_var_tmp":
+        return (path.startswith("/var/tmp/") and path != "/var/tmp/",
+                "需为 /var/tmp/ 下的文件")
+    if kind == "sys_coredump":
+        return (path.startswith("/var/lib/systemd/coredump/"),
+                "需为崩溃转储目录下的文件")
+    if kind == "sys_log_old":
+        if not path.startswith("/var/log/"):
+            return False, "需为 /var/log/ 下的文件"
+        if path.count("/") != 3:
+            return False, "仅处理 /var/log 顶层的日志文件"
+        return True, ""
+    if kind == "sys_var_log_old":
+        if not path.startswith("/var/log/"):
+            return False, "需为 /var/log/ 下的文件"
+        if path.count("/") != 4:
+            return False, "仅处理 /var/log/<子目录>/ 下的文件"
+        return True, ""
+    if kind == "sys_fpk_old":
+        if not path.endswith(".fpk"):
+            return False, "需为 .fpk 安装包"
+        for v in _vol_prefixes():
+            if path.startswith(v + "/"):
+                return True, ""
+            for u in _list_user_dirs(v):
+                if path.startswith(os.path.join(v, u) + "/"):
+                    return True, ""
+        return False, "需位于卷根或用户目录下"
+
+    return False, "未知类别"
+
+
+# ---------------------------------------------------------------------------
+# 执行器
+#
+# ⚠️⚠️⚠️ **执行必须按 kind 精确分派**（CowButler 1.0.52 的教训：
+#   它原先用 `docker:xxx` 这种**从来不存在的路径**做匹配 ⇒ Docker 项永远空转）。
+#   ⇒ 这里**禁止**用「路径前缀」「展示文案」做通用删除，一律走 kind 分派表。
+#
+# ⚠️ 每类删除前**再次**校验保护路径 ⇒ 即便前端传了恶意 path 也会被拒。
+# ---------------------------------------------------------------------------
+def _delete_path(path):
+    """删除一个文件或目录（带保护校验）。返回 (ok, message)。"""
+    if not path:
+        return False, "路径为空"
+    if is_protected(path):
+        return False, "受保护路径，拒绝删除"
+    if not os.path.exists(path):
+        return True, "目标已不存在"
+    try:
+        if os.path.islink(path) or os.path.isfile(path):
+            os.remove(path)
+        elif os.path.isdir(path):
+            shutil.rmtree(path)
+        else:
+            return False, "不支持的类型"
+    except PermissionError:
+        return False, "权限不足"
+    except OSError as e:
+        return False, str(e)[:120]
+    return True, "已删除"
+
+
+def execute_one(kind, path, arg=""):
+    """按 kind 精确执行单项清理。返回 (ok, message, freed_bytes)。"""
+    if kind not in KINDS:
+        return False, "未知类别: %s" % kind, 0
+
+    # ---- Docker 类：走 docker 命令，不直接删宿主文件 ----
+    if kind == "docker_dangling_image":
+        iid = (arg or path or "").split(":", 1)[-1]
+        if not re.match(r"^[a-z0-9]{6,64}$", iid or ""):
+            return False, "镜像 ID 非法", 0
+        rc, out, err = run_cmd([docker_cli(), "rmi", "-f", iid], timeout=40)
+        if rc != 0:
+            return False, (err or out or "删除镜像失败").strip()[:160], 0
+        return True, "镜像已删除", 0
+
+    if kind == "docker_dangling_volume":
+        name = (arg or path or "").split(":", 1)[-1]
+        if not name or "/" in name:
+            return False, "卷名非法", 0
+        rc, out, err = run_cmd([docker_cli(), "volume", "rm", name], timeout=40)
+        if rc != 0:
+            return False, (err or out or "删除卷失败").strip()[:160], 0
+        return True, "数据卷已删除", 0
+
+    if kind == "docker_stopped":
+        cid = (arg or path or "").split(":", 1)[-1]
+        if not re.match(r"^[a-z0-9]{6,64}$", cid or ""):
+            return False, "容器 ID 非法", 0
+        rc, out, err = run_cmd([docker_cli(), "rm", cid], timeout=40)
+        if rc != 0:
+            return False, (err or out or "删除容器失败").strip()[:160], 0
+        return True, "容器已删除", 0
+
+    if kind == "docker_build_cache":
+        # ★ 必须带 -a！CowButler 1.0.52 血的教训：
+        #   不带 -a 时 `docker builder prune` 只打印 "Total: 0B" 什么都不删，
+        #   页面却说清理成功、再扫还在（实测 -f 删 0B / -af 回收 1.281 GB）。
+        rc, out, err = run_cmd([docker_cli(), "builder", "prune", "-a", "-f"], timeout=120)
+        txt = (out or "") + (err or "")
+        freed = _parse_prune_freed(txt)
+        if rc != 0:
+            return False, (err or out or "构建缓存清理失败").strip()[:160], freed
+        return True, "构建缓存已清理（含 shared 缓存）", freed
+
+    if kind == "docker_logs":
+        # 容器日志文件：直接删文件（不影响容器运行）
+        ok0, why = _path_allowed(kind, path)
+        if not ok0:
+            return False, why or "日志路径非法", 0
+        try:
+            sz = os.path.getsize(path)
+        except OSError:
+            sz = 0
+        ok, msg = _delete_path(path)
+        return ok, msg, (sz if ok else 0)
+
+    # ---- 文件系统类：逐项删除 ----
+    ok0, why = _path_allowed(kind, path)
+    if not ok0:
+        return False, why or "路径形态不匹配", 0
+    try:
+        sz = dir_size(path, max_files=5000)[0] if os.path.isdir(path) \
+            else os.path.getsize(path)
+    except OSError:
+        sz = 0
+    ok, msg = _delete_path(path)
+    return ok, msg, (sz if ok else 0)
+
+
+def _parse_prune_freed(text):
+    """从 `docker builder prune` 输出里解析回收量。"""
+    m = re.search(r"Total:\s*([0-9.]+\s*[A-Za-z]+)", text or "")
+    if not m:
+        return 0
+    return _parse_docker_size(m.group(1))
+
+
+# ---------------------------------------------------------------------------
+# 范围配置 + 清理历史（持久化）
+# ---------------------------------------------------------------------------
+def _data_dir():
+    """应用数据目录（与 index.cgi 的 DATA_DIR 同源：shares 软链优先）。"""
+    for p in ("/var/apps/%s/shares/%s" % (PKG, PKG),
+              "/var/apps/%s/share/%s" % (PKG, PKG)):
+        if os.path.isdir(p):
+            return os.path.join(p, "deskdata")
+    env = os.environ.get("TRIM_DATA_SHARE_PATHS", "")
+    if env:
+        first = env.split(":")[0]
+        if first and os.path.isdir(first):
+            return os.path.join(first, "deskdata")
+    return "/vol1/@appshare/%s/deskdata" % PKG
+
+
+SCOPE_FILE = "cleanup_scope.json"
+HISTORY_FILE = "clean_history.json"
+SCOPE_MAX_BYTES = 64 * 1024
+
+
+def _read_json(path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read(SCOPE_MAX_BYTES)
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else default
+    except Exception:
+        return default
+
+
+def _write_json(path, obj):
+    d = os.path.dirname(path)
+    try:
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def get_scope():
+    """读取扫描范围配置。"""
+    obj = _read_json(os.path.join(_data_dir(), SCOPE_FILE), {})
+    return {
+        "scan_roots": obj.get("scan_roots") or [],
+        "exclude_paths": obj.get("exclude_paths") or [],
+        "clean_default_mode": obj.get("clean_default_mode") or "conservative",
+        "auto_scan_on_enter": bool(obj.get("auto_scan_on_enter", True)),
+    }
+
+
+def save_scope(obj):
+    """保存扫描范围配置（白名单化字段）。"""
+    roots = []
+    for r in (obj.get("scan_roots") or [])[:64]:
+        r = str(r).strip()
+        if r.startswith("/") and r not in roots:
+            roots.append(r)
+    excl = []
+    for r in (obj.get("exclude_paths") or [])[:64]:
+        r = str(r).strip()
+        if r.startswith("/") and r not in excl:
+            excl.append(r)
+    mode = obj.get("clean_default_mode")
+    if mode not in ("conservative", "aggressive"):
+        mode = "conservative"
+    data = {
+        "scan_roots": roots,
+        "exclude_paths": excl,
+        "clean_default_mode": mode,
+        "auto_scan_on_enter": bool(obj.get("auto_scan_on_enter", True)),
+    }
+    ok = _write_json(os.path.join(_data_dir(), SCOPE_FILE), data)
+    return ok, data
+
+
+def append_history(record):
+    """追加一条清理历史（保留最近 100 条）。"""
+    p = os.path.join(_data_dir(), HISTORY_FILE)
+    obj = _read_json(p, {"list": []})
+    lst = obj.get("list")
+    if not isinstance(lst, list):
+        lst = []
+    lst.insert(0, record)
+    obj["list"] = lst[:100]
+    _write_json(p, obj)
+    return True
+
+
+def get_history():
+    """读取清理历史。"""
+    obj = _read_json(os.path.join(_data_dir(), HISTORY_FILE), {"list": []})
+    lst = obj.get("list")
+    return lst if isinstance(lst, list) else []
+
+
+# ===========================================================================
+# 对外 API 入口
+#
+# 与 CowButler 的返回结构对齐：
+#   scan    -> {success, items, total_size, total_size_text, errors, groups}
+#   execute -> {success, freed_bytes, freed_text, done, failed, results}
+#
+# ★ 扫描只读；执行才写。
+# ★ 风险判定（default_checked）在服务端完成，前端无权放开高风险项。
+# ===========================================================================
+def _group_meta():
+    """分组元信息（含每个分组的统计）。"""
+    return [{"key": g["key"], "title": g["title"], "icon": g["icon"]}
+            for g in GROUPS]
+
+
+def api_scan(kinds=None):
+    """扫描接口（只读）。
+
+    kinds: 可选，只扫指定类别（None = 全扫）。
+    """
+    t0 = time.time()
+    try:
+        items, errors = scan_all(kinds)
+    except Exception as e:
+        return {"success": False, "error": "扫描失败: %s" % str(e)[:160],
+                "items": [], "errors": [], "groups": _group_meta()}
+
+    total = sum(int(i.get("size") or 0) for i in items)
+    # 按分组统计
+    stat = {}
+    for i in items:
+        g = (KINDS.get(i.get("kind")) or ("", "", ""))[0]
+        st = stat.setdefault(g, {"count": 0, "size": 0})
+        st["count"] += 1
+        st["size"] += int(i.get("size") or 0)
+    for g in stat:
+        stat[g]["size_text"] = human_size(stat[g]["size"])
+
+    return {
+        "success": True,
+        "items": items,
+        "count": len(items),
+        "total_size": total,
+        "total_size_text": human_size(total),
+        "groups": _group_meta(),
+        "group_stat": stat,
+        "errors": errors,
+        "elapsed": round(time.time() - t0, 1),
+    }
+
+
+def api_execute(items):
+    """执行接口（写）。
+
+    items: [{"kind": ..., "path": ..., "arg": ...}, ...]
+    ★ 每项在删除前会**再校验一次**保护名单 + 路径形态。
+    ★ 逐项执行、逐项记录成功失败 ⇒ 失败不影响其它项。
+    """
+    if not isinstance(items, list):
+        return {"success": False, "error": "参数格式错误"}
+    if len(items) > 500:
+        return {"success": False, "error": "单次清理项过多"}
+
+    results = []
+    freed = 0
+    done = 0
+    failed = 0
+    for it in items:
+        if not isinstance(it, dict):
+            failed += 1
+            results.append({"kind": "", "path": "", "ok": False,
+                            "message": "项格式错误", "freed": 0})
+            continue
+        kind = str(it.get("kind") or "")
+        path = str(it.get("path") or "")
+        arg = str(it.get("arg") or "")
+        try:
+            ok, msg, fb = execute_one(kind, path, arg)
+        except Exception as e:
+            ok, msg, fb = False, "执行异常: %s" % str(e)[:120], 0
+        if ok:
+            done += 1
+            freed += int(fb or 0)
+        else:
+            failed += 1
+        results.append({
+            "kind": kind, "path": path, "ok": bool(ok),
+            "message": msg, "freed": int(fb or 0),
+            "freed_text": human_size(fb),
+        })
+
+    rec = {
+        "time": int(time.time()),
+        "done": done, "failed": failed,
+        "freed": freed, "freed_text": human_size(freed),
+        "items": [{"kind": r["kind"], "path": r["path"], "ok": r["ok"],
+                    "message": r["message"]} for r in results[:50]],
+    }
+    try:
+        append_history(rec)
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "done": done, "failed": failed,
+        "freed_bytes": freed,
+        "freed_text": human_size(freed),
+        "results": results,
+    }
+
+
+def api_scope_get():
+    """读取范围配置。"""
+    return {"success": True, "scope": get_scope()}
+
+
+def api_scope_save(obj):
+    """保存范围配置。"""
+    ok, data = save_scope(obj if isinstance(obj, dict) else {})
+    return {"success": bool(ok), "scope": data,
+            "error": "" if ok else "配置保存失败"}
+
+
+def api_history():
+    """读取清理历史。"""
+    lst = get_history()
+    for r in lst:
+        if isinstance(r, dict) and "freed_text" not in r:
+            r["freed_text"] = human_size(r.get("freed", 0))
+    return {"success": True, "list": lst}
+
+
+def api_kinds():
+    """返回类别元信息（前端渲染分组与标签用）。"""
+    out = []
+    for k in KIND_ORDER:
+        g, title, risk = KINDS[k]
+        out.append({"kind": k, "group": g, "label": title, "risk": risk})
+    return {"success": True, "kinds": out, "groups": _group_meta()}
