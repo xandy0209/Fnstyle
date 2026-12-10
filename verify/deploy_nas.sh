@@ -272,6 +272,83 @@ echo ""
 echo "  ③ /api/cleanup/kinds（本次改动的关键接口）："
 api_get "/api/cleanup/kinds" | tail -3
 
+# ---------------------------------------------------------------------------
+# cleanup_scan —— 触发一次「系统清理」全量扫描并取回结果
+#
+# ⚠️⚠️⚠️ 这里**刻意不用 postgres:15**（v1.2.24 之前用的是它）！
+#
+#   原因：扫描容器一旦用 postgres:15 镜像启动 ⇒ `docker ps -a` 就会引用它
+#   ⇒ postgres:15 不是孤儿镜像 ⇒ `docker_dangling_image` **永远命中不到它**
+#   ⇒ 用 postgres:15 触发扫描 ⇒ **孤儿镜像检测这条路径等于没测**（假绿）。
+#
+#   选镜像的判据 = `docker image inspect` 的 **Entrypoint / Cmd / User** 三元组：
+#     ghcr.io/fish2018/pansou-web:latest
+#       Entrypoint=['/docker-entrypoint.sh']  Cmd=['/app/start.sh']  User=''
+#       ⇒ 实测 Cmd 被**完全替换**、容器内是 **root**、有 curl/bash/nc  ⇒ ✅ 唯一可用
+#     openlistteam/openlist:latest
+#       Entrypoint=None ⇒ Cmd 生效，但 **User='openlist'（非 root）**
+#       ⇒ 读不到 root 目录（.nas-probe 是 uid=0）⇒ ❌ 脚本静默不执行
+#     madrays/trackferry:latest   Entrypoint=['/trackferry']    ⇒ ❌ Cmd 被吃掉
+#     apache/kvrocks:latest        Entrypoint=['kvrocks',...]    ⇒ ❌ Cmd 被吃掉
+#     postgres:15                  Entrypoint=['docker-entrypoint.sh']（透传，可跑脚本）
+#                                  但 **会引用 postgres:15 自己** ⇒ ⚠️ 不能用来验孤儿镜像
+#
+#   ★ 脚本报「没产出文件」时的排查顺序：**先查 User 能否读该目录，再查 Entrypoint 是否覆盖 Cmd**。
+#     两个都查，别猜 —— 本轮在这上面绕了很久。
+# ---------------------------------------------------------------------------
+cleanup_scan() {
+  local out_file="/vol1/1000/fnst_scan_out.txt"
+  printf '#!/bin/bash\n{\nexec 3<>/dev/tcp/172.17.0.1/9910\nprintf "POST /api/cleanup/scan HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nContent-Type: application/json\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\n{}" >&3\ntimeout 250 cat <&3\n} > %s 2>&1\n' "$out_file" > /tmp/fnst_scan.sh
+  "$CLI" --profile "$PROFILE" file upload /vol1/1000 /tmp/fnst_scan.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm fnst_scan --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
+    --image ghcr.io/fish2018/pansou-web:latest --name fnst_scan \
+    --mount /vol1:/hostvol --mount /vol1:/vol1 \
+    --cmd "/bin/bash /hostvol/1000/fnst_scan.sh" \
+    --start --yes >/dev/null 2>&1
+  sleep 20
+  local out
+  out=$(nas_fetch "$out_file")
+  "$CLI" --profile "$PROFILE" docker container rm fnst_scan --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_scan.sh --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm "$out_file" --yes >/dev/null 2>&1
+  echo "$out"
+}
+
+echo ""
+echo "  ③' 实机触发一次系统清理扫描（用 pansou-web 镜像 ⇒ 不引用 postgres:15 ⇒ 可验孤儿镜像）："
+cleanup_scan > /tmp/fnst_scan_result.json 2>/dev/null
+if [ -s /tmp/fnst_scan_result.json ]; then
+  python3 - <<'PYEOF' < /tmp/fnst_scan_result.json
+import json, sys
+raw = sys.stdin.read()
+i = raw.find('\r\n\r\n')
+body = raw[i + 4:] if i >= 0 else raw
+s, e = body.find('{'), body.rfind('}')
+try:
+    d = json.loads(body[s:e + 1])
+except Exception as ex:
+    print('     ⚠️ 响应不是 JSON：%s' % ex)
+    sys.exit(0)
+items = d.get('items') or []
+print('     总项数: %d  总大小: %.1f MB  elapsed: %s 秒' % (
+    len(items), sum(x.get('size') or 0 for x in items) / 1048576.0, d.get('elapsed')))
+print('     errors: %s' % json.dumps(d.get('errors'), ensure_ascii=False))
+from collections import Counter
+print('     === kind 分布 ===')
+for k, v in Counter(x.get('kind') for x in items).most_common():
+    print('       %-26s %d' % (k, v))
+imgs = [x for x in items if x.get('kind') == 'docker_dangling_image']
+print('     === ★ docker_dangling_image（孤儿镜像）===')
+print('     命中 %d 项' % len(imgs))
+for x in imgs:
+    print('       %s | %s | risk=%s | 默认勾选=%s' % (
+        x.get('path'), x.get('size_text'), x.get('risk'), x.get('default_checked')))
+PYEOF
+else
+  echo "     ⚠️ 未取到扫描结果（查容器 User/Entrypoint，见脚本注释）"
+fi
+
 echo ""
 echo "  ④ 直接从 NAS 读关键文件（版本号落点核对）："
 for f in /var/apps/fnstyle/manifest \
@@ -321,10 +398,16 @@ else
 fi
 
 echo "  · 清理本次用到的临时容器："
-for c in "$DB_CID" fnst_api; do
+# ⚠️ fnst_scan 用的是**业务镜像**（pansou-web）⇒ 不能只看镜像名，要按容器名精确删
+for c in "$DB_CID" fnst_api fnst_scan; do
   "$CLI" --profile "$PROFILE" docker container rm "$c" --yes >/dev/null 2>&1 \
     && echo "     已删容器 $c"
 done
+
+echo ""
+echo "  · ⚠️ 复查：容器只剩老板的业务容器（不应有任何 fnst_* / fnr* 探针容器）："
+"$CLI" --profile "$PROFILE" docker container ls --all 2>&1 \
+  | grep -oE '"name" *: *"[^"]*"' | grep -oE '"[^"]*"$' | tr -d '"' | sed 's/^/     /'
 
 echo ""
 echo "  · /vol1/1000 剩余内容："

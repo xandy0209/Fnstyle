@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.27
+version             = 1.2.28
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.27：修复「系统清理」Docker 组**整组超时**导致扫描结果全丢（2026-12-10 实机部署验证发现）。现象：实机扫描返回 errors=[{"kind":"docker_dangling_image","error":"扫描超时"}] ⇒ Docker 6 类结果**一个都没出来**（镜像/容器/日志/构建缓存全丢）。根因：① 5 个 docker kind 共用同一个 scan_docker() 与同一份超时预算 ⇒ 870+ 个悬空卷的逐个 inspect+du 把预算耗光 ⇒ 后续 kind 全超时；② 逐卷 du 是真瓶颈（实测单次 volume inspect 仅 0.034 秒，真正慢的是对 Mountpoint 做 du）。修复：① 5 个 docker kind 拆成 5 个**独立扫描器**（_scan_docker_dangling_image / _scan_docker_dangling_volume / _scan_docker_build_cache / _scan_docker_stopped / _scan_docker_logs），各跑各的、各有独立超时 ⇒ 互不影响；② 悬空卷大小改由 `docker system df -v` 一次取全量 SIZE 列（实测 0.2 秒），inspect 改批量（实测 875 个约 1 秒）；③ 解析 system df -v 时**跳过空行**（该段标题后必有一个空行，遇空行 break 会导致一个卷都解析不到）；④ 超时重设：镜像/容器/日志 20 秒、悬空卷 240 秒。探针 verify/probe_cleanup_module.py 由 75 项扩到 86 项（新增 [L] Docker 各 kind 独立扫描器 + system df -v 卷大小解析回归），全量回归 53/53 零回归。
-checksum              = b4525c44f551553fef144b55d5ac58e3
+changelog          = 1.2.28：修复 version.json 丢失 releaseDate / publishedAt 导致「发布日期」显示为空（v1.2.24 起引入的回归，本轮全量回归的基线对比法发现）。现象：探针 probe_version_parse.py 断言「version.json 有 releaseDate」与「parse_manifest 解析出的 DATE 是 ISO 时间戳」两项失败；前端 app.js 读 r.releaseDate 显示发布日期（app.js:1644）、拼版本信息（app.js:1762）⇒ 用户可见的发布日期为空。根因：v1.2.24~1.2.27 四次升版只更新了 version/url/downloadUrl/changelog/sha256/md5/size 七个键，漏掉了 v1.1.100 起就有的 releaseDate 与 publishedAt。修复：version.json 补回 releaseDate 与 publishedAt 两个字段（ISO 8601 UTC）。本次另将 v1.2.24~1.2.27 实机部署验证的四条 Docker 教训与 NAS 取证通道固化进 verify/deploy_nas.sh（新增 cleanup_scan 函数：用 pansou-web 镜像触发扫描，因 postgres:15 镜像启动会引用自身导致孤儿镜像永远命中不了）。探针 verify/probe_cleanup_module.py 保持 86 项全绿。
+checksum              = 7b317229ee65a5f14b9a41ec90b9fcdd
