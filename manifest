@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.23
+version             = 1.2.24
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.23：新增「系统清理」卡片（老板需求 2026-12-09 ——「在本软件的系统工单标签页中新增系统清理卡片，对飞牛nas系统的相关垃圾进行清理的能力，至少包含应用清理残留、AI工具操作残留的各类垃圾、docker残留垃圾以及系统相关的垃圾，提供分类垃圾清理的选择等」）。① 落位说明 —— 全仓无「工单」字样，现有标签页为 personalize/themes/monitor/tools 四个 ⇒ 「系统工具」标签页是唯一系统管理类落位，与既有 Docker 卡片同页。② 后端新增 app/ui/cleanup.py —— 4 大分组 × 23 个 kind（应用清理残留 7 类 / AI 工具操作残留 4 类 / Docker 残留垃圾 6 类 / 系统相关垃圾 6 类），卷枚举以 /proc/mounts 挂载点为准（排除 vol00 与只读挂载，ops 规则 78），卸载残留覆盖 @appmeta/@appconf/@apphome/@appdata/@appshare 共 5 处（ops 规则 47/84.8）。③ 三条安全铁律 —— 扫描只读、执行才写；风险判定在服务端（default_checked 由后端按 risk 置位，绕过 UI 也删不掉高风险项）；执行按 kind 精确分派（吸取 CowButler 1.0.52 用 docker:xxx 假路径匹配导致 Docker 项永远空转的教训，builder prune 强制带 -a 否则 shared 缓存删不掉）；新增路径形态白名单 + 保护路径黑名单，路径穿越在归一化之前拦截。④ 路由 —— fnstyle_server.py 5 个端点（scan/execute/kinds/scope/history）+ index.cgi 同步转发（fnOS 直连 CGI 通道）。⑤ 前端新增 app/ui/static/js/cleanup.js 与 #cleanupCard —— 分组切换、逐项勾选、风险徽章（安全/需确认）、清理后自动复查（避免「报告成功、再扫还在」）。⑥ 探针 verify/probe_cleanup_module.py 54 项断言全绿；全量回归零回归（基线对比法逐项核对）。
-checksum              = 6eada089992feaa1d6a810c173d69a07
+changelog          = 1.2.24：修复「系统清理」卡片在 fnOS 实机上暴露的两处误判（2026-12-10 部署验证发现）。① ai_probe_dir（助手探针临时目录）改为**命名白名单**判定 —— 原实现是「凡 /volN/<用户>/ 下以 . 开头的目录都算探针残留」，实机上把 fnOS 自己的 /vol1|2|3/1000/.@#local 判成了 safe 且默认勾选 ⇒ 用户一勾就会删掉 fnOS 系统目录；现改为只认 .nas-probe / .fnprobe / .workbuddy-probe / .probe* 等探针命名，并新增 FNOS_RESERVED_HIDDEN 黑名单（.@#local/.@recycle 等）在 is_protected() 与 _path_allowed() 两处双层拦截，执行期也无法通过手工构造路径绕过。② sys_log_old / sys_var_log_old（系统旧日志 / 系统服务日志）新增两条排除 —— 符号链接（/var/log/README → ../../usr/share/doc/systemd/README.logs）与 0 字节占位文件（/var/log/samba/log.rpcd_* 共 12 个），此前它们被标 safe 且默认勾选，实际删了没有任何收益、还污染列表。③ 探针 verify/probe_cleanup_module.py 由 54 项扩到 66 项（新增 D1/D2 实机缺陷回归断言），全量回归 53/53 零回归。
+checksum              = cf1bd7957b50f98782cc2824769ba874

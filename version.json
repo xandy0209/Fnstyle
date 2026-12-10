@@ -1,11 +1,9 @@
 {
-  "version": "1.2.23",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.23/fnstyle_1.2.23_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.23/fnstyle_1.2.23_all.fpk",
-  "changelog": "1.2.23：新增「系统清理」卡片（老板需求 2026-12-09 ——「在本软件的系统工单标签页中新增系统清理卡片，对飞牛nas系统的相关垃圾进行清理的能力，至少包含应用清理残留、AI工具操作残留的各类垃圾、docker残留垃圾以及系统相关的垃圾，提供分类垃圾清理的选择等」）。① 落位说明 —— 全仓无「工单」字样，现有标签页为 personalize/themes/monitor/tools 四个 ⇒ 「系统工具」标签页是唯一系统管理类落位，与既有 Docker 卡片同页。② 后端新增 app/ui/cleanup.py —— 4 大分组 × 23 个 kind（应用清理残留 7 类 / AI 工具操作残留 4 类 / Docker 残留垃圾 6 类 / 系统相关垃圾 6 类），卷枚举以 /proc/mounts 挂载点为准（排除 vol00 与只读挂载，ops 规则 78），卸载残留覆盖 @appmeta/@appconf/@apphome/@appdata/@appshare 共 5 处（ops 规则 47/84.8）。③ 三条安全铁律 —— 扫描只读、执行才写；风险判定在服务端（default_checked 由后端按 risk 置位，绕过 UI 也删不掉高风险项）；执行按 kind 精确分派（吸取 CowButler 1.0.52 用 docker:xxx 假路径匹配导致 Docker 项永远空转的教训，builder prune 强制带 -a 否则 shared 缓存删不掉）；新增路径形态白名单 + 保护路径黑名单，路径穿越在归一化之前拦截。④ 路由 —— fnstyle_server.py 5 个端点（scan/execute/kinds/scope/history）+ index.cgi 同步转发（fnOS 直连 CGI 通道）。⑤ 前端新增 app/ui/static/js/cleanup.js 与 #cleanupCard —— 分组切换、逐项勾选、风险徽章（安全/需确认）、清理后自动复查（避免「报告成功、再扫还在」）。⑥ 探针 verify/probe_cleanup_module.py 54 项断言全绿；全量回归零回归（基线对比法逐项核对）。",
-  "sha256": "46051cc8ace6df2070ce3b81bd746682050f0f094d249df7e9fa541d9719af73",
-  "md5": "c01168b48a3faf29c93298fe19fda906",
-  "size": 1700700,
-  "releaseDate": "2026-12-09T15:51:54Z",
-  "publishedAt": "2026-12-09T15:51:54Z"
+  "version": "1.2.24",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.24/fnstyle_1.2.24_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.24/fnstyle_1.2.24_all.fpk",
+  "changelog": "1.2.24：修复「系统清理」卡片在 fnOS 实机上暴露的两处误判（2026-12-10 部署验证发现）。① ai_probe_dir 改为命名白名单判定 —— 原实现把 fnOS 自己的 /vol1|2|3/1000/.@#local 判成 safe 且默认勾选 ⇒ 一勾就删系统目录；现只认 .nas-probe / .fnprobe / .workbuddy-probe / .probe* 等探针命名，并新增 FNOS_RESERVED_HIDDEN 黑名单在 is_protected() 与 _path_allowed() 两处双层拦截。② sys_log_old / sys_var_log_old 新增排除符号链接（/var/log/README）与 0 字节占位文件（/var/log/samba/log.rpcd_* 共 12 个）。③ 探针由 54 项扩到 66 项，全量回归 53/53 零回归。",
+  "sha256": "3f398fc88e05cca3739695391d38980bc92bb9fbf9450020b09ee1897f5a1050",
+  "md5": "528dbf7daf9deedced01f6c20b1b3cda",
+  "size": 1701517
 }

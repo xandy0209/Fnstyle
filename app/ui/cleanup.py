@@ -125,6 +125,45 @@ PROTECTED_PREFIXES = [
 # 自己的名字（无论在哪都保护）
 SELF_NAMES = {PKG, PKG + "-dk-" + "x"}
 
+# ---------------------------------------------------------------------------
+# fnOS 系统约定目录（**永不删除**，任何 kind 都一样）
+#
+# ⚠️ 实机事故（2026-12-10 部署验证）：`.@#local` 是 fnOS 自己在
+#    /volN/<用户>/ 下建的本地目录（实测 drwx------ root root），
+#    原实现「凡 `.` 开头目录都算助手探针残留」⇒ 把它标成 safe +
+#    默认勾选 ⇒ 用户一勾就删掉 fnOS 自己的目录。
+# ⇒ 这类**系统约定名**进黑名单，任何 kind 都不许列为删除目标。
+# ---------------------------------------------------------------------------
+FNOS_RESERVED_HIDDEN = {
+    ".@#local",
+    ".@",
+    ".@recycle",
+    ".@trash",
+    ".@apphome",
+    ".@appdata",
+}
+
+# ---------------------------------------------------------------------------
+# 助手探针目录**命名白名单**（路径形态白名单 ⇒ 比黑名单关键）
+#
+# ⚠️ 教训同 D1：判定「是不是我的残留」必须靠**形态白名单**，
+#    不能靠「同目录下 + 隐藏目录」这种宽口径 ⇒ 宁可漏报也不误删。
+# ---------------------------------------------------------------------------
+AI_PROBE_DIR_PATTERN = re.compile(
+    r"^\.(nas-probe|fnprobe|fn-style-probe|workbuddy-probe|agent-probe|probe)"
+    r"[\w.-]*$",
+    re.I,
+)
+
+
+def _is_ai_probe_dir_name(name):
+    """目录名是否属于助手探针目录白名单。"""
+    if not name:
+        return False
+    if name in FNOS_RESERVED_HIDDEN:
+        return False
+    return bool(AI_PROBE_DIR_PATTERN.match(name))
+
 # 这些 @appshare 子目录是**应用正常数据**，绝不能当垃圾
 SHARES_KEEP_SUBPATHS = ("fnstyle",)
 
@@ -178,6 +217,9 @@ def is_protected(path):
             return True
     base = os.path.basename(ap)
     if base in SELF_NAMES or base.startswith(PKG + "-dk-"):
+        return True
+    # ⚠️ fnOS 系统约定目录（.@#local 等）⇒ 任何 kind 都不得当删除目标
+    if base in FNOS_RESERVED_HIDDEN:
         return True
     return False
 
@@ -444,6 +486,11 @@ def scan_ai_residue():
                 continue
             for name in entries:
                 if not name.startswith("."):
+                    continue
+                # ⚠️★★ 必须是**命名白名单**：不能「凡 `.` 开头就算探针残留」。
+                #    实机事故：`.@#local` 是 fnOS 自己的目录，原实现会把它
+                #    标成 safe + 默认勾选 ⇒ 一勾就删掉系统目录。
+                if not _is_ai_probe_dir_name(name):
                     continue
                 p = os.path.join(up, name)
                 if is_protected(p):
@@ -864,30 +911,7 @@ def scan_system():
             ))
 
     # --- 旧日志（/var/log 下超过 N 天的普通文件）---
-    vlog = "/var/log"
-    if os.path.isdir(vlog):
-        try:
-            names = sorted(os.listdir(vlog))
-        except OSError:
-            names = []
-        for n in names:
-            p = os.path.join(vlog, n)
-            if is_protected(p):
-                continue
-            if os.path.isdir(p):
-                continue
-            age = _age_days(p)
-            if age < LOG_AGE_DAYS:
-                continue
-            try:
-                sz = os.path.getsize(p)
-            except OSError:
-                continue
-            items.append(_mk_item(
-                "sys_log_old", p, "系统旧日志 · %s" % n, sz, "safe",
-                note="超过 %d 天未修改的日志文件" % LOG_AGE_DAYS,
-                detail="%s（%d 天前）" % (p, age),
-            ))
+    items.extend(_scan_log_top_old("/var/log"))
 
     # --- 旧版 fpk 安装包（各卷根与用户目录）---
     for vol in list_volumes():
@@ -1150,14 +1174,63 @@ def _scan_docker_dead_dirs():
 # ---------------------------------------------------------------------------
 # D 组补充：/var/log 子目录下的旧日志
 # ---------------------------------------------------------------------------
-def _scan_var_log_old():
+def _scan_log_top_old(vlog="/var/log"):
+    """扫 <vlog>/ 顶层的旧日志文件（普通文件、非常规链接、非 0 字节）。
+
+    ⚠️ 实机教训（2026-12-10）：
+       - /var/log/README 是**符号链接**（-> ../../usr/share/doc/systemd/README.logs）
+         ⇒ 旧实现把它当「旧日志」列出来标 safe + 默认勾选。
+       - /var/log/samba/log.rpcd_* 是 **0 字节占位文件** ⇒ 同样是噪声。
+    ⇒ 判据：① 非常规链接 ② 体积 > 0 ③ 超过 LOG_AGE_DAYS。
+
+    ⚠️ root 参数可注入 ⇒ 探针能在沙箱里验证上述两条判据。
+    """
+    out = []
+    if not os.path.isdir(vlog):
+        return out
+    try:
+        names = sorted(os.listdir(vlog))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(vlog, n)
+        if is_protected(p):
+            continue
+        if os.path.isdir(p):
+            continue
+        try:
+            if os.path.islink(p):
+                continue
+            if not os.path.isfile(p):
+                continue
+        except OSError:
+            continue
+        age = _age_days(p)
+        if age < LOG_AGE_DAYS:
+            continue
+        try:
+            sz = os.path.getsize(p)
+        except OSError:
+            continue
+        # ⚠️ 0 字节文件不是「垃圾」（samba log.rpcd_* 即如此）
+        if sz <= 0:
+            continue
+        out.append(_mk_item(
+            "sys_log_old", p, "系统旧日志 · %s" % n, sz, "safe",
+            note="超过 %d 天未修改的日志文件" % LOG_AGE_DAYS,
+            detail="%s（%d 天前）" % (p, age),
+        ))
+    return out
+
+
+def _scan_var_log_old(vlog="/var/log"):
     """扫 /var/log/<子目录>/ 下超过 N 天的普通文件。
 
     ⚠️ 只处理**子目录里的普通文件**，不碰 /var/log 顶层的系统日志文件
        （那部分由 sys_log_old 负责），也不碰子目录本身。
+    ⚠️ 同样排除符号链接与 0 字节占位文件（见 _scan_log_top_old 的说明）。
     """
     out = []
-    vlog = "/var/log"
     if not os.path.isdir(vlog):
         return out
     try:
@@ -1189,6 +1262,9 @@ def _scan_var_log_old():
             try:
                 sz = os.path.getsize(p)
             except OSError:
+                continue
+            # ⚠️ 0 字节占位文件不是垃圾（samba log.rpcd_* 即如此）
+            if sz <= 0:
                 continue
             out.append(_mk_item(
                 "sys_var_log_old", p, "系统服务日志 · %s/%s" % (name, f), sz, "caution",
@@ -1440,7 +1516,13 @@ def _path_allowed(kind, path):
             return False, "仅允许 14 位时间戳目录"
         return True, ""
     if kind == "ai_probe_dir":
-        return (_under_vol_user_hidden(path), "需为 /volN/<用户>/.<隐藏目录>")
+        # ⚠️ 双条件：① 路径形态是 /volN/<用户>/.<隐藏目录>
+        #    ② 目录名在**探针命名白名单**里（`.@#local` 等系统目录不在其中）
+        if not _under_vol_user_hidden(path):
+            return False, "需为 /volN/<用户>/.<隐藏目录>"
+        if not _is_ai_probe_dir_name(os.path.basename(path)):
+            return False, "目录名不在助手探针白名单内"
+        return True, ""
     if kind == "ai_probe_fpk":
         if not path.endswith(".fpk"):
             return False, "需为 .fpk 文件"

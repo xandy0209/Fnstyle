@@ -86,6 +86,11 @@ def build_sandbox():
     mkd("@appmeta/fnstyle-dk-live")
     # --- B AI 工具操作残留 ---
     mkd("1000/.nas-probe/x")
+    # ⚠️ fnOS 系统约定目录（**不该**被当成探针残留）
+    #    实机事故 2026-12-10：`.@#local` 是 fnOS 自己在用户目录下建的目录，
+    #    原实现「凡 `.` 开头就算探针残留」⇒ 标 safe + 默认勾选 ⇒ 一勾就删系统目录。
+    mkd("1000/.@#local/x")
+    mkd("1000/.@recycle/x")
     mkf("1000/fnstyle_1.2.0_all.fpk", "f")
     mkf("1000/probe152.sh", "#!/bin/sh")
     # --- 老板自己的业务文件（**不该**被当成垃圾）---
@@ -312,6 +317,80 @@ def main():
                 caution_kept.append((kind, want))
         check("caution 类未被误删（默认不勾，须人工确认）",
               not caution_kept, caution_kept)
+
+        section("[J] 实机缺陷回归：fnOS 约定目录 / 符号链接 / 0 字节占位")
+        # --- D1：fnOS 系统约定目录不得被列为探针残留 ---
+        reserved_hits = [(i["kind"], os.path.basename(i["path"]))
+                         for i in items
+                         if os.path.basename(i["path"]) in (".@#local", ".@recycle")]
+        check("fnOS 约定目录（.@#local 等）零命中",
+              not reserved_hits, reserved_hits)
+        check("is_protected 拦下 .@#local",
+              C.is_protected("/vol1/1000/.@#local") is True)
+        check("is_protected 拦下 .@recycle",
+              C.is_protected("/vol1/1000/.@recycle") is True)
+        # 执行期防线：即便手工构造路径，也必须被路径形态白名单拒掉
+        ok, why = C._path_allowed("ai_probe_dir", VOL + "/1000/.@#local")
+        check("_path_allowed 拒掉非白名单隐藏目录", not ok, why)
+        ok, msg, _ = C.execute_one("ai_probe_dir", VOL + "/1000/.@#local")
+        check("execute_one 拒删 .@#local", not ok, msg)
+        check("沙箱里的 .@#local 未被删除",
+              os.path.isdir(os.path.join(VOL, "1000", ".@#local")))
+        # 白名单目录仍须命中
+        check("探针白名单目录仍命中",
+              ".nas-probe" in by.get("ai_probe_dir", []), by.get("ai_probe_dir"))
+
+        # --- D2：符号链接 / 0 字节文件不得被列为旧日志 ---
+        logroot = os.path.join(VOL, "varlog")
+        os.makedirs(logroot, exist_ok=True)
+        # 旧日志（正常文件，够老）
+        old_log = os.path.join(logroot, "messages")
+        with open(old_log, "w") as f:
+            f.write("old log content")
+        # 0 字节占位
+        open(os.path.join(logroot, "log.rpcd_empty"), "w").close()
+        # 符号链接
+        try:
+            os.symlink("../../usr/share/doc/systemd/README.logs",
+                       os.path.join(logroot, "README"))
+            has_link = True
+        except OSError:
+            has_link = False
+        # 造老时间戳
+        old_ts = time.time() - 90 * 86400
+        for p in (old_log, os.path.join(logroot, "log.rpcd_empty"),
+                  os.path.join(logroot, "README")):
+            try:
+                os.utime(p, (old_ts, old_ts))
+            except OSError:
+                pass
+        top = C._scan_log_top_old(logroot)
+        top_names = [os.path.basename(i["path"]) for i in top]
+        check("旧日志正常文件命中", "messages" in top_names, top_names)
+        check("0 字节占位文件不命中 sys_log_old",
+              "log.rpcd_empty" not in top_names, top_names)
+        if has_link:
+            check("符号链接不命中 sys_log_old",
+                  "README" not in top_names, top_names)
+        else:
+            check("符号链接不命中 sys_log_old（无法造链接，跳过）", True)
+        # 子目录同样规则
+        os.makedirs(os.path.join(logroot, "samba"), exist_ok=True)
+        sub_old = os.path.join(logroot, "samba", "log.old")
+        with open(sub_old, "w") as f:
+            f.write("x")
+        sub_empty = os.path.join(logroot, "samba", "log.rpcd_zero")
+        open(sub_empty, "w").close()
+        for p in (sub_old, sub_empty):
+            try:
+                os.utime(p, (old_ts, old_ts))
+            except OSError:
+                pass
+        sub = C._scan_var_log_old(logroot)
+        sub_names = [os.path.basename(i["path"]) for i in sub]
+        check("子目录旧日志正常文件命中", "log.old" in sub_names, sub_names)
+        check("子目录 0 字节占位不命中 sys_var_log_old",
+              "log.rpcd_zero" not in sub_names, sub_names)
 
         section("[I] 范围配置白名单化")
         ok, data = C.save_scope({"scan_roots": ["/vol1", "relative", "/vol1"],

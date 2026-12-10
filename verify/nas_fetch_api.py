@@ -49,7 +49,7 @@ import urllib.request
 
 DEFAULT_HOST = 'mynas.dpdns.org'
 DEFAULT_PORT = 5443
-DEFAULT_PROFILE = 'mynas'
+DEFAULT_PROFILE = 'home'   # fnos-cli 的 profile（= mynas.dpdns.org:5443）
 
 
 # --------------------------------------------------------------------------
@@ -58,18 +58,23 @@ DEFAULT_PROFILE = 'mynas'
 def get_token(profile):
     """从 keychain 取**已刷新**的 access token。
 
-    ⚠️ 为什么要从 keychain 而不是 ~/.config/trim-cli/profiles/：
+    ⚠️ 为什么要从 keychain 而不是 ~/.config/fnos-cli/profiles/：
        后者是 CLI 写回的**旧快照**（accessTokenExpiresAt 常常已过期），
        直接用会 401 AUTH_INVALID_TOKEN。keychain 里的是当前有效的那份。
+
+    ⚠️ 2026-12-10：服务名有两套 —— 旧的 `trim-cli.session` 与新的
+       `fnos-cli.session`。两套都试，先试新的。
     """
-    out = subprocess.run(
-        ['security', 'find-generic-password', '-s', 'trim-cli.session',
-         '-a', 'profile:%s' % profile, '-w'],
-        capture_output=True, text=True)
-    if out.returncode != 0 or not out.stdout.strip():
-        sys.exit('[nas_fetch_api] keychain 里没有 profile:%s 的 session' % profile)
-    sess = json.loads(out.stdout.strip())
-    return sess.get('accessToken'), sess
+    for service in ('fnos-cli.session', 'trim-cli.session'):
+        out = subprocess.run(
+            ['security', 'find-generic-password', '-s', service,
+             '-a', 'profile:%s' % profile, '-w'],
+            capture_output=True, text=True)
+        if out.returncode == 0 and out.stdout.strip():
+            sess = json.loads(out.stdout.strip())
+            if sess.get('accessToken'):
+                return sess.get('accessToken'), sess
+    sys.exit('[nas_fetch_api] keychain 里没有 profile:%s 的 session' % profile)
 
 
 # --------------------------------------------------------------------------
@@ -125,7 +130,7 @@ def download(opener, host, port, token, nas_path, timeout=60):
 # --------------------------------------------------------------------------
 # 取 API 数据
 # --------------------------------------------------------------------------
-def fetch_api_via_container(opener, host, port, token, apis, out_path):
+def fetch_api_via_container(opener, host, port, token, apis, out_path, profile='home'):
     """借 Docker 容器在 NAS 内网侧请求 172.17.0.1:9910。
 
     为什么必须借容器：FnStyle 的服务端口 9910 只监听 NAS 本机/内网，
@@ -144,15 +149,15 @@ def fetch_api_via_container(opener, host, port, token, apis, out_path):
         'json.dumps(out,ensure_ascii=False,indent=1))\n' % (list(apis),)
     )
     name = 'fnapifetch'
-    # 用 trim-cli 建容器；--cmd 按空格 split ⇒ 整条命令必须用单引号包住
-    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                          '..', '..', '.workbuddy', 'skills', 'fnos',
-                          'scripts', 'trim-cli')
+    # ⚠️ 2026-12-10：旧 `~/.workbuddy/skills/fnos/scripts/trim-cli` 已不存在，
+    #    迁移到 `~/.workbuddy/skills/fnos-cli/scripts/fnos-cli`。
+    #    --cmd 按空格 split ⇒ 整条命令必须用单引号包住
+    runner = os.path.expanduser(
+        '~/.workbuddy/skills/fnos-cli/scripts/fnos-cli')
     if not os.path.exists(runner):
-        runner = os.path.expanduser(
-            '~/.workbuddy/skills/fnos/scripts/trim-cli')
+        sys.exit('[nas_fetch_api] 找不到 fnos-cli：%s' % runner)
     cmd = [
-        runner, '--profile', 'mynas', 'docker', 'container', 'create',
+        runner, '--profile', profile, 'docker', 'container', 'create',
         '--image', 'python:3.12-alpine', '--name', name,
         '--mount', '/vol1:/hostvol',
         '--env', 'PYCODE=' + code,
@@ -167,11 +172,11 @@ def fetch_api_via_container(opener, host, port, token, apis, out_path):
     local, size = download(opener, host, port, token,
                             '/vol1/1000/fn_api_fetch.json')
     # 清理容器与临时文件
-    subprocess.run([runner, '--profile', 'mynas', 'docker', 'container',
+    subprocess.run([runner, '--profile', profile, 'docker', 'container',
                     'stop', name, '--yes'], capture_output=True, text=True)
-    subprocess.run([runner, '--profile', 'mynas', 'docker', 'container',
+    subprocess.run([runner, '--profile', profile, 'docker', 'container',
                     'rm', name, '--yes'], capture_output=True, text=True)
-    subprocess.run([runner, '--profile', 'mynas', 'file', 'rm',
+    subprocess.run([runner, '--profile', profile, 'file', 'rm',
                     '/vol1/1000/fn_api_fetch.json', '--yes'],
                    capture_output=True, text=True)
     with open(local) as f:
@@ -197,7 +202,7 @@ def main():
     token, sess = get_token(args.profile)
     opener = make_opener()
     data = fetch_api_via_container(opener, args.host, args.port, token,
-                                   apis, args.out)
+                                   apis, args.out, args.profile)
     print(json.dumps(data, ensure_ascii=False, indent=1))
 
 
