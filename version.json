@@ -1,9 +1,9 @@
 {
-  "version": "1.2.25",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.25/fnstyle_1.2.25_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.25/fnstyle_1.2.25_all.fpk",
-  "changelog": "1.2.25：修复「系统清理」卡片 Docker 悬空镜像漏扫（2026-12-10 实机部署验证发现）。① 扫描逻辑从 `docker images -f dangling=true` 改为 `docker images -a --no-trunc` 全量列举后减去「被任意容器引用」的镜像 —— dangling=true 的语义是「<none>:<none>」，**有 tag 但无容器使用的孤儿镜像完全扫不到**；实测样本 postgres:15（462MB、Containers=0）在旧逻辑下页面上完全不出现。② 判定「被引用」必须用 `docker ps -a`（含已停止容器）——已停止容器仍引用镜像，删镜像会导致该容器无法启动。③ 探针 verify/probe_cleanup_module.py 由 66 项扩到 72 项（新增 [K] Docker 孤儿镜像识别回归，用假 docker CLI 复现实机输出），全量回归 53/53 零回归。",
-  "sha256": "5e82f0e7931822348f326a0e4100f8c5df2c2e115aa2d128676ed14645e3ba81",
-  "md5": "0339e6c5c7b3896692a26479bcb33da8",
-  "size": 1702038
+  "version": "1.2.26",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.26/fnstyle_1.2.26_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.26/fnstyle_1.2.26_all.fpk",
+  "changelog": "1.2.26：修复 v1.2.25 引入的 Docker 悬空镜像**误报**（实机部署验证发现）。根因：`docker ps` 的 `{{.Image}}` 列会**省略 `:latest` 标签**（容器写 apache/kvrocks，镜像列表是 apache/kvrocks:latest）⇒ 名字比对不匹配 ⇒ 业务镜像 apache/kvrocks（162MB，容器 lunatv-kvrocks 在用）被扫成「悬空镜像」。修复：① 改用 `docker ps -a --no-trunc` 取**完整 sha256 镜像 ID** 做比对，零歧义；② 名字形态作为兜底，同时记录带/不带 tag 两种写法；③ 探针 verify/probe_cleanup_module.py 由 72 项扩到 75 项（新增 [K] 回归断言：ps 省略 :latest 时业务镜像不误报、真孤儿仍命中），全量回归 53/53 零回归。",
+  "sha256": "6311cb37693173b88cf73e92e786d9ee4aa2d54ef289de7f45659d8de0ed674e",
+  "md5": "6fa97e79b7756cbe7573c2fcc7cc9ccd",
+  "size": 1702405
 }

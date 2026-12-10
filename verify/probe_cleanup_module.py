@@ -431,20 +431,34 @@ def main():
             "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\t<none>\t<none>\t12MB\n"
         )
         ps_out = (
-            "madrays/trackferry:latest\n"
-            "openlistteam/openlist:latest\n"
-            "ghcr.io/szemeng76/lunatv:latest\n"
-            "apache/kvrocks:latest\n"
+            "sha256:bdd6fd4d1bd3e1745aeb2662c738cc2a139a1b62ebb95c9fa3580520d491c93b\n"
+            "sha256:be3a58307e4eee03012bf915c432bc85f2e9ac555b9520584a265d5ebd0e5333\n"
+            "sha256:15f589bb3163e2ce4e4f17865667933762b817c0aeae62ee4ff0456944ef6c02\n"
+            "sha256:2b7ba0e441f721d7ea7cd83a5a225390549ef97b3e0943e71a5b8107ad5ab544\n"
+        )
+        # ⚠️ 实机坑：`docker ps`（**不带** --no-trunc）的 Image 列会**省略 :latest**
+        #    ⇒ 容器写 apache/kvrocks，镜像列表是 apache/kvrocks:latest
+        #    ⇒ 名字比对不匹配 ⇒ 业务镜像被误判成孤儿镜像（实机命中过 kvrocks）
+        ps_out_plain = (
+            "madrays/trackferry\n"
+            "openlistteam/openlist\n"
+            "ghcr.io/szemeng76/lunatv\n"
+            "apache/kvrocks\n"
         )
         with open(fake_docker, "w") as f:
             f.write(
                 "#!/bin/bash\n"
+                "# ⚠️ `docker ps --no-trunc` 给完整 sha256；不带时给名字（省略 :latest）\n"
+                'if [ "$1" = "ps" ]; then\n'
+                '  case " $* " in *" --no-trunc "*) cat <<\'EOF\'\n%sEOF\n;;'
+                ' *) cat <<\'EOF\'\n%sEOF\n;; esac\n'
+                "  exit 0\n"
+                "fi\n"
                 'if [ "$1" = "images" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
-                'if [ "$1" = "ps" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
                 'if [ "$1" = "volume" ]; then exit 0; fi\n'
                 'if [ "$1" = "system" ]; then echo "Build Cache  0  0  0B  0B"; exit 0; fi\n'
                 'if [ "$1" = "version" ]; then echo "28.5.2"; exit 0; fi\n'
-                "exit 0\n" % (images_out, ps_out)
+                "exit 0\n" % (ps_out, ps_out_plain, images_out)
             )
         os.chmod(fake_docker, 0o755)
 
@@ -478,6 +492,36 @@ def main():
               "image:deadbeefdead" in by_img, list(by_img))
         check("悬空镜像项均为 safe 且默认勾选",
               all(by_img[p]["risk"] == "safe" for p in by_img), by_img)
+
+        # --- 回归：`docker ps` 不带 --no-trunc（名字省略 :latest）时不能误报 ---
+        # ⚠️ 实机事故：kvrocks（业务容器 lunatv-kvrocks 在用）被扫成「悬空镜像」
+        #    根因：ps 给 apache/kvrocks，images 给 apache/kvrocks:latest ⇒ 名字不匹配
+        fake_docker2 = os.path.join(fake_bin, "docker_plain")
+        with open(fake_docker2, "w") as f:
+            f.write(
+                "#!/bin/bash\n"
+                'if [ "$1" = "ps" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
+                'if [ "$1" = "images" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
+                'if [ "$1" = "volume" ]; then exit 0; fi\n'
+                'if [ "$1" = "system" ]; then echo "Build Cache  0  0  0B  0B"; exit 0; fi\n'
+                'if [ "$1" = "version" ]; then echo "28.5.2"; exit 0; fi\n'
+                "exit 0\n" % (ps_out_plain, images_out)
+            )
+        os.chmod(fake_docker2, 0o755)
+        try:
+            C.docker_cli = lambda: fake_docker2
+            items2 = C.scan_docker()
+        finally:
+            C.docker_cli = orig_docker_cli
+
+        by_img2 = {i["path"]: i for i in items2
+                   if i["kind"] == "docker_dangling_image"}
+        check("[回归] ps 省略 :latest 时 kvrocks 不被误判为悬空",
+              not any("2b7ba0e441f7" in p for p in by_img2), list(by_img2))
+        check("[回归] ps 省略 :latest 时 trackferry 不被误判为悬空",
+              not any("bdd6fd4d1bd3" in p for p in by_img2), list(by_img2))
+        check("[回归] ps 省略 :latest 时真孤儿 postgres:15 仍被命中",
+              "image:fa54b64892b3" in by_img2, list(by_img2))
 
     finally:
         shutil.rmtree(VOL, ignore_errors=True)

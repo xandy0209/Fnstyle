@@ -667,13 +667,33 @@ def scan_docker():
     #    已停止容器仍引用着镜像，删了镜像会导致该容器无法启动。
     #    `ps` 的 `{{.Image}}` 列直接给 `repo:tag`（或 `sha256:...`）⇒ 可直接比对。
     used_refs = set()
-    rc_u, out_u, _ = run_cmd([docker_cli(), "ps", "-a", "--format",
-                              "{{.Image}}"], timeout=15)
+    # ⚠️⚠️ 实机教训（2026-12-10）：**必须用镜像 ID 比对，不能用名字**。
+    #    `docker ps` 的 `{{.Image}}` 列会把 `:latest` **省略** ⇒
+    #    容器写的是 `apache/kvrocks`，而镜像列表是 `apache/kvrocks:latest`
+    #    ⇒ 名字比对不匹配 ⇒ **业务镜像被误判成孤儿镜像**。
+    #    实机事故：apache/kvrocks（162MB，业务容器 lunatv-kvrocks 在用）
+    #    被扫成「悬空镜像 · apache/kvrocks:latest」。
+    #
+    # ⇒ 正解：`docker ps -a --no-trunc --format {{.Image}}` 在 --no-trunc 下
+    #    给的是**完整 sha256 镜像 ID** ⇒ 与镜像列表的 ID 直接比对，零歧义。
+    used_ids = set()
+    used_names = set()
+    rc_u, out_u, _ = run_cmd([docker_cli(), "ps", "-a", "--no-trunc",
+                              "--format", "{{.Image}}"], timeout=15)
     if rc_u == 0:
         for line in out_u.splitlines():
             ref = line.strip()
-            if ref:
-                used_refs.add(ref)
+            if not ref:
+                continue
+            if ref.startswith("sha256:"):
+                used_ids.add(ref.split(":", 1)[1][:12])
+            else:
+                # 名字形态：同时记下带/不带 tag 两种写法
+                used_names.add(ref)
+                if ":" not in ref:
+                    used_names.add(ref + ":latest")
+                else:
+                    used_names.add(ref.split(":", 1)[0])
 
     seen_img = set()
     rc, out, _ = run_cmd([docker_cli(), "images", "-a", "--no-trunc",
@@ -693,9 +713,11 @@ def scan_docker():
             is_dangling = (repo == "<none>" or tag == "<none>")
             if not is_dangling:
                 # 有 tag：只有**没有任何容器引用**它才算孤儿镜像
-                if repo_full in used_refs:
+                if short in used_ids:
                     continue
-                if iid in used_refs:
+                if repo_full in used_names:
+                    continue
+                if repo in used_names:
                     continue
             # 同一镜像多个 tag ⇒ 按 image ID 去重（删一次即全删）
             if short in seen_img:

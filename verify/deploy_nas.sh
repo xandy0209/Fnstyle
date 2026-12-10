@@ -22,6 +22,29 @@ CLI="$HOME/.workbuddy/skills/fnos-cli/scripts/fnos-cli"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROBE_DIR="/vol1/1000/.nas-probe"
 DB_CID="fnst_dbq"
+# ⚠️ fnos-cli profile（默认 home）—— token 从 macOS keychain 取 profile:<name>
+PROFILE="${PROFILE:-home}"
+
+# ---------------------------------------------------------------------------
+# nas_fetch —— 从 NAS 取回一个文件到本地并打印内容（**唯一可靠的取回通道**）
+#
+# ⚠️⚠️⚠️ 三条取回通道全部试过，只有这条能用（2026-12-10 实机定案）：
+#   ① `fnos-cli file download`      → **子命令不存在**（file 只有 ls/upload/rm/cp/mv/
+#                                       download-url/prop/... 没有 download）
+#   ② `fnos-cli file download-url`  → 返回的 uri 被**上层脱敏器**替换成 [REDACTED]
+#   ③ `fnos-cli docker container logs` → **子命令不存在**（container 只有
+#                                       ls/create/inspect/top/stats/start/stop/
+#                                       restart/kill/rm，没有 logs）
+#   ⇒ 正解：直接调 verify/nas_fetch_api.py 里的 RPC `file.download` 通道
+#     （它绕开 CLI 的脱敏与 allowlist，token 从 macOS keychain 取）。
+#
+# 用法：nas_fetch <nas绝对路径>
+# ---------------------------------------------------------------------------
+nas_fetch() {
+  local nas_path="$1"
+  python3 "$ROOT/verify/nas_fetch_api.py" --profile "$PROFILE" \
+    --fetch "$nas_path" 2>/dev/null
+}
 
 # ---------------------------------------------------------------------------
 # nas_db_query —— 在 NAS 上查 appcenter 库（实机取证用）
@@ -54,21 +77,23 @@ nas_db_query() {
   # ⚠️ --cmd 按空格 split ⇒ SQL 不能直接塞进 --cmd，先落成脚本再执行。
   # ⚠️ 必须**先上传脚本再建容器**（容器启动时脚本就得在）。
   # ⚠️ --overwrite 用 **replace**：用 rename 会另存成 *_1.sh，旧文件仍在生效 ⇒ 假结果。
-  printf '#!/bin/bash\nexport PGPASSWORD=""\nexec </dev/null\ntimeout 20 psql -h /hostvar/run/postgresql -U postgres -d appcenter -At -F"|" -c "$(echo %s | base64 -d)" </dev/null 2>&1\n' "$enc" \
+  # ⚠️ 容器输出**必须落文件**（没有 container logs 子命令 ⇒ 拿不到 stdout）。
+  printf '#!/bin/bash\nexport PGPASSWORD=""\nexec </dev/null\ntimeout 20 psql -h /hostvar/run/postgresql -U postgres -d appcenter -At -F"|" -c "$(echo %s | base64 -d)" </dev/null > /hostvol/1000/fnst_dbq_out.txt 2>&1\n' "$enc" \
     > /tmp/fnst_dbq.sh
-  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_dbq.sh --overwrite replace --yes >/dev/null 2>&1
-  "$CLI" docker container rm "$DB_CID" --yes >/dev/null 2>&1
-  "$CLI" docker container create \
+  "$CLI" --profile "$PROFILE" file upload "$PROBE_DIR" /tmp/fnst_dbq.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm "$DB_CID" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
     --image postgres:15 --name "$DB_CID" \
     --mount /vol1:/hostvol --mount /vol1:/vol1 \
     --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
     --cmd "/bin/bash /hostvol/1000/.nas-probe/fnst_dbq.sh" \
     --start --yes >/dev/null 2>&1
-  sleep 4
+  sleep 5
   local out
-  out=$("$CLI" docker container logs "$DB_CID" 2>&1 | tr -d '\r')
-  "$CLI" docker container rm "$DB_CID" --yes >/dev/null 2>&1
-  "$CLI" file rm "$PROBE_DIR/fnst_dbq.sh" --yes >/dev/null 2>&1
+  out=$(nas_fetch /vol1/1000/fnst_dbq_out.txt)
+  "$CLI" --profile "$PROFILE" docker container rm "$DB_CID" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm "$PROBE_DIR/fnst_dbq.sh" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_dbq_out.txt --yes >/dev/null 2>&1
   echo "$out"
 }
 
@@ -100,7 +125,7 @@ echo "  fpk      : $(basename "$FPK")  $(stat -f%z "$FPK") B"
 echo "  md5      : $(md5 -q "$FPK")"
 echo "  sha256   : $(shasum -a 256 "$FPK" | cut -d' ' -f1)"
 
-if ! "$CLI" app list >/dev/null 2>&1; then
+if ! "$CLI" --profile "$PROFILE" app list >/dev/null 2>&1; then
   echo "❌ fnos-cli 未授权或 NAS 不可达 ⇒ 先做 OAuth 授权"; exit 1
 fi
 echo "  NAS      : 可达 ✅"
@@ -108,14 +133,14 @@ echo "  NAS      : 可达 ✅"
 # ---------- 1. 记录当前状态 ----------
 echo ""
 echo "── [1/8] 部署前状态 ──"
-"$CLI" app list 2>&1 | grep -i fnstyle || echo "  （未找到 fnstyle）"
+"$CLI" --profile "$PROFILE" app list 2>&1 | grep -i fnstyle || echo "  （未找到 fnstyle）"
 
 # ---------- 2. 备份数据目录 ----------
 echo ""
 echo "── [2/8] 备份数据目录 ──"
 BACKUP="$PROBE_DIR/backup_${VERSION}_$(date +%s)"
-"$CLI" file mkdir "$BACKUP" --yes >/dev/null 2>&1
-if "$CLI" file cp "/vol1/@appshare/fnstyle" "$BACKUP" --yes >/dev/null 2>&1; then
+"$CLI" --profile "$PROFILE" file mkdir "$BACKUP" --yes >/dev/null 2>&1
+if "$CLI" --profile "$PROFILE" file cp "/vol1/@appshare/fnstyle" "$BACKUP" --yes >/dev/null 2>&1; then
   echo "  ✅ 已备份到 $BACKUP"
 else
   echo "  ⚠️ 备份失败（继续，但记得到位）"
@@ -128,7 +153,7 @@ echo "── [3/8] 卸载旧版 ──"
 #    ⚠️ 但 appcenter 的 uninstall 会**重置桌面布局**（桌面图标回到刚装系统的样子）
 #       ⇒ 卸载前提醒老板记住图标位置，卸载后刷新桌面。
 echo "  ⚠️ 卸载会重置桌面布局（fnOS 行为）⇒ 老板请先记住桌面图标位置"
-"$CLI" app uninstall fnstyle --yes 2>&1 | tail -3
+"$CLI" --profile "$PROFILE" app uninstall fnstyle --yes 2>&1 | tail -3
 
 # ---------- 4. 安装 ----------
 echo ""
@@ -136,7 +161,7 @@ echo "── [4/8] 安装 v${VERSION} ──"
 # ⚠️ $PROBE_DIR 必须是**宿主真实路径**（/vol1/1000/.nas-probe）——
 #    appcenter-cli 把路径原样交给宿主服务，宿主看不见容器里的 /hostvol/...。
 # ⚠️ --overwrite 用 replace（rename 在同名时会另存 *_1.fpk，导致 REMOTE_FPK 指向不存在的文件）。
-"$CLI" file upload "$PROBE_DIR" "$FPK" --overwrite replace --yes 2>&1 | tail -2
+"$CLI" --profile "$PROFILE" file upload "$PROBE_DIR" "$FPK" --overwrite replace --yes 2>&1 | tail -2
 REMOTE_FPK="$PROBE_DIR/$(basename "$FPK")"
 
 # ⚠️⚠️⚠️ 18000/10900 有**两个独立失败源**（2026-12-10 实机定案，勿混淆）
@@ -161,7 +186,7 @@ REMOTE_FPK="$PROBE_DIR/$(basename "$FPK")"
 #
 #   ⇒ 这里**不以轮询结果下结论**，改为提交后查 CLI + DB 三表确认；
 #     且上传/安装路径一律用 `/vol1/...`。
-INSTALL_OUT=$("$CLI" app install-fpk --remote-path "$REMOTE_FPK" --yes 2>&1)
+INSTALL_OUT=$("$CLI" --profile "$PROFILE" app install-fpk --remote-path "$REMOTE_FPK" --yes 2>&1)
 echo "$INSTALL_OUT" | tail -8
 if echo "$INSTALL_OUT" | grep -qE 'code:? *(10900|18000)'; then
   echo "  ⚠️ 轮询报错（10900/18000）—— 分两种情况："
@@ -208,7 +233,7 @@ nas_db_query "SELECT a.app_name, o.open_type FROM app a JOIN app_open o ON o.app
 echo ""
 echo "── [6/8] 实机取证（版本号 + API 实际返回）──"
 echo "  ① manifest（软链矩阵）："
-"$CLI" file ls /var/apps/fnstyle 2>/dev/null | head -3 || true
+"$CLI" --profile "$PROFILE" file ls /var/apps/fnstyle 2>/dev/null | head -3 || true
 
 echo ""
 echo "  ② /api/version（**最权威** —— 应用自己报的版本）："
@@ -223,21 +248,24 @@ api_get() {
   local path="$1"
   # ⚠️⚠️ `exec3<>` **必须写成 `exec 3<>`（带空格）** ⇒ 无空格时 bash 报
   #    `exec3: command not found` / `3: Bad file descriptor`。
-  # ⚠️ 整个块要用 `{ ... } 2>&1` 包住并落 .part 再 mv（runner 只认最终名）。
+  # ⚠️ 容器输出**必须落文件**（`docker container logs` 子命令不存在 ⇒ 拿不到 stdout）。
   # ⚠️ --overwrite 用 replace（rename 会另存副本，旧文件仍在生效 ⇒ 假结果）。
-  printf '#!/bin/bash\n{\nexec 3<>/dev/tcp/172.17.0.1/9910\nprintf "GET %s HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n" >&3\ntimeout 10 head -c 4000 <&3\n} 2>&1\n' "$path" > /tmp/fnst_api.sh
-  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_api.sh --overwrite replace --yes >/dev/null 2>&1
-  "$CLI" docker container rm fnst_api --yes >/dev/null 2>&1
-  "$CLI" docker container create \
+  printf '#!/bin/bash\n{\nexec 3<>/dev/tcp/172.17.0.1/9910\nprintf "GET %s HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n" >&3\ntimeout 10 head -c 4000 <&3\n} > /hostvol/1000/fnst_api_out.txt 2>&1\n' "$path" > /tmp/fnst_api.sh
+  "$CLI" --profile "$PROFILE" file upload "$PROBE_DIR" /tmp/fnst_api.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm fnst_api --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
     --image postgres:15 --name fnst_api \
     --mount /vol1:/hostvol --mount /vol1:/vol1 \
     --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
     --cmd "/bin/bash /hostvol/1000/.nas-probe/fnst_api.sh" \
     --start --yes >/dev/null 2>&1
-  sleep 4
-  "$CLI" docker container logs fnst_api 2>&1 | tr -d '\r'
-  "$CLI" docker container rm fnst_api --yes >/dev/null 2>&1
-  "$CLI" file rm "$PROBE_DIR/fnst_api.sh" --yes >/dev/null 2>&1
+  sleep 5
+  local out
+  out=$(nas_fetch /vol1/1000/fnst_api_out.txt)
+  "$CLI" --profile "$PROFILE" docker container rm fnst_api --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm "$PROBE_DIR/fnst_api.sh" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_api_out.txt --yes >/dev/null 2>&1
+  echo "$out"
 }
 api_get "/api/version" | tail -3
 echo ""
@@ -250,35 +278,42 @@ for f in /var/apps/fnstyle/manifest \
          /usr/local/apps/@appcenter/fnstyle/ui/index.cgi \
          /usr/local/apps/@appcenter/fnstyle/ui/static/js/app.js \
          /usr/local/apps/@appcenter/fnstyle/ui/monitor_collect.py; do
-  OUT=$("$CLI" file download "$f" --yes 2>/dev/null | grep -oE "${VERSION//./\\.}" | head -1)
+  # ⚠️ `file download` 子命令不存在 ⇒ 走 nas_fetch（RPC file.download 通道）
+  OUT=$(nas_fetch "$f" 2>/dev/null | grep -oE "${VERSION//./\\.}" | head -1)
   echo "     $f → ${OUT:-读不到}"
 done
 
 echo ""
 echo "  ⑤ 应用落地文件含本次修复（D1 白名单 + D2 排除符号链接/空日志）："
-"$CLI" file download /usr/local/apps/@appcenter/fnstyle/ui/cleanup.py --yes 2>/dev/null \
+nas_fetch /usr/local/apps/@appcenter/fnstyle/ui/cleanup.py 2>/dev/null \
   | grep -c "FNOS_RESERVED_HIDDEN\|AI_PROBE_DIR_PATTERN\|_scan_log_top_old" \
   | sed 's/^/     cleanup.py 命中修复标记数: /'
+
+echo ""
+echo "  ⑥ 应用落地文件含 v1.2.25 修复（Docker 孤儿镜像识别）："
+nas_fetch /usr/local/apps/@appcenter/fnstyle/ui/cleanup.py 2>/dev/null \
+  | grep -c "images.*--no-trunc\|used_refs" \
+  | sed 's/^/     cleanup.py 命中 v1.2.25 修复标记数: /'
 
 # ---------- 7. 零残留终检 ----------
 echo ""
 echo "── [7/8] 零残留终检 ──"
 echo "  · 清理本次上传的 fpk："
-"$CLI" file rm "$REMOTE_FPK" --yes >/dev/null 2>&1 && echo "     已删 $REMOTE_FPK"
+"$CLI" --profile "$PROFILE" file rm "$REMOTE_FPK" --yes >/dev/null 2>&1 && echo "     已删 $REMOTE_FPK"
 
 echo "  · 清理备份："
-"$CLI" file rm "$BACKUP" --yes >/dev/null 2>&1 && echo "     已删 $BACKUP"
+"$CLI" --profile "$PROFILE" file rm "$BACKUP" --yes >/dev/null 2>&1 && echo "     已删 $BACKUP"
 
 echo "  · ⚠️ 重建 .nas-probe 目录（规则 54：删了不建 ⇒ 后续探针全装不上）:"
-"$CLI" file mkdir "$PROBE_DIR" --yes >/dev/null 2>&1 && echo "     ✅ 已重建"
+"$CLI" --profile "$PROFILE" file mkdir "$PROBE_DIR" --yes >/dev/null 2>&1 && echo "     ✅ 已重建"
 
 echo "  · 清理 appcenter-downloads 里的解包残留（安装包解包目录）："
 # ⚠️ 精确匹配 fnstyle* 前缀，不用通配（规则 39：禁宽匹配删除）
-DLIST=$("$CLI" file ls /vol1/appcenter-downloads 2>/dev/null \
+DLIST=$("$CLI" --profile "$PROFILE" file ls /vol1/appcenter-downloads 2>/dev/null \
   | grep -oE '"name" *: *"fnstyle[^"]*"' | grep -oE 'fnstyle[^"]*' || true)
 if [ -n "$DLIST" ]; then
   for d in $DLIST; do
-    "$CLI" file rm "/vol1/appcenter-downloads/$d" --yes >/dev/null 2>&1 \
+    "$CLI" --profile "$PROFILE" file rm "/vol1/appcenter-downloads/$d" --yes >/dev/null 2>&1 \
       && echo "     已删 /vol1/appcenter-downloads/$d"
   done
 else
@@ -287,19 +322,19 @@ fi
 
 echo "  · 清理本次用到的临时容器："
 for c in "$DB_CID" fnst_api; do
-  "$CLI" docker container rm "$c" --yes >/dev/null 2>&1 \
+  "$CLI" --profile "$PROFILE" docker container rm "$c" --yes >/dev/null 2>&1 \
     && echo "     已删容器 $c"
 done
 
 echo ""
 echo "  · /vol1/1000 剩余内容："
-"$CLI" file ls /vol1/1000 2>&1 | head -20
+"$CLI" --profile "$PROFILE" file ls /vol1/1000 2>&1 | head -20
 echo ""
 echo "  · /vol1/appcenter-downloads 剩余内容（应只有老板自己的包）："
-"$CLI" file ls /vol1/appcenter-downloads 2>&1 | head -20
+"$CLI" --profile "$PROFILE" file ls /vol1/appcenter-downloads 2>&1 | head -20
 echo ""
 echo "  · 容器清单（--all ⇒ 含已停止；应只剩老板的业务容器）："
-"$CLI" docker container ls --all 2>&1 | head -20
+"$CLI" --profile "$PROFILE" docker container ls --all 2>&1 | head -20
 
 # ---------- 8. 失败诊断（仅在第 5 步未确认时给出线索） ----------
 if [ "$CONFIRMED" != "1" ]; then

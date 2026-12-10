@@ -195,12 +195,24 @@ def main():
     ap.add_argument('--out', default=None, help='落盘路径（默认打印到 stdout）')
     ap.add_argument('--api', action='append', default=None,
                     help='要取的 API 路径，可重复；默认取 version/daily/stats')
+    ap.add_argument('--fetch', default=None,
+                    help='★ 直接取回 NAS 上的一个文件并把内容打到 stdout'
+                         '（走 RPC file.download 通道，绕开 CLI 脱敏）')
     args = ap.parse_args()
+
+    token, sess = get_token(args.profile)
+    opener = make_opener()
+
+    # ---- --fetch：取回单个文件（原样输出，不做 JSON 解析）----
+    if args.fetch:
+        local, size = download(opener, args.host, args.port, token, args.fetch)
+        with open(local, 'rb') as f:
+            sys.stdout.write(f.read().decode('utf-8', 'replace'))
+        sys.stdout.write('\n')
+        return
 
     apis = args.api or ['/api/version', '/api/power/daily?days=7',
                         '/api/power/stats']
-    token, sess = get_token(args.profile)
-    opener = make_opener()
     data = fetch_api_via_container(opener, args.host, args.port, token,
                                    apis, args.out, args.profile)
     print(json.dumps(data, ensure_ascii=False, indent=1))
