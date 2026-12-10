@@ -26,7 +26,7 @@
          ⚠️ v1.1.104：原 #tbOpenExternal（「在新页面打开」↗ 箭头按钮）已删除 ——
             与窗口标题栏的「新标签页」功能重复（老板 2026-11-30 实机截图后要求去掉）。 -->
     <div class="topbar-right" id="topbarUpdate">
-      <span class="ver-pill" id="verPill" title="当前版本">v1.2.31</span>
+      <span class="ver-pill" id="verPill" title="当前版本">v1.2.32</span>
       <span class="ub-status" id="tbUpdateStatus"></span>
       <button class="btn sm icon-btn" id="tbCheckUpdate" type="button" title="检查更新" aria-label="检查更新">
         <svg class="upd-ico" viewBox="0 0 24 24" aria-hidden="true">
@@ -394,20 +394,23 @@
         </div>
         <div class="tools-status" id="cleanupStatusLine">尚未扫描。点击「开始扫描」检查可清理项。</div>
 
-        <!-- 分组切换 -->
-        <div class="cl-tabs" id="cleanupTabs" hidden></div>
-
-        <!-- 批量操作工具条（v1.2.29 新增）
-             ★ 上百项垃圾要一条条勾是反人类的 ⇒ 加全选。
-             ⚠️ 但**全选只勾 safe**（caution 需人工逐个确认，删除不可撤销）。 -->
-        <div class="cl-bulk" id="cleanupBulk" hidden>
-          <label class="cl-bulk-pick" for="clBulkThis">
-            <input type="checkbox" id="clBulkThis" class="cl-bulk-cb">
-            <span id="clBulkThisLabel">全选本类安全项</span>
-          </label>
-          <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
-          <span class="cl-bulk-gap"></span>
-          <button type="button" class="btn sm" id="btnCleanupSelectAll">全选全部安全项</button>
+        <!-- 分组切换 + 批量操作按钮组（v1.2.32：按钮组移到标签行最右侧）
+             ★ 用一个 flex 父容器把「标签」与「按钮组」并成同一行，
+               按钮组用 margin-left:auto 推到最右。 -->
+        <div class="cl-toolbar" id="cleanupToolbar" hidden>
+          <div class="cl-tabs" id="cleanupTabs"></div>
+          <!-- ⚠️ 全选只勾 safe（caution 需人工逐个确认，删除不可撤销）；
+               v1.2.32 起另有「全选需确认项」，但需输入确认词才放行。 -->
+          <div class="cl-bulk" id="cleanupBulk" hidden>
+            <label class="cl-bulk-pick" for="clBulkThis">
+              <input type="checkbox" id="clBulkThis" class="cl-bulk-cb">
+              <span id="clBulkThisLabel">全选本类安全项</span>
+            </label>
+            <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
+            <button type="button" class="btn sm" id="btnCleanupSelectAll">全选全部安全项</button>
+            <button type="button" class="btn sm warn" id="btnCleanupSelectCautionThis">全选本类需确认项</button>
+            <button type="button" class="btn sm warn" id="btnCleanupSelectAllCaution">全选全部需确认项</button>
+          </div>
         </div>
 
         <!-- 结果列表 -->

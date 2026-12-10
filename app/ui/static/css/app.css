@@ -5913,10 +5913,12 @@ html.mon-scroll-lock .content-scroll {
    ========================================================================== */
 .cl-tabs {
   display: flex;
+  align-items: center;
   gap: .4rem;
   margin-bottom: .6rem;
   flex-wrap: wrap;
 }
+.cl-tabs[hidden] { display: none; }
 .cl-tab {
   display: inline-flex;
   align-items: center;
@@ -5942,6 +5944,37 @@ html.mon-scroll-lock .content-scroll {
   font-variant-numeric: tabular-nums;
 }
 .cl-tab.active .cl-tab-cnt { color: var(--text-secondary); }
+
+/* ★ v1.2.32：全选按钮组移到分类标签行**最右侧**（老板需求）。
+   · 结构：#cleanupToolbar 是 flex 父容器，#cleanupTabs 与 #cleanupBulk 是**兄弟节点**。
+   · 标签在左（可换行），按钮组用 margin-left:auto 推到最右。
+   · 窄屏（按钮组放不下时）按钮组整体换行到下一行，仍然靠右对齐。
+   · ⚠️ display:flex 的优先级高于 UA 的 [hidden]{display:none}
+     ⇒ 必须显式声明 [hidden] 规则，否则 hidden 时元素照样显示。 */
+.cl-toolbar {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin-bottom: .6rem;
+  flex-wrap: wrap;
+}
+.cl-toolbar[hidden] { display: none; }
+.cl-toolbar > .cl-tabs {
+  margin-bottom: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.cl-toolbar > .cl-bulk {
+  margin-left: auto;
+  margin-bottom: 0;
+}
+@media (max-width: 900px) {
+  .cl-toolbar > .cl-bulk {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
 
 .cleanup-list {
   display: flex;
@@ -6042,12 +6075,13 @@ html.mon-scroll-lock .content-scroll {
   align-items: center;
   gap: .6rem;
   flex-wrap: wrap;
-  padding: .45rem .6rem;
-  margin-bottom: .5rem;
+  padding: .3rem .5rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
 }
+/* ⚠️ display:flex 覆盖 UA 的 [hidden]{display:none} ⇒ 必须显式声明 */
+.cl-bulk[hidden] { display: none; }
 .cl-bulk-pick {
   display: inline-flex;
   align-items: center;
@@ -6081,6 +6115,15 @@ html.mon-scroll-lock .content-scroll {
 }
 .btn.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger, #c0392b) 12%, transparent);
+}
+
+/* ★ v1.2.32：需确认项的全选按钮 —— 警示色（区别于 safe 的普通按钮） */
+.btn.warn {
+  border-color: color-mix(in srgb, var(--warning, #d68910) 45%, var(--border));
+  color: var(--warning, #d68910);
+}
+.btn.warn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning, #d68910) 12%, transparent);
 }
 
 .docker-list {

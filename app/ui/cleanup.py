@@ -61,6 +61,8 @@ KINDS = {
     "appcenter_download": ("app", "安装包解包残留", "safe"),
     "appcenter_upload": ("app", "安装上传统计残留", "safe"),
     "app_shares_orphan": ("app", "应用数据共享孤儿", "caution"),
+    # ★ v1.2.32：宿主侧卸载残留（@appconf 有而 @appcenter 无 ⇒ 已卸载）
+    "app_host_conf_residue": ("app", "宿主配置残留", "safe"),
     # ---- B AI 工具操作残留 ----
     "ai_probe_dir": ("ai", "助手探针临时目录", "safe"),
     "ai_probe_fpk": ("ai", "助手探针安装包", "safe"),
@@ -80,16 +82,23 @@ KINDS = {
     "sys_var_tmp": ("system", "/var/tmp 临时文件", "safe"),
     "sys_fpk_old": ("system", "旧版 fpk 安装包", "safe"),
     "sys_var_log_old": ("system", "系统服务日志", "caution"),
+    # ★ v1.2.32：实机侦察补上的四类（宿主真实路径，此前完全未覆盖）
+    "sys_trim_log": ("system", "fnOS 服务日志", "safe"),
+    "sys_pkg_cache": ("system", "软件包缓存", "safe"),
+    "sys_man_cache": ("system", "手册页缓存", "safe"),
+    "sys_app_log_rotate": ("system", "应用日志轮转", "safe"),
 }
 
 KIND_ORDER = [
     "app_meta_shell", "app_data_residue", "app_conf_residue", "app_home_residue",
     "appcenter_download", "appcenter_upload", "app_shares_orphan",
+    "app_host_conf_residue",
     "ai_probe_dir", "ai_probe_fpk", "ai_tmp_out", "ai_shell_scratch",
     "docker_dangling_image", "docker_dangling_volume", "docker_build_cache",
     "docker_stopped", "docker_logs", "docker_dead_dirs",
     "sys_tmp_old", "sys_log_old", "sys_coredump", "sys_var_tmp",
     "sys_fpk_old", "sys_var_log_old",
+    "sys_trim_log", "sys_pkg_cache", "sys_man_cache", "sys_app_log_rotate",
 ]
 
 # ---------------------------------------------------------------------------
@@ -222,6 +231,68 @@ def is_protected(path):
     if base in FNOS_RESERVED_HIDDEN:
         return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# ★ v1.2.32：**按 kind 的保护豁免**
+#
+# ⚠️ 为什么需要：某些新类别的目标路径**本来就落在 PROTECTED_PREFIXES 里**：
+#   - /usr/trim/logs/        → "/usr/trim" 在保护名单里（fnOS 本体资源）
+#   - /usr/local/apps/@appconf/ → 宿主应用本体所在，在保护名单里
+#   - /var/cache/apt/        → "/var" 不在保护名单，但 /etc 等在
+#
+# ⇒ 这些类必须能删「精确指定的单个文件/目录」，但**不能**放宽全局红线。
+# ⇒ 做法：**不改 is_protected**（它仍是全局红线），
+#    而是加一个「该 kind 下这个 path 是否豁免保护」的判定，
+#    且**必须同时**通过 _path_allowed() 的形态白名单（双保险）。
+# ---------------------------------------------------------------------------
+
+# ★ 宿主应用根路径抽成常量 ⇒ 探针可在沙箱里替换。
+HOST_APP_ROOT = "/usr/local/apps"
+
+# ★★ 豁免前缀 → 允许的最大**层级深度**（相对前缀）。
+#   0 = 只能是前缀下的一个文件/目录（如 /usr/trim/logs/x.log）
+#   1 = 允许一层子目录（如 /var/cache/apt/archives/x.deb、/var/cache/man/pt_BR/index.db）
+# ⇒ 层级上限是第二道保险：即使前缀被误放宽，也删不到更深的东西。
+KIND_PROTECT_EXEMPT = {
+    # kind -> (允许的路径前缀元组, 最大层级深度)
+    "sys_trim_log": (("/usr/trim/logs/",), 0),
+    "sys_pkg_cache": (("/var/cache/apt/",), 1),
+    "sys_man_cache": (("/var/cache/man/",), 1),
+    "sys_app_log_rotate": (("/var/log/apps/",), 0),
+    "app_host_conf_residue": (
+        (HOST_APP_ROOT + "/@appconf/",
+         HOST_APP_ROOT + "/@apphome/",
+         HOST_APP_ROOT + "/@apptemp/"), 0),
+}
+
+
+def is_protected_for_kind(path, kind):
+    """该 path 在**这个 kind** 下是否受保护。
+
+    ★ is_protected() 是全局红线（任何 kind 都不得删）。
+    ★ 本函数只对**明确列在 KIND_PROTECT_EXEMPT 里**的 kind 开一个精确豁免口，
+      且豁免范围限定在「具体前缀 + 有限层级」⇒ 不会把红线整体打开。
+    ★ 豁免也不绕过形态校验：_path_allowed() 仍会独立把关（第三道）。
+    """
+    entry = KIND_PROTECT_EXEMPT.get(kind)
+    if not entry:
+        return is_protected(path)
+    prefixes, max_depth = entry
+    for p in prefixes:
+        if path.startswith(p):
+            # ★ 仍要挡住路径穿越与空路径
+            if not path or ".." in str(path).split("/"):
+                return True
+            rest = path[len(p):]
+            if not rest:
+                return True
+            # ★ 层级不得超过该 kind 的上限
+            depth = rest.count("/")
+            if depth > max_depth:
+                return True
+            return False
+    return is_protected(path)
 
 
 def dir_size(path, max_files=20000):
@@ -1270,6 +1341,95 @@ def _scan_shares_orphan():
 
 
 # ---------------------------------------------------------------------------
+# A 组补充：宿主 /usr/local/apps/@app* 下的卸载残留
+#
+# ★★ v1.2.32 新增（实机侦察发现）：
+#   宿主 @appcenter 有 11 项，宿主 @appconf 有 13 项
+#   ⇒ 差集（qlink2desktop / qlink2d.openlist1-179634）就是**已卸载应用的残留**。
+#
+# ⚠️⚠️⚠️ 为什么这一类**极危**、判据必须极严：
+#   宿主 /usr/local/apps/@app* 是**应用本体所在**（正在运行的应用真身在那儿）
+#   ⇒ 判错一个名字就等于**删掉在跑的应用**（ops 规则 39 的老事故就是这么来的）。
+#   ⇒ 因此采用**双重证据**（rules 3 铁律）：
+#     证据① 目录名在 @appconf/@apphome/@apptemp 里有，但**不在 @appcenter 里**
+#            （@appcenter 才是「应用已安装」的权威清单）
+#     证据② 该名字**不被任何进程占用**（/proc/*/exe 不指向它）
+#   ⇒ 两个证据都满足才列出；任一不满足 ⇒ 一律放过。
+#
+# ⚠️ PROTECTED_PREFIXES 里含 "/usr/local/apps/@appconf" 等 ⇒ is_protected()
+#    会直接判保护 ⇒ 必须在 _path_allowed() 里为本 kind **单独开白名单**，
+#    否则后端会拒绝删除（前端能看见但删不掉）。
+# ---------------------------------------------------------------------------
+HOST_APP_DIRS = ("@appconf", "@apphome", "@apptemp")
+
+
+def _host_installed_names():
+    """宿主 @appcenter 下的应用名集合（= 已安装应用的权威清单）。"""
+    names = set()
+    root = os.path.join(HOST_APP_ROOT, "@appcenter")
+    if not os.path.isdir(root):
+        return names
+    try:
+        for n in os.listdir(root):
+            if n.startswith("."):
+                continue
+            if os.path.isdir(os.path.join(root, n)):
+                names.add(n)
+    except OSError:
+        pass
+    return names
+
+
+def _scan_host_conf_residue():
+    """宿主侧卸载残留：@appconf/@apphome/@apptemp 里有、@appcenter 里没有的目录。
+
+    ⚠️ 双证据判据（见上方注释）：
+       ① 在宿主 @app* 目录里，但不在 @appcenter（已安装权威清单）里
+       ② 不被任何进程占用
+    ⇒ 两者都满足才列出。
+    """
+    out = []
+    installed = _host_installed_names()
+    busy = proc_exe_apps()
+    seen = set()
+    for dirname in HOST_APP_DIRS:
+        root = os.path.join(HOST_APP_ROOT, dirname)
+        if not os.path.isdir(root):
+            continue
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            continue
+        for name in entries:
+            if name.startswith("."):
+                continue
+            # 证据①：必须**不在**已安装清单里
+            if name in installed:
+                continue
+            # 证据②：必须不被任何进程占用
+            if name in busy:
+                continue
+            # 当前应用本体永远保留
+            if name == PKG or name.startswith(PKG + "-dk-"):
+                continue
+            p = os.path.join(root, name)
+            if not os.path.isdir(p):
+                continue
+            key = (dirname, name)
+            if key in seen:
+                continue
+            seen.add(key)
+            sz, _, _ = dir_size(p, max_files=2000)
+            out.append(_mk_item(
+                "app_host_conf_residue", p,
+                "宿主%s残留 · %s" % (dirname, name), sz, "safe",
+                note="已卸载应用留下的宿主目录（@appcenter 中无此应用）",
+                detail="目录 %s" % p,
+            ))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # B 组补充：助手脚本草稿
 # ---------------------------------------------------------------------------
 # 助手在 NAS 上留下的临时脚本/文本草稿的特征文件名。
@@ -1472,6 +1632,216 @@ def _scan_var_log_old(vlog="/var/log"):
 
 
 # ---------------------------------------------------------------------------
+# ★★ v1.2.32 新增：实机侦察补上的四类系统垃圾
+#
+# 为什么补：原有 23 类**完全没覆盖**以下宿主真实路径（实机 2026-12-10 查证）：
+#   /usr/trim/logs/        36 个文件 · 1.6MB  ← fnOS 自身服务日志
+#   /var/cache/apt/        5 个文件 · 120MB   ← APT 包下载缓存（最大一块）
+#   /var/cache/man/        54 个文件 · 2.1MB  ← man 页索引缓存
+#   /var/log/apps/*.gz     114 个文件 · 217KB ← 应用日志轮转归档
+#
+# ⚠️ 四类**判据一律只认文件名形态 + 明确扩展名**，绝不按目录整体清空：
+#   - sys_trim_log       只认 `*_YYYY-MM-DD.log` 形态的**带日期**日志
+#   - sys_pkg_cache      只认 pkgcache.bin / srcpkgcache.bin / archives/*.deb
+#   - sys_man_cache      只认 /var/cache/man/<locale>/ 下的 index.db + CACHEDIR.TAG
+#   - sys_app_log_rotate  只认 /var/log/apps/ 下的 *.gz（**当前活跃 .log 不动**）
+# ---------------------------------------------------------------------------
+
+# fnOS 自身日志里「带日期后缀」的形态：xxx_2026-12-04.log
+TRIM_DATED_LOG_RE = re.compile(r"^.+_\d{4}-\d{2}-\d{2}\.log$")
+
+# 应用日志轮转归档：xxx.log-20261203.gz
+APP_LOG_ROTATE_RE = re.compile(r"^.+\.log-\d{8}\.gz$")
+
+# APT 包缓存里可安全删的文件名（都是「可重新下载/可重建」的东西）
+PKG_CACHE_FILES = ("pkgcache.bin", "srcpkgcache.bin")
+PKG_CACHE_ARCHIVE_EXT = ".deb"
+
+
+def _scan_trim_log(logroot="/usr/trim/logs"):
+    """fnOS 自身服务日志里**带日期后缀**的老日志。
+
+    ⚠️ 判据（实机 2026-12-10）：
+       /usr/trim/logs 下 36 个文件，绝大多数是**正在写的活跃日志**
+       （dockermgr.log / network_service.log 等，mtime 就是今天）
+       ⇒ 绝不能按 mtime 清 ⇒ 只认「文件名带日期后缀」这一形态：
+          upnp_service_2026-12-03.log / upnp_service_2026-12-04.log
+       ⇒ 这类是 logrotate 切出来的历史副本，删了不影响当前日志。
+    """
+    out = []
+    if not os.path.isdir(logroot):
+        return out
+    try:
+        names = sorted(os.listdir(logroot))
+    except OSError:
+        return out
+    for n in names:
+        if not TRIM_DATED_LOG_RE.match(n):
+            continue
+        p = os.path.join(logroot, n)
+        if is_protected_for_kind(p, "sys_trim_log"):
+            continue
+        try:
+            if not os.path.isfile(p) or os.path.islink(p):
+                continue
+            sz = os.path.getsize(p)
+        except OSError:
+            continue
+        # 0 字节不是垃圾
+        if sz <= 0:
+            continue
+        age = _age_days(p)
+        out.append(_mk_item(
+            "sys_trim_log", p, "fnOS 历史日志 · %s" % n, sz, "safe",
+            note="带日期后缀的历史日志副本，当前日志不受影响",
+            detail="%s（%d 天前）" % (p, age),
+        ))
+    return out
+
+
+def _scan_pkg_cache(cacheroot="/var/cache/apt"):
+    """APT 软件包缓存：pkgcache.bin / srcpkgcache.bin / archives/*.deb。
+
+    ⚠️ 全部是**可重新下载 / 可重建**的东西：
+       - pkgcache.bin / srcpkgcache.bin ⇒ apt 自动重建的元数据索引
+       - archives/*.deb             ⇒ 已安装包的安装包副本（apt-get clean 的标准目标）
+    ⚠️ archives/partial/ 正在下载 ⇒ **跳过**；archives/lock 是锁文件 ⇒ 跳过。
+    """
+    out = []
+    if not os.path.isdir(cacheroot):
+        return out
+    # ① 顶层的 pkgcache.bin / srcpkgcache.bin
+    try:
+        names = sorted(os.listdir(cacheroot))
+    except OSError:
+        names = []
+    for n in names:
+        if n not in PKG_CACHE_FILES:
+            continue
+        p = os.path.join(cacheroot, n)
+        if is_protected_for_kind(p, "sys_pkg_cache"):
+            continue
+        try:
+            if not os.path.isfile(p) or os.path.islink(p):
+                continue
+            sz = os.path.getsize(p)
+        except OSError:
+            continue
+        if sz <= 0:
+            continue
+        out.append(_mk_item(
+            "sys_pkg_cache", p, "APT 包索引缓存 · %s" % n, sz, "safe",
+            note="apt 元数据索引，可自动重建",
+            detail="文件 %s" % p,
+        ))
+    # ② archives/ 下的 .deb 安装包
+    arch = os.path.join(cacheroot, "archives")
+    if os.path.isdir(arch):
+        try:
+            anames = sorted(os.listdir(arch))
+        except OSError:
+            anames = []
+        for n in anames:
+            if not n.endswith(PKG_CACHE_ARCHIVE_EXT):
+                continue
+            p = os.path.join(arch, n)
+            if is_protected_for_kind(p, "sys_pkg_cache"):
+                continue
+            try:
+                if not os.path.isfile(p) or os.path.islink(p):
+                    continue
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            if sz <= 0:
+                continue
+            out.append(_mk_item(
+                "sys_pkg_cache", p, "APT 安装包缓存 · %s" % n, sz, "safe",
+                note="已安装包的安装包副本，可安全删除",
+                detail="文件 %s" % p,
+            ))
+    return out
+
+
+def _scan_man_cache(cacheroot="/var/cache/man"):
+    """man 页索引缓存：/var/cache/man/<locale>/index.db 与 CACHEDIR.TAG。
+
+    ⚠️ 只认 index.db + CACHEDIR.TAG 两个文件名 ⇒ 不碰同目录下其它东西。
+    """
+    out = []
+    if not os.path.isdir(cacheroot):
+        return out
+    try:
+        locales = sorted(os.listdir(cacheroot))
+    except OSError:
+        return out
+    for loc in locales:
+        d = os.path.join(cacheroot, loc)
+        if not os.path.isdir(d) or os.path.islink(d):
+            continue
+        try:
+            files = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for f in files:
+            if f not in ("index.db", "CACHEDIR.TAG"):
+                continue
+            p = os.path.join(d, f)
+            if is_protected_for_kind(p, "sys_man_cache"):
+                continue
+            try:
+                if not os.path.isfile(p) or os.path.islink(p):
+                    continue
+                sz = os.path.getsize(p)
+            except OSError:
+                continue
+            if sz <= 0:
+                continue
+            out.append(_mk_item(
+                "sys_man_cache", p, "手册页缓存 · %s/%s" % (loc, f), sz, "safe",
+                note="man 页索引缓存，可自动重建",
+                detail="文件 %s" % p,
+            ))
+    return out
+
+
+def _scan_app_log_rotate(logroot="/var/log/apps"):
+    """应用日志的**轮转归档**（*.log-YYYYMMDD.gz）。
+
+    ⚠️ 只删 .gz 归档，**当前活跃的 .log 一律不动**
+       （实机：/var/log/apps 下 62 个活跃 .log + 114 个轮转 .gz）。
+    """
+    out = []
+    if not os.path.isdir(logroot):
+        return out
+    try:
+        names = sorted(os.listdir(logroot))
+    except OSError:
+        return out
+    for n in names:
+        if not APP_LOG_ROTATE_RE.match(n):
+            continue
+        p = os.path.join(logroot, n)
+        if is_protected_for_kind(p, "sys_app_log_rotate"):
+            continue
+        try:
+            if not os.path.isfile(p) or os.path.islink(p):
+                continue
+            sz = os.path.getsize(p)
+        except OSError:
+            continue
+        if sz <= 0:
+            continue
+        age = _age_days(p)
+        out.append(_mk_item(
+            "sys_app_log_rotate", p, "应用日志轮转 · %s" % n, sz, "safe",
+            note="已压缩的历史日志归档，当前日志不受影响",
+            detail="%s（%d 天前）" % (p, age),
+        ))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 扫描调度
 # ---------------------------------------------------------------------------
 # kind -> 扫描器函数**列表**（一个函数可产出多个 kind 的结果）。
@@ -1486,6 +1856,7 @@ SCANNERS = {
     "appcenter_download": [scan_app_residue],
     "appcenter_upload": [scan_app_residue],
     "app_shares_orphan": [_scan_shares_orphan],
+    "app_host_conf_residue": [_scan_host_conf_residue],
     "ai_probe_dir": [scan_ai_residue],
     "ai_probe_fpk": [scan_ai_residue],
     "ai_tmp_out": [scan_ai_residue],
@@ -1507,6 +1878,11 @@ SCANNERS = {
     "sys_log_old": [scan_system],
     "sys_fpk_old": [scan_system],
     "sys_var_log_old": [_scan_var_log_old],
+    # ★ v1.2.32：四类新扫描（各有独立超时，单类卡住不影响其它）
+    "sys_trim_log": [_scan_trim_log],
+    "sys_pkg_cache": [_scan_pkg_cache],
+    "sys_man_cache": [_scan_man_cache],
+    "sys_app_log_rotate": [_scan_app_log_rotate],
 }
 
 # 每类的独立超时（秒）—— 单类卡住不影响其它类
@@ -1527,6 +1903,7 @@ KIND_TIMEOUT = {
     "appcenter_download": 30,
     "appcenter_upload": 20,
     "app_shares_orphan": 30,
+    "app_host_conf_residue": 30,
     "ai_probe_dir": 25,
     "ai_probe_fpk": 20,
     "ai_tmp_out": 15,
@@ -1537,6 +1914,10 @@ KIND_TIMEOUT = {
     "sys_log_old": 20,
     "sys_fpk_old": 25,
     "sys_var_log_old": 25,
+    "sys_trim_log": 20,
+    "sys_pkg_cache": 20,
+    "sys_man_cache": 20,
+    "sys_app_log_rotate": 25,
 }
 
 
@@ -1689,6 +2070,24 @@ def _path_allowed(kind, path):
                 "docker_stopped", "docker_build_cache"):
         return True, ""
 
+    # ⚠️⚠️ 宿主 @app* 残留：**必须放在 is_protected 之前**。
+    #    宿主 /usr/local/apps/@appconf 等在 PROTECTED_PREFIXES 里（应用本体所在）
+    #    ⇒ 默认会被 is_protected 判保护 ⇒ 删不掉。
+    #    但本 kind 的目标**已经过双重证据筛选**（不在 @appcenter + 不被进程占用）
+    #    ⇒ 只放行「恰好在某个宿主 @app* 目录下的单层子目录」，其余一律拒绝。
+    if kind == "app_host_conf_residue":
+        if ".." in path.split("/"):
+            return False, "路径含 ..，拒绝"
+        for d in HOST_APP_DIRS:
+            prefix = os.path.join(HOST_APP_ROOT, d) + "/"
+            if path.startswith(prefix):
+                rest = path[len(prefix):]
+                # 只允许单层子目录（不含 /）
+                if rest and "/" not in rest:
+                    return True, ""
+                return False, "仅允许宿主 @app* 下的单层子目录"
+        return False, "仅允许宿主 /usr/local/apps/@app*/<应用名>"
+
     if not path or not path.startswith("/"):
         return False, "路径非法"
     # ⚠️★★ 路径穿越检查必须**在归一化之前**对原始字符串做！
@@ -1697,7 +2096,9 @@ def _path_allowed(kind, path):
     #    ⇒ 若只看归一结果，穿越检查就是死代码，攻击者可跨目录删除。
     if ".." in path.split("/"):
         return False, "路径含 ..，拒绝"
-    if is_protected(path):
+    # ★ v1.2.32：按 kind 判定保护豁免（is_protected 仍是全局红线，
+    #   只是对明确列出的 kind + 精确前缀 + 单层路径开一个口子）。
+    if is_protected_for_kind(path, kind):
         return False, "受保护路径"
 
     if kind == "app_meta_shell":
@@ -1812,6 +2213,44 @@ def _path_allowed(kind, path):
                 if path.startswith(os.path.join(v, u) + "/"):
                     return True, ""
         return False, "需位于卷根或用户目录下"
+
+    # ---- ★ v1.2.32：四类新系统垃圾的路径形态校验（防御纵深）----
+    if kind == "sys_trim_log":
+        if not path.startswith("/usr/trim/logs/"):
+            return False, "需为 /usr/trim/logs/ 下的文件"
+        if path.count("/") != 4:
+            return False, "仅处理 /usr/trim/logs/ 顶层的文件"
+        if not TRIM_DATED_LOG_RE.match(os.path.basename(path)):
+            return False, "仅允许带日期后缀的历史日志（*_YYYY-MM-DD.log）"
+        return True, ""
+    if kind == "sys_pkg_cache":
+        if path.startswith("/var/cache/apt/archives/"):
+            if not path.endswith(PKG_CACHE_ARCHIVE_EXT):
+                return False, "仅允许 archives/ 下的 .deb 安装包"
+            if path.count("/") != 5:
+                return False, "仅处理 archives/ 顶层的文件"
+            return True, ""
+        if path.startswith("/var/cache/apt/"):
+            if os.path.basename(path) not in PKG_CACHE_FILES:
+                return False, "仅允许 pkgcache.bin / srcpkgcache.bin"
+            return True, ""
+        return False, "需为 /var/cache/apt/ 下的包缓存文件"
+    if kind == "sys_man_cache":
+        if not path.startswith("/var/cache/man/"):
+            return False, "需为 /var/cache/man/ 下的文件"
+        if path.count("/") != 5:
+            return False, "仅处理 /var/cache/man/<locale>/ 下的文件"
+        if os.path.basename(path) not in ("index.db", "CACHEDIR.TAG"):
+            return False, "仅允许 index.db / CACHEDIR.TAG"
+        return True, ""
+    if kind == "sys_app_log_rotate":
+        if not path.startswith("/var/log/apps/"):
+            return False, "需为 /var/log/apps/ 下的文件"
+        if path.count("/") != 4:
+            return False, "仅处理 /var/log/apps/ 顶层的文件"
+        if not APP_LOG_ROTATE_RE.match(os.path.basename(path)):
+            return False, "仅允许轮转归档（*.log-YYYYMMDD.gz）"
+        return True, ""
 
     return False, "未知类别"
 

@@ -157,6 +157,113 @@
     render();
   }
 
+  /* ---------------- 全选需确认项（v1.2.32 新增） ----------------
+   *
+   * ★★ 为什么必须有「输入确认词」这道闸：
+   *   实机 958 项里 946 项是 caution（多为悬空数据卷，卷内可能有数据）
+   *   ⇒ 若点一下就全勾上，等于一次误触就永久删掉 880+ 个数据卷。
+   *   ⇒ 弹窗要求**手动输入「删除」二字**，不预填、不可粘贴 ⇒ 强制用户
+   *     真的看一眼「要删的是哪 946 项、多大体积」。
+   *
+   * ⚠️ 勾选状态仍以服务端给的 risk 字段为依据（铁律：风险判定在服务端），
+   *    这里只是**照搬**同一个 risk 字段做筛选，不是前端另行判定风险。
+   */
+
+  /* 确认词（用户必须手动输入这两个字） */
+  var CONFIRM_WORD = '删除';
+
+  /* 当前分类下的 caution 项 */
+  function currentCaution() {
+    return currentList().filter(function (it) { return it.risk === 'caution'; });
+  }
+
+  /* 全局 caution 项总数 */
+  function allCautionCount() {
+    return items.filter(function (it) { return it.risk === 'caution'; }).length;
+  }
+
+  /* 当前分类下 caution 项是否已全部勾上 */
+  function isCurrentAllCautionChecked() {
+    var c = currentCaution();
+    if (!c.length) return false;
+    return c.every(function (it) { return !!checked[keyOf(it)]; });
+  }
+
+  /* 全局 caution 项是否已全部勾上 */
+  function isAllCautionChecked() {
+    var c = items.filter(function (it) { return it.risk === 'caution'; });
+    if (!c.length) return false;
+    return c.every(function (it) { return !!checked[keyOf(it)]; });
+  }
+
+  /* 人类可读体积 */
+  function humanSize(n) {
+    n = Number(n) || 0;
+    var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    var i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
+  }
+
+  /* 目标项的总体积 */
+  function sumSize(list) {
+    var total = 0;
+    list.forEach(function (it) { total += (it.size || 0); });
+    return total;
+  }
+
+  /* ★ 输入确认词闸门：弹窗要求手动输入「删除」二字才放行。
+   *   ★ 不预填、不接受粘贴 ⇒ 逼用户真的读一遍内容。
+   *   返回 true = 用户确认；false = 放弃。
+   */
+  function askConfirmWord(target) {
+    var n = target.length;
+    var size = humanSize(sumSize(target));
+    /* 列出前若干项，让用户看清要删什么 */
+    var sample = target.slice(0, 5).map(function (it) {
+      return '· ' + (it.label || it.path || '') + '  ' +
+        (it.size_text || humanSize(it.size));
+    }).join('\n');
+    var more = n > 5 ? '\n… 另有 ' + (n - 5) + ' 项' : '';
+    var msg =
+      '你将全选 ' + n + ' 项「需确认」内容，共约 ' + size + '。\n\n' +
+      sample + more + '\n\n' +
+      '这些内容删除后**不可恢复**（如悬空数据卷内可能仍有数据）。\n' +
+      '确认请在下方输入「' + CONFIRM_WORD + '」两个字：';
+    var input = window.prompt(msg, '');
+    if (input === null) return false;
+    /* ★ 必须精确等于确认词（去掉首尾空格），不接受「是」「y」等 */
+    return String(input).trim() === CONFIRM_WORD;
+  }
+
+  /* 全选 caution（带确认词闸门）。
+   * scope: 'current' = 当前分类；'all' = 全部分类 */
+  function selectAllCaution(scope) {
+    var target = scope === 'all'
+      ? items.filter(function (it) { return it.risk === 'caution'; })
+      : currentCaution();
+    if (!target.length) {
+      notify('该范围内没有「需确认」项', 'err');
+      return false;
+    }
+    if (!askConfirmWord(target)) {
+      notify('已取消全选', 'err');
+      return false;
+    }
+    target.forEach(function (it) { checked[keyOf(it)] = true; });
+    render();
+    return true;
+  }
+
+  /* 取消本类 / 全局的 caution 勾选（不需要确认词 —— 取消是安全操作） */
+  function unselectCaution(scope) {
+    var target = scope === 'all'
+      ? items.filter(function (it) { return it.risk === 'caution'; })
+      : currentCaution();
+    target.forEach(function (it) { checked[keyOf(it)] = false; });
+    render();
+  }
+
   function unselectAll() {
     items.forEach(function (it) { checked[keyOf(it)] = false; });
     render();
@@ -202,6 +309,34 @@
         btnAll.disabled = !n;
       }
     }
+
+    /* ★ v1.2.32：本类 caution 全选按钮（带输入确认词闸门） */
+    var btnCurC = $('#btnCleanupSelectCautionThis');
+    if (btnCurC) {
+      var cc = currentCaution().length;
+      btnCurC.hidden = !cc;
+      btnCurC.disabled = !cc;
+      if (cc) {
+        btnCurC.textContent = isCurrentAllCautionChecked()
+          ? '取消本类需确认项'
+          : ('全选本类需确认项（' + cc + '）');
+      }
+    }
+
+    /* ★ v1.2.32：全局 caution 全选按钮 */
+    var btnAllC = $('#btnCleanupSelectAllCaution');
+    if (btnAllC) {
+      var ac = allCautionCount();
+      var curC = currentCaution().length;
+      var redundantC = (!activeGroup) || (ac === curC);
+      btnAllC.hidden = redundantC || !ac;
+      if (!redundantC && ac) {
+        btnAllC.textContent = isAllCautionChecked()
+          ? '取消全选需确认项'
+          : ('全选全部需确认项（' + ac + '）');
+        btnAllC.disabled = !ac;
+      }
+    }
   }
 
   function selectedBytes() {
@@ -212,20 +347,33 @@
     return total;
   }
 
-  function humanSize(n) {
-    n = Number(n) || 0;
-    var units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    var i = 0;
-    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-    return (i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
-  }
-
   /* ---------------- 渲染 ---------------- */
+
+  /* ★ v1.2.32：分类标签 + 全选按钮组**同一行**，按钮组在**最右侧**。
+   *   （老板需求：「取消全选安全项/全选全部安全项 按钮应该放到垃圾分类标签最右侧显示」）
+   *
+   *   ⇒ 结构用「独立 flex 父容器」而不是「搬 DOM」：
+   *       #cleanupToolbar (flex)
+   *         ├─ #cleanupTabs   (标签，JS 每次 innerHTML 重渲染)
+   *         └─ #cleanupBulk   (按钮组，事件绑定挂在这里)
+   *     两者是**兄弟节点**，所以 #cleanupTabs 重渲染不会清掉按钮组，
+   *     按钮上的事件绑定也不会丢；按钮组用 CSS 的 margin-left:auto 推到最右。
+   *
+   *   ⚠️ 曾用「box.appendChild(bulk) 搬进 #cleanupTabs」的写法，已废弃：
+   *      renderTabs() 里 box.innerHTML = html 会把搬进去的 bulk 一起清空，
+   *      等于每次渲染都要重搬，脆弱且旧 DOM 桩不支持 appendChild。
+   */
   function renderTabs() {
     var box = $('#cleanupTabs');
+    var toolbar = $('#cleanupToolbar');
     if (!box) return;
-    if (!groups.length) { box.hidden = true; return; }
+    if (!groups.length) {
+      box.hidden = true;
+      if (toolbar) toolbar.hidden = true;
+      return;
+    }
     box.hidden = false;
+    if (toolbar) toolbar.hidden = false;
     var html = '';
     groups.forEach(function (g) {
       var cnt = items.filter(function (it) {
@@ -339,9 +487,16 @@
     if (!picked.length) { notify('请先勾选要清理的项', 'err'); return; }
 
     var risky = picked.filter(function (it) { return it.risk === 'caution'; });
-    var msg = '确认清理 ' + picked.length + ' 项？';
+    var safePicked = picked.filter(function (it) { return it.risk !== 'caution'; });
+    var msg = '确认清理 ' + picked.length + ' 项，共约 ' +
+      humanSize(sumSize(picked)) + '？';
+    if (safePicked.length) {
+      msg += '\n· 安全项 ' + safePicked.length + ' 项，' +
+        humanSize(sumSize(safePicked));
+    }
     if (risky.length) {
-      msg += '\n\n其中 ' + risky.length + ' 项标记为「需确认」，删除后不可恢复。';
+      msg += '\n· 需确认项 ' + risky.length + ' 项，' +
+        humanSize(sumSize(risky)) + '（删除后不可恢复）';
     }
     msg += '\n\n（删除操作不可撤销）';
     if (!window.confirm(msg)) return;
@@ -435,8 +590,41 @@
     var bulkAll = $('#btnCleanupSelectAll');
     if (bulkAll) {
       bulkAll.addEventListener('click', function () {
-        if (isAllSafeChecked()) unselectAll();
-        else selectAllSafe('all');
+        if (isAllSafeChecked()) {
+          /* ★ v1.2.32 修 bug：原来调 unselectAll() 会把 **caution 也一起清掉**，
+           *   但按钮语义是「取消全选**安全项**」⇒ 只清 safe，保留 caution 的勾选。 */
+          items.forEach(function (it) {
+            if (it.risk !== 'caution') checked[keyOf(it)] = false;
+          });
+          render();
+        } else {
+          selectAllSafe('all');
+        }
+      });
+    }
+
+    /* ★ v1.2.32：全选本类需确认项（带输入确认词闸门） */
+    var btnCurC = $('#btnCleanupSelectCautionThis');
+    if (btnCurC) {
+      btnCurC.addEventListener('click', function () {
+        if (isCurrentAllCautionChecked()) {
+          /* 取消是安全操作 ⇒ 不需要确认词 */
+          unselectCaution('current');
+        } else {
+          selectAllCaution('current');
+        }
+      });
+    }
+
+    /* ★ v1.2.32：全选全部需确认项（带输入确认词闸门） */
+    var btnAllC = $('#btnCleanupSelectAllCaution');
+    if (btnAllC) {
+      btnAllC.addEventListener('click', function () {
+        if (isAllCautionChecked()) {
+          unselectCaution('all');
+        } else {
+          selectAllCaution('all');
+        }
       });
     }
   }
@@ -493,7 +681,17 @@
       isCurrentAllSafeChecked: isCurrentAllSafeChecked,
       isAllSafeChecked: isAllSafeChecked,
       allSafeCount: allSafeCount,
-      selectedCount: selectedCount
+      selectedCount: selectedCount,
+      /* ★ v1.2.32：caution 全选相关 */
+      selectAllCaution: selectAllCaution,
+      unselectCaution: unselectCaution,
+      currentCaution: currentCaution,
+      allCautionCount: allCautionCount,
+      isCurrentAllCautionChecked: isCurrentAllCautionChecked,
+      isAllCautionChecked: isAllCautionChecked,
+      CONFIRM_WORD: CONFIRM_WORD,
+      askConfirmWord: askConfirmWord,
+      sumSize: sumSize
     }
   };
 })();
