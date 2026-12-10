@@ -361,6 +361,36 @@ echo ""
 echo "  ③ /api/cleanup/kinds（本次改动的关键接口）："
 api_get "/api/cleanup/kinds" | tail -3
 
+echo ""
+echo "  ③bis /api/docker/apps（v1.2.30 本轮改动的关键接口 + 耗时）："
+# ⚠️ 为什么要测耗时：v1.2.30 的根因就是这个接口太慢（3~23 秒，逼近前端
+#    25 秒超时线）⇒ 卡片一直转圈。批量 inspect 后应显著变快。
+# ⚠️ 同时测**第二次**请求 ⇒ 验证 5 秒 TTL 缓存生效（应更快）。
+# ⚠️ psql 查「已发布」列表每次都实时算 ⇒ 缓存只覆盖采集部分。
+docker_apps_timing() {
+  local tag="$1"
+  printf '#!/bin/bash\n{\nexec 3<>/dev/tcp/172.17.0.1/9910\nT0=$(date +%%s%%N)\nprintf "GET /api/docker/apps HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n" >&3\ntimeout 30 head -c 200000 <&3\nT1=$(date +%%s%%N)\necho\necho "ELAPSED_MS=$(( (T1-T0)/1000000 ))"\n} > /hostvol/1000/fnst_dapi_out.txt 2>&1\n' > /tmp/fnst_dapi.sh
+  "$CLI" --profile "$PROFILE" file upload "$PROBE_DIR" /tmp/fnst_dapi.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm fnst_dapi --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
+    --image postgres:15 --name fnst_dapi \
+    --mount /vol1:/hostvol --mount /vol1:/vol1 \
+    --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
+    --cmd "/bin/bash /hostvol/1000/.nas-probe/fnst_dapi.sh" \
+    --start --yes >/dev/null 2>&1
+  sleep 6
+  local out
+  out=$(nas_fetch /vol1/1000/fnst_dapi_out.txt)
+  "$CLI" --profile "$PROFILE" docker container rm fnst_dapi --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm "$PROBE_DIR/fnst_dapi.sh" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_dapi_out.txt --yes >/dev/null 2>&1
+  echo "$out"
+}
+echo "     —— 第一次（冷，采集全部容器）——"
+docker_apps_timing "cold" | grep -E "ELAPSED_MS|success|item" | head -3 | sed 's/^/     /'
+echo "     —— 第二次（热，命中 5 秒 TTL 缓存）——"
+docker_apps_timing "warm" | grep -E "ELAPSED_MS|success|item" | head -3 | sed 's/^/     /'
+
 # ---------------------------------------------------------------------------
 # cleanup_scan —— 触发一次「系统清理」全量扫描并取回结果
 #
@@ -408,9 +438,15 @@ echo ""
 echo "  ③' 实机触发一次系统清理扫描（用 pansou-web 镜像 ⇒ 不引用 postgres:15 ⇒ 可验孤儿镜像）："
 cleanup_scan > /tmp/fnst_scan_result.json 2>/dev/null
 if [ -s /tmp/fnst_scan_result.json ]; then
-  python3 - <<'PYEOF' < /tmp/fnst_scan_result.json
-import json, sys
-raw = sys.stdin.read()
+  # ⚠️⚠️⚠️ v1.2.30 实测修掉的缺陷：**heredoc 与 stdin 重定向冲突**！
+  #   `python3 - <<'PYEOF' < file` ⇒ 后面的 `< file` **覆盖**了 heredoc 的 stdin
+  #   ⇒ Python 把 JSON 内容当成**脚本源码**执行
+  #   ⇒ 报错 "leading zeros in decimal integer literals"（撞上 HTTP 头里的
+  #      `Date: Thu, 10 Dec 2026 ...` 那行）。
+  #   ⇒ 正解：脚本走 heredoc，数据走**环境变量**。
+  FNST_SCAN_RAW="$(cat /tmp/fnst_scan_result.json)" python3 - <<'PYEOF'
+import json, os, sys
+raw = os.environ.get('FNST_SCAN_RAW', '')
 i = raw.find('\r\n\r\n')
 body = raw[i + 4:] if i >= 0 else raw
 s, e = body.find('{'), body.rfind('}')
@@ -487,6 +523,21 @@ n=$(nas_read_host "grep -c 'cl-bulk' $APP_DIR/ui/static/css/app.css 2>/dev/null"
 echo "     app.css 命中 '.cl-bulk': ${n:-0}"
 n=$(nas_read_host "grep -c 'btnCleanupSelectAll' $APP_DIR/ui/index.html 2>/dev/null")
 echo "     index.html 命中 'btnCleanupSelectAll': ${n:-0}"
+
+echo ""
+echo "  ⑧ 应用落地文件含 v1.2.30 新增的「Docker 列表加载优化」（本轮改动的核对点）："
+for pat in "_inspect_many" "want = set" "分级降级"; do
+  n=$(nas_read_host "grep -c '$pat' $APP_DIR/ui/docker_desktop.py 2>/dev/null")
+  echo "     docker_desktop.py 命中 '$pat': ${n:-0}"
+done
+for pat in "DOCKER_APPS_CACHE_TTL" "_docker_apps_cache_clear"; do
+  n=$(nas_read_host "grep -c '$pat' $APP_DIR/ui/fnstyle_server.py 2>/dev/null")
+  echo "     fnstyle_server.py 命中 '$pat': ${n:-0}"
+done
+for pat in "LOAD_RETRY_MAX" "startLoadTicker" "renderLoadError" "btnDockerRetry"; do
+  n=$(nas_read_host "grep -c '$pat' $APP_DIR/ui/static/js/docker-desktop.js 2>/dev/null")
+  echo "     docker-desktop.js 命中 '$pat': ${n:-0}"
+done
 
 # ---------- 7. 零残留终检 ----------
 echo ""

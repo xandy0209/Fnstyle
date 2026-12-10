@@ -218,6 +218,49 @@ def _dd_pkg_name(container_name):
     return _dd.PKG_PREFIX + _dd.safe_appname(container_name)
 
 
+# ---------------------------------------------------------------------------
+# 🔴🔴🔴 v1.2.30：Docker 应用列表的**短 TTL 缓存**
+#
+# 老板实测（2026-12-10）：「很多时候打开都加载不出来，需要刷新一下才行」。
+# 根因：/api/docker/apps 底层要跑 `docker ps` + N 次 `docker inspect` + 一次
+#       psql，实机耗时 3~25 秒（Docker daemon 慢时更久）⇒ 逼近前端 25 秒
+#       超时线 ⇒ 卡片一直转圈到超时。「刷新一下就好」是因为第二次 Docker
+#       daemon 已热身（CLI 连接 + 元数据缓存）。
+#
+# ⇒ 缓存 5 秒：同时刻的重复请求只跑一次重活。
+# ⚠️ 缓存**只存采集结果**（items / hidden），「是否已发布」「外网 URL」
+#    每次实时算 —— 它们在发布/撤下后会变，缓存会导致按钮状态不对。
+# ---------------------------------------------------------------------------
+DOCKER_APPS_CACHE_TTL = 5.0
+_DOCKER_APPS_CACHE = {"ts": 0.0, "payload": None}
+_DOCKER_APPS_CACHE_LOCK = threading.Lock()
+
+
+def _docker_apps_cache_get():
+    """取缓存的采集结果；过期或无缓存返回 None。"""
+    with _DOCKER_APPS_CACHE_LOCK:
+        payload = _DOCKER_APPS_CACHE.get("payload")
+        ts = _DOCKER_APPS_CACHE.get("ts", 0.0)
+        if not payload:
+            return None
+        if (time.time() - ts) >= DOCKER_APPS_CACHE_TTL:
+            return None
+        return payload
+
+
+def _docker_apps_cache_set(items, hidden):
+    with _DOCKER_APPS_CACHE_LOCK:
+        _DOCKER_APPS_CACHE["payload"] = (items, hidden)
+        _DOCKER_APPS_CACHE["ts"] = time.time()
+
+
+def _docker_apps_cache_clear():
+    """发布/撤下/更新入口后必须清缓存 —— 容器状态可能变了。"""
+    with _DOCKER_APPS_CACHE_LOCK:
+        _DOCKER_APPS_CACHE["payload"] = None
+        _DOCKER_APPS_CACHE["ts"] = 0.0
+
+
 def _dd_published_map():
     """返回 {包名: True} —— 哪些壳应用**真的在桌面上有图标**。
 
@@ -671,22 +714,43 @@ class Handler(BaseHTTPRequestHandler):
 
     # ================= Docker 应用发布到桌面（系统工具） =================
     def _handle_docker_apps(self):
-        """列出 NAS 上的 Docker 容器（运行中 + 已停止都列出）。"""
+        """列出 NAS 上的 Docker 容器（运行中 + 已停止都列出）。
+
+        🔴🔴🔴 v1.2.30：加了**短 TTL 缓存**（老板实测「打开就加载不出来，
+        要刷新一下才行」）。
+
+        根因：底层要跑 `docker ps` + N 次 `docker inspect` + 一次 psql，
+        实机上耗时 3~25 秒（Docker daemon 慢时更久）⇒ 逼近前端 25 秒
+        超时线 ⇒ 卡片一直转圈。而「刷新一下就好」是因为第二次 Docker
+        daemon 已热身。
+
+        ⇒ 缓存 5 秒：同一时刻的重复请求（页面多处触发 / 用户狂点刷新）
+          只跑一次重活；超过 5 秒自动重新采集，不会拿到过期数据。
+        ⇒ 缓存**只存采集结果**（items/hidden），「是否已发布」和
+          「外网 URL」每次实时算 —— 这两项在发布/撤下后会变，
+          缓存它们会导致按钮状态不对（规则：可配置项不做常量快照）。
+        """
         if _dd is None:
             self._send_json(503, {"success": False, "available": False,
                                   "error": "Docker 桌面发布能力不可用：%s"
                                           % (_DD_IMPORT_ERROR or "未知原因"),
                                   "items": []})
             return True
-        try:
-            items, err, hidden = _dd.list_containers(include_stopped=True)
-        except Exception as e:
-            self._send_json(500, {"success": False, "error": str(e)})
-            return True
-        if err:
-            self._send_json(503, {"success": False, "available": False,
-                                  "error": err, "items": []})
-            return True
+        now = time.time()
+        cached = _docker_apps_cache_get()
+        if cached:
+            items, hidden = cached
+        else:
+            try:
+                items, err, hidden = _dd.list_containers(include_stopped=True)
+            except Exception as e:
+                self._send_json(500, {"success": False, "error": str(e)})
+                return True
+            if err:
+                self._send_json(503, {"success": False, "available": False,
+                                      "error": err, "items": []})
+                return True
+            _docker_apps_cache_set(items, hidden)
         # 标注每个容器是否已被发布到桌面
         published = _dd_published_map()
         for it in items:
@@ -773,6 +837,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"success": False, "error": str(e)})
             return True
         code = 200 if result.get("success") else 400
+        # 🔴 v1.2.30：发布后清缓存 —— 容器状态与「已发布」标记都可能变了
+        _docker_apps_cache_clear()
         self._send_json(code, result)
         return True
     def _handle_docker_desktop_list(self):
@@ -811,6 +877,8 @@ class Handler(BaseHTTPRequestHandler):
                                      "（同名 Docker 容器与数据未受影响）" % pkg)
                                     if ok else (msg or "撤下失败"),
                          "detail": msg})
+        # 🔴 v1.2.30：撤下后清缓存（「已发布」标记会变）
+        _docker_apps_cache_clear()
         return True
 
     # ---------------- 系统清理 ----------------
@@ -973,6 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
                          "failed": failed,
                          "items": res.get("items") or [],
                          "dryRun": dry})
+        # 🔴 v1.2.30：更新入口后清缓存（「已发布」标记会变）
+        _docker_apps_cache_clear()
         return True
 
     def _handle_monitor(self):

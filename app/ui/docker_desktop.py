@@ -815,6 +815,74 @@ def _build_dependents_map(container_data):
     return dependents
 
 
+def _inspect_many(cli, names, timeout=25):
+    """批量 inspect 多个容器，返回 {容器名: inspect 数据}。
+
+    🔴🔴🔴 v1.2.30：**为什么要改批量**（老板实测「打开就加载不出来，要刷新一下」）。
+
+    老实现是**逐个串行** `docker inspect <name>`（每个一个子进程、超时 20s）。
+    实机上容器数 5~10 个，每个 inspect 0.3~3 秒 ⇒ 总耗时 3~25 秒，
+    **逼近甚至超过前端 25 秒超时** ⇒ 卡片一直转圈到超时。
+    而「刷新一下就好」是因为第二次 Docker daemon 已热身（CLI 连接 + 元数据缓存）。
+
+    ⇒ 批量一次传所有名字，只跑 1 个子进程 ⇒ 耗时从 O(N) 降到 O(1) 次往返。
+
+    ⚠️ **安全性不能丢**：老注释说「批量 inspect 一次失败就全盘皆输」。
+    ⇒ 这里做**分级降级**：
+      ① 先批量；解析成功且数量对得上 ⇒ 直接用
+      ② 批量失败 / 结果数量对不上 / 某个名字缺失 ⇒ **逐个补跑**那几个，
+         保证与老行为等价（永远不会因为批量而少显示容器）
+      ③ 逐个也失败 ⇒ 该容器跳过（与老行为一致）
+
+    ⚠️ 批量返回的数组顺序**不保证**与传入顺序一致 ⇒ 用 Name 字段建索引。
+
+    🔴 v1.2.30：**白名单校验**（探针实测抓到）。
+       docker 侧若返回了**没点名**的容器（版本差异 / 中间人代理 / mock），
+       老实现（逐个 inspect）天然只可能拿到点名的容器；
+       改批量后若不做校验，外来容器会混进 result ⇒
+         ① 「缺失判定」失真（以为点名容器都在 ⇒ 不触发逐个补跑）
+         ② 结果字典膨胀，调用方按名字取仍安全，但白白多占了数据
+       ⇒ 阶段一只收**点名**的容器，其余一律丢弃（等价于老行为）。
+    """
+    result = {}
+    names = [n for n in (names or []) if n]
+    if not names:
+        return result
+    want = set(n.lstrip("/") for n in names)
+    # ---- 阶段一：批量 ----
+    try:
+        rc, out, err = _run([cli, "inspect"] + names, timeout=timeout)
+    except Exception:
+        rc, out, err = 1, "", "inspect 调用异常"
+    if rc == 0 and out.strip():
+        try:
+            arr = json.loads(out)
+        except Exception:
+            arr = None
+        if isinstance(arr, list):
+            for data in arr:
+                if not isinstance(data, dict):
+                    continue
+                nm = str(data.get("Name") or "").lstrip("/")
+                if nm and nm in want:
+                    result[nm] = data
+    # ---- 阶段二：补齐缺失的（降级到逐个）----
+    missing = [n for n in names if n.lstrip("/") not in result]
+    for name in missing:
+        rc2, out2, err2 = _run([cli, "inspect", name], timeout=20)
+        if rc2 != 0:
+            continue
+        try:
+            data = json.loads(out2)
+        except Exception:
+            continue
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        if isinstance(data, dict):
+            result[name.lstrip("/")] = data
+    return result
+
+
 def _fill_ports(cli, items):
     """用 docker inspect 补齐端口映射与网络模式。
 
@@ -823,28 +891,21 @@ def _fill_ports(cli, items):
        `HostConfig.PortBindings` 里躺着。两个地方都要读，否则
        「已停止的容器」全部显示为「未暴露端口」而无法发布。
 
-    ⚠️ 逐个按**容器名** inspect（不用 ID 批量）：
-       批量 inspect 一次失败就全盘皆输，且部分 Docker 版本对
-       已停止容器的短 ID 支持不一致 → 按名字最稳。
+    ⚠️ v1.2.30：inspect 改**批量**（见 `_inspect_many` 的说明）——
+       老实现逐个串行，容器一多就逼近前端超时 ⇒ 卡片一直转圈。
 
     🔴 2026-11-29：额外做**辅助组件容器识别**（老板反馈 moontv-kvrocks
        这类「只服务于别人的容器」不该呈现）⇒ 见 `_detect_helper_container`。
     """
-    # ---- 阶段一：逐个 inspect，缓存原始数据 + 建立依赖表 ----
+    # ---- 阶段一：批量 inspect，缓存原始数据 + 建立依赖表 ----
+    names = [it.get("name") for it in items if it.get("name")]
+    inspected = _inspect_many(cli, names, timeout=25)
     cache = []
     for it in items:
         name = it.get("name")
         if not name:
             continue
-        rc, out, err = _run([cli, "inspect", name], timeout=20)
-        if rc != 0:
-            continue
-        try:
-            data = json.loads(out)
-        except Exception:
-            continue
-        if isinstance(data, list):
-            data = data[0] if data else {}
+        data = inspected.get(name.lstrip("/"))
         if not isinstance(data, dict):
             continue
         # 🔴 校验返回的是不是目标容器（批量 inspect 可能回退到别的容器）

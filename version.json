@@ -1,11 +1,11 @@
 {
-  "version": "1.2.29",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.29/fnstyle_1.2.29_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.29/fnstyle_1.2.29_all.fpk",
-  "changelog": "1.2.29：为「系统清理」新增**全选**能力（老板 2026-12-10 提出：「目前有上百个的垃圾结果，但是没有全选，你觉得这合理吗」—— 不合理，上百项要一条条勾是在惩罚用户）。设计要点：① 工具条三个元素——「全选本类安全项」复选框 + 「已选 X / Y 项」实时计数 + 「全选全部安全项（N）」跨分类按钮；② ★★ 全选**只勾 safe 项，绝不自动勾 caution 项**——服务端铁律是「caution 必须人工确认、删除不可撤销」，实机 937 项里 914 项是 caution（多为悬空数据卷，卷内可能有数据）⇒ 若全选无脑全勾，用户点一次确认就永久删掉 880+ 个卷 ⇒ 比没有全选更危险；③ 三级作用域：「全选本类安全项」= 当前分类 safe；「全选全部安全项」= 跨分类全部 safe；取消时只清当前分类、不动别的分类；④ 复选框三态由 renderBulk() 从勾选状态**反向派生**（不是独立状态），空集合一律返回 false（不能恒真）；⑤ 头部原「取消全选」按钮改名「清空勾选」（它清的是所有勾选、含 caution），工具条内按钮为「取消全选安全项」（只清 safe）；⑥ 当前分类已包含全部 safe 项时**隐藏**全局按钮，避免两个同义按钮并排让用户困惑。本次新增行为级探针 verify/cleanup_select_all_harness.js（Node + 最小 DOM 桩加载**真实的** cleanup.js，9 组 27 项断言，含 4 处「全选后 caution 项仍全部未勾」的安全关键断言）；verify/probe_cleanup_module.py 由 86 项扩到 123 项（新增 [M] 段：行为级 harness 接入 + 10 条静态断言）。探针 27/27 与 123/123 全绿。",
-  "sha256": "56f84e3a4f11b770bbe9e0b7a395a922dd62fabb9a2b72a718e9cf3f994c3343",
-  "md5": "f3c4c5cc5fbcf45c0f0ab6782a8b0ffa",
-  "size": 1706464,
-  "releaseDate": "2026-12-10T06:50:27Z",
-  "publishedAt": "2026-12-10T06:50:27Z"
+  "version": "1.2.30",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.30/fnstyle_1.2.30_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.30/fnstyle_1.2.30_all.fpk",
+  "changelog": "1.2.30：修复「Docker 应用发布桌面」卡片**经常加载不出来、要刷新一下才行**的问题（老板 2026-12-10 实测反馈：「很多时候打开都加载不出来，需要刷新一下才行，看看是否需要优化」）。★ 根因（已量化，见 verify/probe_docker_backend_cost.py）：/api/docker/apps 底层要跑 `docker ps` + **N 次串行 `docker inspect`**（每个一个子进程、超时 20s）+ 一次 psql，实机容器 5~10 个 ⇒ 总耗时 3~23 秒，**逼近甚至超过前端 25 秒超时线** ⇒ 卡片一直转圈到超时；而「刷新一下就好」是因为第二次 Docker daemon 已热身（CLI 连接 + 元数据缓存）。⇒ 本版做**三件套**：① 【后端】`docker_desktop._inspect_many()` —— inspect 改**批量**（一次传所有容器名，只跑 1 个子进程），耗时从 O(N) 降到 O(1) 次往返；实测 8 容器场景 **3.51s → 1.30s（快 2.7 倍）**。⚠️ 老代码注释顾虑的「批量一次失败就全盘皆输」已用**分级降级**解决：批量失败 / 数量对不上 / 某个名字缺失 ⇒ **逐个补跑那几个** ⇒ 永远不会因为批量而少显示容器；且阶段一做**名字白名单校验**（docker 侧若返回了没点名的容器，一律丢弃，等价于老行为）。② 【后端】`fnstyle_server` 加**短 TTL 缓存（5 秒）**，只存采集结果（items/hidden）；⚠️「是否已发布」与「外网 URL」**每次实时算** —— 它们在发布/撤下后会变，缓存会导致按钮状态不对（规则：可配置项不做常量快照）；publish / unpublish / refresh 三个写操作后**清缓存**。③ 【前端】`docker-desktop.js` 补三样，让「慢」与「坏」在 UI 上可区分：加载中状态行显示**已用秒数**（「正在读取 Docker 应用列表…（已用 N 秒）」，用户知道它在跑不是死了）；失败后**自动重试 2 次**（间隔递增 1.2s / 2.4s，覆盖 Docker daemon 抖动）；最终失败态给一个**「重试」按钮**（不用用户去顶部找「刷新列表」）；★ 关键修复：失败后把 `loaded` 复位 —— 否则用户离开「系统工具」标签再回来时 ensure() 不会重新加载（loaded=true ⇒ 直接跳过）⇒ 页面一直停在失败态、必须手动点刷新，**这正是老板说的「要刷新一下才行」**。本次新增三个正式探针：verify/probe_docker_load_perf.py（行为级 32 项：批量优先 / 批量失败降级逐个 / 数量对不上补跑 / 顺序不保证仍按 Name 对上 / 外来容器被丢弃 / TTL 命中不重跑 / 过期重采集 / 三处写操作清缓存 / published 与 externalUrl 不进缓存）；verify/probe_docker_backend_cost.py（耗时 A/B 对比 6 项：批量 vs 逐个同条件比耗，并做**变异测试**确认能把「批量退化回逐个」抓住）；verify/probe_docker_load_ui.py（浏览器级 16 项：已用秒数 / 自动重试次数 / 重试按钮 / 失败后 loaded 复位 ⇒ 切标签能自动重载 / 成功路径不受影响）。三探针 54/54 全绿，全量回归 53/53 通过。",
+  "sha256": "067719402fe0f4508b9671655e58e4839f8fd204e2b04bbbb6e7f7e73c688082",
+  "md5": "46f629b5fda49d95ac9d7cdbe4ac0d17",
+  "size": 1709840,
+  "releaseDate": "2026-12-10T11:17:20Z",
+  "publishedAt": "2026-12-10T11:17:20Z"
 }

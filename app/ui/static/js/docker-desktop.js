@@ -314,6 +314,61 @@
     if (el) el.textContent = text;
   }
 
+  /* 🔴🔴🔴 v1.2.30：加载中的**进度反馈 + 自动重试**。
+
+     老板实测（2026-12-10）：「很多时候打开都加载不出来，需要刷新一下才行」。
+
+     已定位的根因（后端侧已修，见 docker_desktop._inspect_many 与
+     fnstyle_server 的短 TTL 缓存）：/api/docker/apps 要跑 `docker ps` +
+     N 次 docker inspect + 一次 psql，实机耗时 3~25 秒。
+
+     ⇒ 前端侧补三样，让「慢」与「坏」在 UI 上可区分：
+       ① 加载中显示**已用秒数**（用户知道它在跑，不是死了）
+       ② 失败后**自动重试 2 次**（间隔递增，覆盖 Docker daemon 抖动）
+       ③ 失败态给一个**「重试」按钮**（不用用户去顶部找「刷新列表」）
+     */
+  var LOAD_RETRY_MAX = 2;          /* 自动重试次数（不含首次） */
+  var LOAD_RETRY_BASE = 1200;      /* 首次重试间隔 ms（后续翻倍） */
+  var loadTimer = null;            /* 进度计时器句柄 */
+  var loadStartedAt = 0;           /* 本次加载开始时刻 */
+  var loadAttempt = 0;             /* 第几次尝试（0 = 首次） */
+
+  function stopLoadTicker() {
+    if (loadTimer) { clearInterval(loadTimer); loadTimer = null; }
+  }
+
+  function startLoadTicker() {
+    stopLoadTicker();
+    loadStartedAt = Date.now();
+    loadTimer = setInterval(function () {
+      var el = $('#dockerStatusLine');
+      if (!el) { stopLoadTicker(); return; }
+      var sec = Math.floor((Date.now() - loadStartedAt) / 1000);
+      var base = '正在读取 Docker 应用列表…';
+      if (loadAttempt > 0) base = '正在重试读取 Docker 应用列表…';
+      el.textContent = base + '（已用 ' + sec + ' 秒）';
+    }, 1000);
+  }
+
+  function renderLoadError(msg, canRetry) {
+    var box = $('#dockerAppList');
+    if (!box) return;
+    box.innerHTML = '<div class="empty err"><span class="ic">⚠️</span>' +
+      esc(msg) + '<br><span class="dim">请确认 Docker 服务已启动</span>' +
+      (canRetry
+        ? '<br><button type="button" class="btn sm" id="btnDockerRetry" ' +
+          'style="margin-top:10px">重试</button>'
+        : '') +
+      '</div>';
+    var btn = $('#btnDockerRetry');
+    if (btn) {
+      btn.addEventListener('click', function () {
+        loadAttempt = 0;
+        load();
+      });
+    }
+  }
+
   function load() {
     /* ⚠️🔴 v1.1.95 修复「发布成功但列表不刷新」：
        原来的守卫是 `if (loading) return;` —— 发布成功后会 setTimeout(load,1200)
@@ -326,22 +381,41 @@
     if (loading) { loadPending = true; return; }
     loading = true;
     loadPending = false;
-    setStatus('正在读取 Docker 应用列表…');
+    startLoadTicker();
     var box = $('#dockerAppList');
     if (box && !box.querySelector('.docker-item')) {
-      box.innerHTML = '<div class="loading"><span class="spin"></span> 正在读取 Docker 应用列表…</div>';
+      box.innerHTML = '<div class="loading"><span class="spin"></span> ' +
+        '正在读取 Docker 应用列表…</div>';
     }
     api('api/docker/apps', { timeout: 25000 }).then(function (r) {
       loading = false;
+      stopLoadTicker();
       if (!r || r.success === false) {
         var msg = (r && (r.error || r.message)) || '读取失败';
-        setStatus('读取失败：' + msg);
-        if (box) {
-          box.innerHTML = '<div class="empty err"><span class="ic">⚠️</span>' +
-            esc(msg) + '<br><span class="dim">请确认 Docker 服务已启动</span></div>';
+        /* 🔴 v1.2.30：自动重试。Docker daemon 偶发卡住时，
+           第二次往往就成功了（daemon 已热身）—— 这正是老板说的
+           「刷新一下才行」⇒ 干脆由程序自动做这件事。 */
+        if (loadAttempt < LOAD_RETRY_MAX) {
+          loadAttempt++;
+          var wait = LOAD_RETRY_BASE * loadAttempt;
+          setStatus('读取失败：' + msg + '（' + wait / 1000 + ' 秒后自动重试）');
+          if (box) {
+            box.innerHTML = '<div class="loading"><span class="spin"></span> ' +
+              esc(msg) + '，正在自动重试…</div>';
+          }
+          setTimeout(load, wait);
+          return;
         }
+        setStatus('读取失败：' + msg);
+        renderLoadError(msg, true);
+        /* 🔴 v1.2.30：失败后把 loaded 复位 ——
+           否则用户离开「系统工具」标签再回来时 ensure() 不会重新加载
+           （loaded=true ⇒ 直接跳过）⇒ 页面一直停在失败态，
+           必须手动点「刷新列表」。这正是老板说的「要刷新一下才行」。 */
+        loaded = false;
         return;
       }
+      loadAttempt = 0;
       var items = r.items || [];
       var running = 0;
       items.forEach(function (i) { if (i.state === 'running') running++; });
@@ -359,7 +433,18 @@
       if (loadPending) { loadPending = false; setTimeout(load, 0); }
     }).catch(function (e) {
       loading = false;
-      setStatus('读取失败：' + (e && e.message ? e.message : e));
+      stopLoadTicker();
+      var msg = (e && e.message ? e.message : e);
+      if (loadAttempt < LOAD_RETRY_MAX) {
+        loadAttempt++;
+        var wait2 = LOAD_RETRY_BASE * loadAttempt;
+        setStatus('读取失败：' + msg + '（' + wait2 / 1000 + ' 秒后自动重试）');
+        setTimeout(load, wait2);
+        return;
+      }
+      setStatus('读取失败：' + msg);
+      renderLoadError(msg, true);
+      loaded = false;
       if (loadPending) { loadPending = false; setTimeout(load, 0); }
     });
   }
