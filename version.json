@@ -1,9 +1,9 @@
 {
-  "version": "1.2.24",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.24/fnstyle_1.2.24_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.24/fnstyle_1.2.24_all.fpk",
-  "changelog": "1.2.24：修复「系统清理」卡片在 fnOS 实机上暴露的两处误判（2026-12-10 部署验证发现）。① ai_probe_dir 改为命名白名单判定 —— 原实现把 fnOS 自己的 /vol1|2|3/1000/.@#local 判成 safe 且默认勾选 ⇒ 一勾就删系统目录；现只认 .nas-probe / .fnprobe / .workbuddy-probe / .probe* 等探针命名，并新增 FNOS_RESERVED_HIDDEN 黑名单在 is_protected() 与 _path_allowed() 两处双层拦截。② sys_log_old / sys_var_log_old 新增排除符号链接（/var/log/README）与 0 字节占位文件（/var/log/samba/log.rpcd_* 共 12 个）。③ 探针由 54 项扩到 66 项，全量回归 53/53 零回归。",
-  "sha256": "3f398fc88e05cca3739695391d38980bc92bb9fbf9450020b09ee1897f5a1050",
-  "md5": "528dbf7daf9deedced01f6c20b1b3cda",
-  "size": 1701517
+  "version": "1.2.25",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.25/fnstyle_1.2.25_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.25/fnstyle_1.2.25_all.fpk",
+  "changelog": "1.2.25：修复「系统清理」卡片 Docker 悬空镜像漏扫（2026-12-10 实机部署验证发现）。① 扫描逻辑从 `docker images -f dangling=true` 改为 `docker images -a --no-trunc` 全量列举后减去「被任意容器引用」的镜像 —— dangling=true 的语义是「<none>:<none>」，**有 tag 但无容器使用的孤儿镜像完全扫不到**；实测样本 postgres:15（462MB、Containers=0）在旧逻辑下页面上完全不出现。② 判定「被引用」必须用 `docker ps -a`（含已停止容器）——已停止容器仍引用镜像，删镜像会导致该容器无法启动。③ 探针 verify/probe_cleanup_module.py 由 66 项扩到 72 项（新增 [K] Docker 孤儿镜像识别回归，用假 docker CLI 复现实机输出），全量回归 53/53 零回归。",
+  "sha256": "5e82f0e7931822348f326a0e4100f8c5df2c2e115aa2d128676ed14645e3ba81",
+  "md5": "0339e6c5c7b3896692a26479bcb33da8",
+  "size": 1702038
 }

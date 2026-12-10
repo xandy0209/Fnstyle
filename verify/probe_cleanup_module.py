@@ -405,6 +405,80 @@ def main():
               data["clean_default_mode"] == "conservative",
               data["clean_default_mode"])
         check("未知字段被丢弃", "unknown_field" not in data, list(data))
+
+        # ---------------------------------------------------------------
+        # [K] Docker 悬空镜像：孤儿镜像（有 tag 但无容器使用）必须能命中
+        #
+        # ⚠️ 实机事故（2026-12-10）：老实现用 `docker images -f dangling=true`
+        #    ⇒ dangling=true 语义是「<none>:<none>」
+        #    ⇒ **有 tag 但无容器使用的镜像扫不到**
+        #    实测样本 postgres:15（462MB, Containers=0）⇒ 页面上根本不出现。
+        # ⇒ 这里用假 docker CLI 复现该场景。
+        # ---------------------------------------------------------------
+        section("[K] Docker 孤儿镜像识别（实机事故回归）")
+
+        fake_bin = mkd("fakebin")
+        fake_docker = os.path.join(fake_bin, "docker")
+        # 模拟实测输出：
+        #   6 个镜像，其中 postgres:15 无任何容器引用（孤儿）
+        #   lunatv / kvrocks 等被业务容器引用
+        images_out = (
+            "sha256:bdd6fd4d1bd3e1745aeb2662c738cc2a139a1b62ebb95c9fa3580520d491c93b\tmadrays/trackferry\tlatest\t24.2MB\n"
+            "sha256:fa54b64892b3a17304dc9036b6fe2a47b4ecec5ac5170a6ce9b3405fc1d447d6\tpostgres\t15\t462MB\n"
+            "sha256:be3a58307e4eee03012bf915c432bc85f2e9ac555b9520584a265d5ebd0e5333\topenlistteam/openlist\tlatest\t189MB\n"
+            "sha256:15f589bb3163e2ce4e4f17865667933762b817c0aeae62ee4ff0456944ef6c02\tghcr.io/szemeng76/lunatv\tlatest\t296MB\n"
+            "sha256:2b7ba0e441f721d7ea7cd83a5a225390549ef97b3e0943e71a5b8107ad5ab544\tapache/kvrocks\tlatest\t162MB\n"
+            "sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\t<none>\t<none>\t12MB\n"
+        )
+        ps_out = (
+            "madrays/trackferry:latest\n"
+            "openlistteam/openlist:latest\n"
+            "ghcr.io/szemeng76/lunatv:latest\n"
+            "apache/kvrocks:latest\n"
+        )
+        with open(fake_docker, "w") as f:
+            f.write(
+                "#!/bin/bash\n"
+                'if [ "$1" = "images" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
+                'if [ "$1" = "ps" ]; then cat <<\'EOF\'\n%sEOF\nexit 0; fi\n'
+                'if [ "$1" = "volume" ]; then exit 0; fi\n'
+                'if [ "$1" = "system" ]; then echo "Build Cache  0  0  0B  0B"; exit 0; fi\n'
+                'if [ "$1" = "version" ]; then echo "28.5.2"; exit 0; fi\n'
+                "exit 0\n" % (images_out, ps_out)
+            )
+        os.chmod(fake_docker, 0o755)
+
+        orig_docker_cli = C.docker_cli
+        orig_run_cmd = C.run_cmd
+        try:
+            C.docker_cli = lambda: fake_docker
+            # run_cmd 走真实 subprocess，脚本已 mock 好输出
+            C.run_cmd = orig_run_cmd
+            items = C.scan_docker()
+        finally:
+            C.docker_cli = orig_docker_cli
+            C.run_cmd = orig_run_cmd
+
+        by_img = {}
+        for it in items:
+            if it["kind"] == "docker_dangling_image":
+                by_img[it["path"]] = it
+        # postgres:15 无容器引用 ⇒ 必须命中
+        check("孤儿镜像 postgres:15 被识别为悬空镜像",
+              "image:fa54b64892b3" in by_img, list(by_img))
+        # 被容器引用的镜像 ⇒ 不能命中
+        check("被容器引用的 trackferry 不算悬空",
+              not any("bdd6fd4d1bd3" in p for p in by_img), list(by_img))
+        check("被容器引用的 lunatv 不算悬空",
+              not any("15f589bb3163" in p for p in by_img), list(by_img))
+        check("被容器引用的 kvrocks 不算悬空",
+              not any("2b7ba0e441f7" in p for p in by_img), list(by_img))
+        # 无 tag 的悬空层镜像 ⇒ 也必须命中
+        check("无 tag 悬空层镜像被识别",
+              "image:deadbeefdead" in by_img, list(by_img))
+        check("悬空镜像项均为 safe 且默认勾选",
+              all(by_img[p]["risk"] == "safe" for p in by_img), by_img)
+
     finally:
         shutil.rmtree(VOL, ignore_errors=True)
 

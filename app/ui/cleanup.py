@@ -653,22 +653,62 @@ def scan_docker():
     if not ok:
         return items
 
-    # --- 悬空镜像（dangling=true）---
-    rc, out, _ = run_cmd([docker_cli(), "images", "-f", "dangling=true",
-                          "--format", "{{.ID}}\t{{.Repository}}:{{.Tag}}\t{{.Size}}"], timeout=20)
+    # --- 悬空镜像 ---
+    #
+    # ⚠️⚠️ 实机教训（2026-12-10）：**不能只用 `docker images -f dangling=true`**。
+    #    dangling=true 的语义是「<none>:<none>」⇒ **有 tag 但没有任何容器使用的镜像
+    #    完全不会被命中**（实测加 `-a` 也一样返回空）。
+    #    实测样本：`postgres:15`（462MB，Containers=0，业务容器无一使用）
+    #      ⇒ 老实现扫不到它 ⇒ 462MB 悬空镜像在页面上根本不出现。
+    #
+    # ⇒ 改成：取全量镜像（`images -a --no-trunc`），减去「被任意容器引用」的镜像。
+    #
+    # ⚠️ 判定「被容器引用」必须用 `docker ps -a`（**含已停止容器**）——
+    #    已停止容器仍引用着镜像，删了镜像会导致该容器无法启动。
+    #    `ps` 的 `{{.Image}}` 列直接给 `repo:tag`（或 `sha256:...`）⇒ 可直接比对。
+    used_refs = set()
+    rc_u, out_u, _ = run_cmd([docker_cli(), "ps", "-a", "--format",
+                              "{{.Image}}"], timeout=15)
+    if rc_u == 0:
+        for line in out_u.splitlines():
+            ref = line.strip()
+            if ref:
+                used_refs.add(ref)
+
+    seen_img = set()
+    rc, out, _ = run_cmd([docker_cli(), "images", "-a", "--no-trunc",
+                          "--format", "{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Size}}"],
+                         timeout=25)
     if rc == 0:
         for line in out.splitlines():
             parts = line.split("\t")
-            if len(parts) < 3:
+            if len(parts) < 4:
                 continue
-            iid, repo, size = parts[0], parts[1], parts[2]
+            iid, repo, tag, size = parts[0], parts[1], parts[2], parts[3]
+            # iid 形如 sha256:<64hex> ⇒ 取 12 位短 ID（docker rmi 认）
+            short = iid.split(":")[-1][:12]
+            if not re.match(r"^[a-z0-9]{6,64}$", short):
+                continue
+            repo_full = "%s:%s" % (repo, tag)
+            is_dangling = (repo == "<none>" or tag == "<none>")
+            if not is_dangling:
+                # 有 tag：只有**没有任何容器引用**它才算孤儿镜像
+                if repo_full in used_refs:
+                    continue
+                if iid in used_refs:
+                    continue
+            # 同一镜像多个 tag ⇒ 按 image ID 去重（删一次即全删）
+            if short in seen_img:
+                continue
+            seen_img.add(short)
             sz = _parse_docker_size(size)
             items.append(_mk_item(
-                "docker_dangling_image", "image:%s" % iid,
-                "悬空镜像 · %s" % (repo if repo != "<none>:<none>" else iid[:12]),
+                "docker_dangling_image", "image:%s" % short,
+                "悬空镜像 · %s" % (short if is_dangling else repo_full),
                 sz, "safe",
-                note="无标签且未被任何容器使用的镜像",
-                detail="镜像 ID %s" % iid,
+                note=("无标签的悬空层镜像" if is_dangling
+                      else "有标签但没有任何容器使用（孤儿镜像）"),
+                detail="镜像 ID %s" % short,
             ))
 
     # --- 悬空数据卷 ---

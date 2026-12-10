@@ -26,12 +26,26 @@ DB_CID="fnst_dbq"
 # ---------------------------------------------------------------------------
 # nas_db_query —— 在 NAS 上查 appcenter 库（实机取证用）
 #
-# ⚠️ 为什么必须借容器：宿主只有 appcenter-cli 的 unix socket 通道，
-#    没有 psql；appcenter 的 postgres 库文件在容器内才可见。
+# ⚠️ 为什么必须借容器：宿主没有 psql；appcenter 的 PG socket 在 /var/run/postgresql，
+#    容器里只挂得到 /hostvar/run/postgresql。
 # ⚠️ 挂载矩阵必须**同名路径**（/vol1:/vol1 等），否则应用装不上（规则 92.16）。
 # ⚠️ 容器镜像用 NAS 上已有的 postgres:15（amd64 + glibc 2.36 + psql）。
 #    ⚠️⚠️ 绝不要设 LD_LIBRARY_PATH 指向宿主 /hostusr/lib —— 宿主 glibc 2.38
 #       > 容器 2.36 ⇒ 报 GLIBC_2.38 not found。
+#
+# ★★ 实机定案的连接参数（2026-12-10 突破，之前的 `127.0.0.1` / `-U trim` 都是错的）：
+#   -h /hostvar/run/postgresql   ← 宿主 PG 的 unix socket 目录（**不是** 127.0.0.1）
+#                                （容器内 127.0.0.1 是容器自己；宿主 PG 也没监听 TCP
+#                                  ⇒ `172.17.0.1:5432` Connection refused）
+#   -U postgres                  ← 用户名是 postgres，不是 trim
+#   密码为空                     ← pg_hba 允许本地 socket trust
+#   ⚠️ 必须 `exec </dev/null` + `timeout` ⇒ 否则 psql 会等密码输入**挂起**。
+#
+# ★★ 表结构（appcenter 库）：
+#   app(id, app_name, version, status, ...)
+#   app_service(app_id, service_name, type, url, ...)   ← **用 app_id 关联 app.id**
+#   app_open(app_id, open_type, content)                 ← 桌面入口形态
+#   ⚠️ **没有 `entry` 表**（前序记忆里的 trim_sac.entry 在本库不存在）
 # ---------------------------------------------------------------------------
 nas_db_query() {
   local sql="$1"
@@ -39,15 +53,16 @@ nas_db_query() {
   enc=$(printf '%s' "$sql" | base64 | tr -d '\n')
   # ⚠️ --cmd 按空格 split ⇒ SQL 不能直接塞进 --cmd，先落成脚本再执行。
   # ⚠️ 必须**先上传脚本再建容器**（容器启动时脚本就得在）。
-  printf '#!/bin/bash\npsql -h 127.0.0.1 -U trim -d appcenter -At -F"|" -c "$(echo %s | base64 -d)"\n' "$enc" \
+  # ⚠️ --overwrite 用 **replace**：用 rename 会另存成 *_1.sh，旧文件仍在生效 ⇒ 假结果。
+  printf '#!/bin/bash\nexport PGPASSWORD=""\nexec </dev/null\ntimeout 20 psql -h /hostvar/run/postgresql -U postgres -d appcenter -At -F"|" -c "$(echo %s | base64 -d)" </dev/null 2>&1\n' "$enc" \
     > /tmp/fnst_dbq.sh
-  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_dbq.sh --overwrite rename --yes >/dev/null 2>&1
+  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_dbq.sh --overwrite replace --yes >/dev/null 2>&1
   "$CLI" docker container rm "$DB_CID" --yes >/dev/null 2>&1
   "$CLI" docker container create \
     --image postgres:15 --name "$DB_CID" \
     --mount /vol1:/hostvol --mount /vol1:/vol1 \
     --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
-    --cmd bash --cmd /hostvol/1000/.nas-probe/fnst_dbq.sh \
+    --cmd "/bin/bash /hostvol/1000/.nas-probe/fnst_dbq.sh" \
     --start --yes >/dev/null 2>&1
   sleep 4
   local out
@@ -118,29 +133,43 @@ echo "  ⚠️ 卸载会重置桌面布局（fnOS 行为）⇒ 老板请先记�
 # ---------- 4. 安装 ----------
 echo ""
 echo "── [4/8] 安装 v${VERSION} ──"
-"$CLI" file upload "$PROBE_DIR" "$FPK" --overwrite rename --yes 2>&1 | tail -2
+# ⚠️ $PROBE_DIR 必须是**宿主真实路径**（/vol1/1000/.nas-probe）——
+#    appcenter-cli 把路径原样交给宿主服务，宿主看不见容器里的 /hostvol/...。
+# ⚠️ --overwrite 用 replace（rename 在同名时会另存 *_1.fpk，导致 REMOTE_FPK 指向不存在的文件）。
+"$CLI" file upload "$PROBE_DIR" "$FPK" --overwrite replace --yes 2>&1 | tail -2
 REMOTE_FPK="$PROBE_DIR/$(basename "$FPK")"
 
-# ⚠️⚠️⚠️ 轮询失败 ≠ 安装失败（2026-12-10 实机定案）
+# ⚠️⚠️⚠️ 18000/10900 有**两个独立失败源**（2026-12-10 实机定案，勿混淆）
 #
-#   `app install-fpk` 的**状态轮询**会调 POST /app-center/v1/install/status，
-#   该接口内部 GetCloudDetail 需访问 fnOS 云商店拉应用详情。
-#   这台 NAS 对该云端路径返回 `error status code: -6`
-#   ⇒ CLI 报 code:10900 / appcenter-cli 报 code:18000
-#   ⇒ **但安装请求本身早已成功落地**。
+#   【失败源 A：轮询误报】
+#     `app install-fpk` 的**状态轮询**会调 POST /app-center/v1/install/status，
+#     该接口内部 GetCloudDetail 需访问 fnOS 云商店拉应用详情。
+#     这台 NAS 对该云端路径返回 `error status code: -6`
+#     ⇒ CLI 报 code:10900 / appcenter-cli 报 code:18000
+#     ⇒ **此时安装其实已成功落地**。
+#     实机证据：appcenter-cli install-fpk（不走云端轮询）→ 成功，
+#     `app` 表出现 213|fnstyle|1.2.23|running；
+#     同一 reqid 的 info.log 有完整成功链：
+#       install app → manual package installation authorized → install_start
+#       → success → install_success → start app → already running
 #
-#   实机证据：appcenter-cli install-fpk（不走云端轮询）→ 成功，
-#   `app` 表出现 213|fnstyle|1.2.23|running；
-#   同一 reqid 的 info.log 有完整成功链：
-#     install app → manual package installation authorized → install_start
-#     → success → install_success → start app → already running
+#   【失败源 B：路径错误 —— 这才是真失败】
+#     appcenter-cli 把 `--remote-path` 的路径**原样**交给宿主上的 appcenter 服务。
+#     宿主上看不见容器里的 `/hostvol/...` ⇒ 上传不落地 ⇒ **真实安装失败**。
+#     现场证据：`/vol1/appcenter-downloads/` 留下 4 个 **size=0 的空 `upload-*-tpk` 目录**。
+#     ⇒ 容器内也必须用**宿主真实路径** `/vol1/1000/...`，不能用 `/hostvol/1000/...`。
 #
-#   ⇒ 这里**不以轮询结果下结论**，改为提交后查 CLI + DB 三表确认。
+#   ⇒ 这里**不以轮询结果下结论**，改为提交后查 CLI + DB 三表确认；
+#     且上传/安装路径一律用 `/vol1/...`。
 INSTALL_OUT=$("$CLI" app install-fpk --remote-path "$REMOTE_FPK" --yes 2>&1)
 echo "$INSTALL_OUT" | tail -8
 if echo "$INSTALL_OUT" | grep -qE 'code:? *(10900|18000)'; then
-  echo "  ⚠️ 轮询报错（10900/18000）—— 按已定案：这是**云商店轮询失败**的误报，"
-  echo "     安装可能已成功 ⇒ 继续用 CLI + DB 三表确认（见第 5 步），不要在此判失败。"
+  echo "  ⚠️ 轮询报错（10900/18000）—— 分两种情况："
+  echo "     A) 云商店轮询失败（GetCloudDetail -6）⇒ 安装**可能已成功**"
+  echo "     B) 路径用错（宿主看不见 /hostvol/...）⇒ 真实失败"
+  echo "     ⇒ 两者无法从退出码区分 ⇒ 必须用 CLI + DB 三表确认（见第 5 步），不要在此判失败。"
+  echo "     ⇒ 若确认失败，检查 appcenter-downloads/ 下是否留下 size=0 的空 upload-* 目录："
+  echo "        有 ⇒ 失败源 B ⇒ 改用宿主真实路径 /vol1/1000/... 重来。"
 fi
 
 # ---------- 5. 确认 running（精确判定，不看轮询） ----------
@@ -170,8 +199,10 @@ for shell in fnstyle-dk-pansouweb fnstyle-dk-trackferry fnstyle-dk-lunatv-core f
   S=$(nas_db_query "SELECT app_name, version, status FROM app WHERE app_name='$shell';")
   echo "    $S"
 done
-echo "  entry 表 open_type（壳应为 url，主应用应为 iframe）："
-nas_db_query "SELECT e.app_name, e.service_name, e.open_type FROM trim_sac.entry e JOIN app a ON a.app_name=e.app_name WHERE e.app_name LIKE 'fnstyle%';"
+echo "  桌面入口形态（app_service.type：主应用 iframe / 壳 url）："
+nas_db_query "SELECT a.app_name, s.service_name, s.type FROM app a JOIN app_service s ON s.app_id=a.id WHERE a.app_name LIKE 'fnstyle%' ORDER BY a.app_name, s.service_name;"
+echo "  桌面入口 open_type（app_open 表）："
+nas_db_query "SELECT a.app_name, o.open_type FROM app a JOIN app_open o ON o.app_id=a.id WHERE a.app_name LIKE 'fnstyle%' ORDER BY a.app_name;"
 
 # ---------- 6. 实机取证 ----------
 echo ""
@@ -190,14 +221,18 @@ echo "  ② /api/version（**最权威** —— 应用自己报的版本）："
 #    容器内访问宿主用 docker0 网关 172.17.0.1。
 api_get() {
   local path="$1"
-  printf '#!/bin/bash\nexec3<>/dev/tcp/172.17.0.1/9910\nprintf "GET %s HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n" >&3\ntimeout 10 head -c 4000 <&3\n' "$path" > /tmp/fnst_api.sh
-  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_api.sh --overwrite rename --yes >/dev/null 2>&1
+  # ⚠️⚠️ `exec3<>` **必须写成 `exec 3<>`（带空格）** ⇒ 无空格时 bash 报
+  #    `exec3: command not found` / `3: Bad file descriptor`。
+  # ⚠️ 整个块要用 `{ ... } 2>&1` 包住并落 .part 再 mv（runner 只认最终名）。
+  # ⚠️ --overwrite 用 replace（rename 会另存副本，旧文件仍在生效 ⇒ 假结果）。
+  printf '#!/bin/bash\n{\nexec 3<>/dev/tcp/172.17.0.1/9910\nprintf "GET %s HTTP/1.0\\r\\nHost: 127.0.0.1\\r\\nConnection: close\\r\\n\\r\\n" >&3\ntimeout 10 head -c 4000 <&3\n} 2>&1\n' "$path" > /tmp/fnst_api.sh
+  "$CLI" file upload "$PROBE_DIR" /tmp/fnst_api.sh --overwrite replace --yes >/dev/null 2>&1
   "$CLI" docker container rm fnst_api --yes >/dev/null 2>&1
   "$CLI" docker container create \
     --image postgres:15 --name fnst_api \
     --mount /vol1:/hostvol --mount /vol1:/vol1 \
     --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
-    --cmd bash --cmd /hostvol/1000/.nas-probe/fnst_api.sh \
+    --cmd "/bin/bash /hostvol/1000/.nas-probe/fnst_api.sh" \
     --start --yes >/dev/null 2>&1
   sleep 4
   "$CLI" docker container logs fnst_api 2>&1 | tr -d '\r'
@@ -271,16 +306,33 @@ if [ "$CONFIRMED" != "1" ]; then
   echo ""
   echo "── [8/8] 失败诊断 ──"
   echo "  ⚠️ 安装未确认成功。按已定案的排查顺序："
-  echo "   ① 轮询报 10900/18000 = **云商店轮询失败**（GetCloudDetail error -6）"
-  echo "      ⇒ 不是安装失败；用 appcenter-cli install-fpk（不走云端）重试："
+  echo "   ① 先分清 10900/18000 属于哪个失败源（两者退出码一样，无法区分）："
+  echo "      A) **云商店轮询失败**（GetCloudDetail error -6）⇒ 安装其实成功了"
+  echo "      B) **路径用错**（宿主看不见容器里的 /hostvol/...）⇒ 真实失败"
+  echo "      判据：看 /vol1/appcenter-downloads/ 有没有留下 **size=0 的空 upload-* 目录**"
+  echo "            ⇒ 有 ⇒ 失败源 B ⇒ 改用宿主真实路径 /vol1/1000/... 重来"
+  echo "   ② 用 appcenter-cli 直装（不走云端轮询），**路径必须是宿主真实路径**："
   echo "        $CLI docker container create --image postgres:15 --name x \\"
   echo "          --mount /vol1:/hostvol --mount /vol1:/vol1 --mount /usr:/hostusr \\"
-  echo "          --mount /run:/run --mount /var:/hostvar --cmd bash --cmd <脚本> --start"
-  echo "   ② appcenter info.log 成功链（reqid 相同的行）："
+  echo "          --mount /run:/run --mount /var:/hostvar \\"
+  echo "          --cmd \"/bin/bash /hostvol/1000/.nas-probe/<脚本>\" --start"
+  echo "      脚本里调：/hostusr/trim/bin/appcenter-cli install-fpk /vol1/1000/.../x.fpk -v 1"
+  echo "      ⚠️⚠️ 路径写 /hostvol/1000/... ⇒ 宿主看不见 ⇒ 上传不落地 ⇒ 真实失败（务必写 /vol1/...）"
+  echo "   ③ appcenter 日志成功链（**路径是 /var/log/trim_app_center/info.log**，不是 /var/log/appcenter/）："
   echo "      install app → manual package installation authorized → install_start"
   echo "      → success → install_success → start app → already running"
-  echo "   ③ app_package 表与 appcenter-downloads 目录是否有残留（清掉再试）"
-  echo "   ④ fnOS 是否在外网（云商店可达）；内网时 GetCloudDetail 必失败"
+  echo "      只有 'install app' 一行、无 install_start ⇒ 真实失败"
+  echo "   ④ fpk **不支持覆盖安装**（code 10236 / app already installed）⇒ 必须先卸载再装"
+  echo "   ⑤ fnOS 是否在外网（云商店可达）；内网时 GetCloudDetail 必失败（失败源 A）"
+  echo ""
+  echo "   ★ 取证通道（已实机验证可用）："
+  echo "     $CLI docker container create --image postgres:15 --name fnst_dbq \\"
+  echo "       --mount /vol1:/hostvol --mount /vol1:/vol1 --mount /usr:/hostusr \\"
+  echo "       --mount /run:/run --mount /var:/hostvar \\"
+  echo "       --cmd \"/bin/bash /hostvol/1000/.nas-probe/<脚本>\" --start"
+  echo "     脚本内容：export PGPASSWORD=\"\"; exec </dev/null; timeout 20 \\"
+  echo "       psql -h /hostvar/run/postgresql -U postgres -d appcenter -At -F\"|\" \\"
+  echo "       -c \"<SQL>\" </dev/null"
 fi
 
 echo ""

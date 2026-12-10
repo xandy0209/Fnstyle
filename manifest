@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.24
+version             = 1.2.25
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.24：修复「系统清理」卡片在 fnOS 实机上暴露的两处误判（2026-12-10 部署验证发现）。① ai_probe_dir（助手探针临时目录）改为**命名白名单**判定 —— 原实现是「凡 /volN/<用户>/ 下以 . 开头的目录都算探针残留」，实机上把 fnOS 自己的 /vol1|2|3/1000/.@#local 判成了 safe 且默认勾选 ⇒ 用户一勾就会删掉 fnOS 系统目录；现改为只认 .nas-probe / .fnprobe / .workbuddy-probe / .probe* 等探针命名，并新增 FNOS_RESERVED_HIDDEN 黑名单（.@#local/.@recycle 等）在 is_protected() 与 _path_allowed() 两处双层拦截，执行期也无法通过手工构造路径绕过。② sys_log_old / sys_var_log_old（系统旧日志 / 系统服务日志）新增两条排除 —— 符号链接（/var/log/README → ../../usr/share/doc/systemd/README.logs）与 0 字节占位文件（/var/log/samba/log.rpcd_* 共 12 个），此前它们被标 safe 且默认勾选，实际删了没有任何收益、还污染列表。③ 探针 verify/probe_cleanup_module.py 由 54 项扩到 66 项（新增 D1/D2 实机缺陷回归断言），全量回归 53/53 零回归。
-checksum              = cf1bd7957b50f98782cc2824769ba874
+changelog          = 1.2.25：修复「系统清理」卡片 Docker 悬空镜像漏扫（2026-12-10 实机部署验证发现）。① 扫描逻辑从 `docker images -f dangling=true` 改为 `docker images -a --no-trunc` 全量列举后减去「被任意容器引用」的镜像 —— dangling=true 的语义是「<none>:<none>」，**有 tag 但无容器使用的孤儿镜像完全扫不到**；实测样本 postgres:15（462MB、Containers=0）在旧逻辑下页面上完全不出现。② 判定「被引用」必须用 `docker ps -a`（含已停止容器）——已停止容器仍引用镜像，删镜像会导致该容器无法启动。③ 探针 verify/probe_cleanup_module.py 由 66 项扩到 72 项（新增 [K] Docker 孤儿镜像识别回归，用假 docker CLI 复现实机输出），全量回归 53/53 零回归。
+checksum              = 472ac86c56db8fd127b6cd6d1a56d027
