@@ -6033,6 +6033,48 @@ html.mon-scroll-lock .content-scroll {
   border-color: color-mix(in srgb, var(--warning, #b8860b) 45%, var(--border));
   color: var(--warning, #b8860b);
 }
+
+/* ---- 批量操作工具条（v1.2.29 新增） ----
+   背景：上百项垃圾要一条条勾是反人类的 ⇒ 必须给全选。
+   但全选**只勾 safe**（caution 需人工确认，删除不可撤销）。 */
+.cl-bulk {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  flex-wrap: wrap;
+  padding: .45rem .6rem;
+  margin-bottom: .5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.cl-bulk-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .76rem;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+.cl-bulk-cb {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.cl-bulk-cb:disabled {
+  cursor: default;
+  opacity: .5;
+}
+.cl-bulk-cnt {
+  font-size: .73rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.cl-bulk-gap { flex: 1 1 auto; }
+
 .btn.danger {
   border-color: color-mix(in srgb, var(--danger, #c0392b) 45%, var(--border));
   color: var(--danger, #c0392b);

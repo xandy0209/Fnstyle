@@ -22,6 +22,7 @@
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -584,6 +585,93 @@ def main():
 
     finally:
         shutil.rmtree(VOL, ignore_errors=True)
+
+    # -----------------------------------------------------------------------
+    # [M] 前端「全选」能力（v1.2.29 新增）
+    #
+    # ★★ 为什么必须做**行为级**断言（而不是静态文本断言）：
+    #   全选是**安全关键**行为 —— 一旦误把 caution 项也勾上，
+    #   用户点一次「确认清理」就永久删掉 880+ 个数据卷（实机 937 项里 914 项 caution）。
+    #   ⇒ 必须真跑 cleanup.js，断言「全选后 caution 项仍全部未勾」。
+    #
+    # 做法：Node + 最小 DOM 桩加载**真实的** app/ui/static/js/cleanup.js，
+    #   通过 window.FnStyleCleanup._test 驱动全选（见 verify/cleanup_select_all_harness.js）。
+    # -----------------------------------------------------------------------
+    section("[M] 前端全选能力（行为级：只勾 safe，绝不碰 caution）")
+    harness = os.path.join(ROOT, "verify", "cleanup_select_all_harness.js")
+    js = os.path.join(UI, "static", "js", "cleanup.js")
+
+    if not shutil.which("node"):
+        check("Node 可用（用于跑前端行为级探针）", False, "node 不在 PATH")
+    else:
+        try:
+            proc = subprocess.run(["node", harness, js],
+                                  capture_output=True, text=True, timeout=60)
+            out = proc.stdout or ""
+            # 逐条把 harness 的 ✓ / ✗ 搬进本探针的计数
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith("✓ "):
+                    check("前端全选 · " + line[2:].strip(), True)
+                elif line.startswith("✗ "):
+                    check("前端全选 · " + line[2:].strip(), False, "harness 失败")
+            check("前端全选 harness 全部通过",
+                  proc.returncode == 0 and out.strip().endswith("通过"),
+                  (proc.stderr or "")[-300:])
+        except Exception as exc:
+            check("前端全选 harness 执行", False, repr(exc))
+
+    # 静态断言：HTML/CSS/JS 三处都必须有对应结构（防「只改了 JS 忘了改 HTML」）
+    idx = os.path.join(UI, "index.html")
+    html = open(idx, encoding="utf-8").read()
+    check("index.html 有全选工具条容器 #cleanupBulk", 'id="cleanupBulk"' in html)
+    check("index.html 有本类全选复选框 #clBulkThis", 'id="clBulkThis"' in html)
+    check("index.html 有计数元素 #clBulkCount", 'id="clBulkCount"' in html)
+    check("index.html 有全局全选按钮 #btnCleanupSelectAll",
+          'id="btnCleanupSelectAll"' in html)
+
+    css = open(os.path.join(UI, "static", "css", "app.css"), encoding="utf-8").read()
+    check("app.css 有 .cl-bulk 工具条样式", ".cl-bulk {" in css)
+
+    js_src = open(js, encoding="utf-8").read()
+    check("cleanup.js 实现 selectAllSafe", "function selectAllSafe" in js_src)
+    check("cleanup.js 实现 renderBulk", "function renderBulk" in js_src)
+    check("cleanup.js 的全选只筛 safe（用 risk !== 'caution'）",
+          "risk !== 'caution'" in js_src)
+    check("cleanup.js 暴露 _test 供行为级探针驱动",
+          "_test:" in js_src)
+
+    # -----------------------------------------------------------------------
+    # [N] 前端「全选」能力 —— 浏览器级端到端交互验证
+    #
+    # ★ 为什么 harness（Node + DOM 桩）还不够？
+    #   harness 验的是**函数级**行为；这一层验的是**真实点击 → 真实 DOM 状态**
+    #   ⇒ 能抓到「事件没绑上」「按钮 hidden 逻辑写反」「切换分类后勾选丢失」
+    #     「计数口径不对」这类只有真点击才暴露的问题。
+    #
+    # ★ 用合成数据（按实机真实形态：safe 分散在 4 个分类）——
+    #   只有 safe 分散，才能验证「跨分类全选」与「取消本类不影响别的分类」。
+    # -----------------------------------------------------------------------
+    section("[N] 前端全选能力（浏览器级：真实点击 → 真实 DOM 状态）")
+    ui_probe = os.path.join(ROOT, "verify", "cleanup_select_all_ui.py")
+    if not shutil.which("python3"):
+        check("python3 可用（用于跑浏览器级探针）", False, "python3 不在 PATH")
+    else:
+        try:
+            proc = subprocess.run([sys.executable, ui_probe],
+                                  capture_output=True, text=True, timeout=300)
+            out = proc.stdout or ""
+            for line in out.splitlines():
+                line = line.strip()
+                if line.startswith("✓ "):
+                    check("前端全选(UI) · " + line[2:].strip(), True)
+                elif line.startswith("✗ "):
+                    check("前端全选(UI) · " + line[2:].strip(), False, "UI 探针失败")
+            check("前端全选(UI) 探针全部通过",
+                  proc.returncode == 0 and "全部通过" in out,
+                  (proc.stderr or "")[-400:])
+        except Exception as exc:
+            check("前端全选(UI) 探针执行", False, repr(exc))
 
     print("\n" + "=" * 60)
     print("通过 %d 项，失败 %d 项" % (len(PASS), len(FAIL)))

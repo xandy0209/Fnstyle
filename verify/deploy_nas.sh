@@ -139,6 +139,53 @@ nas_appcenter_cli() {
   echo "$out"
 }
 
+# ---------------------------------------------------------------------------
+# nas_read_host —— 在容器里执行一条 shell 命令，读**宿主**上的文件并回传输出
+#
+# ⚠️⚠️ v1.2.29 实机教训：为什么需要这个通道？
+#   `nas_fetch`（RPC file.download）走的是 fnOS **文件服务** ⇒ **只能取 /vol* 路径**。
+#   而应用落地目录是 `/usr/local/apps/@appcenter/fnstyle/`（宿主 /usr，非 /vol）
+#   ⇒ nas_fetch 对它一律返回空 ⇒ v1.2.29 首跑时取证 ④⑤⑥ 全是「读不到 / 命中数 0」，
+#      一度被误读成「安装没落地」。**实际安装是好的**（DB 表 status=running）。
+#
+#   ⇒ 正解：起一个挂载宿主 /usr 的容器（postgres:15 即可，它有 bash/grep/md5sum），
+#     在容器里对 `/hostusr/...` 执行命令，输出落 `/vol1/1000/` 再用 nas_fetch 取回
+#     （这才是 nas_fetch 唯一能可靠取的路径）。
+#
+# 用法：nas_read_host "grep -c 'xxx' /usr/local/apps/@appcenter/fnstyle/ui/cleanup.js"
+#   注意：容器里 `/usr` **就是**宿主 `/usr`（挂载点与源路径同路径）
+#        ⇒ 命令里直接写 /usr/local/apps/@appcenter/fnstyle/... 即可，
+#        **不要**再拼 /hostusr（会变成 /hostusr/usr/... ⇒ 找不到文件，实测踩过）。
+# ---------------------------------------------------------------------------
+nas_read_host() {
+  local cmd="$1"
+  local cid="fnst_read"
+  local out_file="/vol1/1000/fnst_read_out.txt"
+  # ⚠️⚠️ v1.2.29 实测踩坑：**不要用 bash 字符串替换做引号转义**。
+  #   第一版写的是 esc="${cmd//\'/\\x27}" ⇒ bash 把它换成了**字面量** \x27
+  #   （不是真正的单引号）⇒ 容器里 grep 收到的是
+  #   `grep -c x27/hostusr/...x27` ⇒ 报 "No such file or directory"。
+  #   ⇒ 正解：**base64 传命令**，容器里 base64 -d 还原 ⇒ 任何引号都原样传递。
+  local b64
+  b64=$(printf '%s' "$cmd" | base64 | tr -d '\n')
+  printf '#!/bin/bash\necho %s | base64 -d > /tmp/cmd.sh\nbash /tmp/cmd.sh > %s 2>&1\n' "$b64" "$out_file" > /tmp/fnst_read.sh
+  "$CLI" --profile "$PROFILE" file upload /vol1/1000 /tmp/fnst_read.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm "$cid" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
+    --image postgres:15 --name "$cid" \
+    --mount /vol1:/hostvol --mount /vol1:/vol1 \
+    --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
+    --cmd "/bin/bash /hostvol/1000/fnst_read.sh" \
+    --start --yes >/dev/null 2>&1
+  sleep 5
+  local out
+  out=$(nas_fetch "$out_file")
+  "$CLI" --profile "$PROFILE" docker container rm "$cid" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_read.sh --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm "$out_file" --yes >/dev/null 2>&1
+  echo "$out"
+}
+
 # ---- 版本号：manifest 是唯一权威来源 ----
 VERSION="${VERSION:-$(awk -F= '/^version[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2}' "$ROOT/manifest")}"
 if [ -z "$VERSION" ]; then
@@ -393,26 +440,53 @@ fi
 
 echo ""
 echo "  ④ 直接从 NAS 读关键文件（版本号落点核对）："
-for f in /var/apps/fnstyle/manifest \
-         /usr/local/apps/@appcenter/fnstyle/ui/index.cgi \
-         /usr/local/apps/@appcenter/fnstyle/ui/static/js/app.js \
-         /usr/local/apps/@appcenter/fnstyle/ui/monitor_collect.py; do
-  # ⚠️ `file download` 子命令不存在 ⇒ 走 nas_fetch（RPC file.download 通道）
-  OUT=$(nas_fetch "$f" 2>/dev/null | grep -oE "${VERSION//./\\.}" | head -1)
-  echo "     $f → ${OUT:-读不到}"
+# ⚠️⚠️⚠️ v1.2.29 实机教训：**nas_fetch 只能取 /vol* 路径**！
+#
+#   nas_fetch 走的是 fnOS 的 RPC `file.download` 通道 ⇒ 它走的是 fnOS **文件服务**，
+#   而应用落地目录在 **`/usr/local/apps/@appcenter/fnstyle/`** 和 `/var/apps/fnstyle`
+#   ⇒ 两者都**不是 /vol 挂载点** ⇒ nas_fetch 一律返回空（表现为「读不到」）。
+#
+#   ⚠️ 这不是「安装没落地」，而是**取证通道覆盖不到** —— v1.2.29 首跑时
+#      ④⑤⑥ 三项全是「读不到 / 命中数 0」，一度误判成安装失败。
+#   ⇒ 正解：**用容器挂宿主 /usr 直读落地文件**（见下面的 nas_read_host）。
+#
+#   保留 nas_fetch 作为兜底（万一某些路径将来被挪到 /vol 下仍能走通）。
+# ⚠️⚠️ v1.2.29 实测（容器内路径可见性）：
+#   宿主 /usr 挂到容器的是 **/hostusr**（不是 /usr！）⇒ 容器里 /usr 是**镜像自己的** /usr。
+#   实测：ls /usr/local/apps/... → No such file
+#        ls /hostusr/local/apps/... → 命中（17744 字节 = cleanup.js）
+#   ⇒ 取证路径必须写 /hostusr/local/apps/...
+APP_DIR="/hostusr/local/apps/@appcenter/fnstyle"
+for f in "$APP_DIR/ui/index.cgi" \
+         "$APP_DIR/ui/static/js/app.js" \
+         "$APP_DIR/ui/monitor_collect.py"; do
+  # ⚠️ nas_read_host 在**容器内**执行 ⇒ 路径要用容器的挂载点 /hostusr/...
+  OUT=$(nas_read_host "grep -oE '${VERSION//./\\.}' $f 2>/dev/null | head -1")
+  echo "     ${f#/hostusr/} → ${OUT:-读不到}"
 done
 
 echo ""
 echo "  ⑤ 应用落地文件含本次修复（D1 白名单 + D2 排除符号链接/空日志）："
-nas_fetch /usr/local/apps/@appcenter/fnstyle/ui/cleanup.py 2>/dev/null \
-  | grep -c "FNOS_RESERVED_HIDDEN\|AI_PROBE_DIR_PATTERN\|_scan_log_top_old" \
+nas_read_host "grep -c 'FNOS_RESERVED_HIDDEN\|AI_PROBE_DIR_PATTERN\|_scan_log_top_old' $APP_DIR/ui/cleanup.py 2>/dev/null" \
   | sed 's/^/     cleanup.py 命中修复标记数: /'
 
 echo ""
 echo "  ⑥ 应用落地文件含 v1.2.25 修复（Docker 孤儿镜像识别）："
-nas_fetch /usr/local/apps/@appcenter/fnstyle/ui/cleanup.py 2>/dev/null \
-  | grep -c "images.*--no-trunc\|used_refs" \
+nas_read_host "grep -c 'images.*--no-trunc\|used_refs' $APP_DIR/ui/cleanup.py 2>/dev/null" \
   | sed 's/^/     cleanup.py 命中 v1.2.25 修复标记数: /'
+
+echo ""
+echo "  ⑦ 应用落地文件含 v1.2.29 新增的「全选」能力（本轮改动的核对点）："
+for pat in "selectAllSafe" "renderBulk" "unselectAll" "isAllSafeChecked"; do
+  n=$(nas_read_host "grep -c '$pat' $APP_DIR/ui/static/js/cleanup.js 2>/dev/null")
+  echo "     cleanup.js 命中 '$pat': ${n:-0}"
+done
+n=$(nas_read_host "grep -c 'cleanupBulk' $APP_DIR/ui/static/js/cleanup.js 2>/dev/null")
+echo "     cleanup.js 命中 'cleanupBulk': ${n:-0}"
+n=$(nas_read_host "grep -c 'cl-bulk' $APP_DIR/ui/static/css/app.css 2>/dev/null")
+echo "     app.css 命中 '.cl-bulk': ${n:-0}"
+n=$(nas_read_host "grep -c 'btnCleanupSelectAll' $APP_DIR/ui/index.html 2>/dev/null")
+echo "     index.html 命中 'btnCleanupSelectAll': ${n:-0}"
 
 # ---------- 7. 零残留终检 ----------
 echo ""
@@ -441,9 +515,40 @@ fi
 
 echo "  · 清理本次用到的临时容器："
 # ⚠️ fnst_scan 用的是**业务镜像**（pansou-web）⇒ 不能只看镜像名，要按容器名精确删
-for c in "$DB_CID" fnst_api fnst_scan; do
-  "$CLI" --profile "$PROFILE" docker container rm "$c" --yes >/dev/null 2>&1 \
-    && echo "     已删容器 $c"
+# ⚠️⚠️ v1.2.29 实机教训（两个坑，都踩了）：
+#   ① 清理清单**漏了 fnst_accli / fnst_read** ⇒ 实机留下 exited 容器 + 残留文件。
+#      ⇒ 清单必须**枚举本脚本用到的每一个容器名**，新增通道时要同步加进来。
+#   ② `docker container rm` 对**不存在的容器必定报错**（errno 52428814），
+#      而原来写的是 `rm ... && echo "已删"` ⇒ 报错就不打印、且整段判定为失败，
+#      **看起来像"清理失败"**。
+#      ⇒ 正解：把 rm 的输出单独捕获，**用容器是否真的还在来判断成败**，
+#         不依赖 rm 的退出码。
+cleanup_container() {
+  local c="$1"
+  "$CLI" --profile "$PROFILE" docker container rm "$c" --yes >/dev/null 2>&1
+  # 复查：还在吗？
+  if "$CLI" --profile "$PROFILE" docker container ls --all 2>/dev/null \
+       | grep -q "\"/$c\""; then
+    echo "     ⚠️ 容器 $c 仍在（删除失败）"
+  else
+    echo "     已删容器 $c"
+  fi
+}
+for c in "$DB_CID" fnst_api fnst_scan fnst_accli fnst_read; do
+  cleanup_container "$c"
+done
+
+# ⚠️ 同理：脚本里每个 *_out.txt / *.sh 中间产物都要清（nas_read_host 会自清，
+#    但 nas_appcenter_cli 的清理若中途失败就会残留 ⇒ 这里兜底再清一遍）
+#    `file rm` 是幂等的（文件不存在也返回成功）⇒ 这里用 `|| true` 更稳。
+for f in /vol1/1000/fnst_accli.sh /vol1/1000/fnst_accli_out.txt \
+         /vol1/1000/fnst_read.sh /vol1/1000/fnst_read_out.txt \
+         /vol1/1000/fnst_api.sh /vol1/1000/fnst_api_out.txt \
+         /vol1/1000/fnst_scan.sh /vol1/1000/fnst_scan_out.txt \
+         /vol1/1000/fnst_dbq.sh /vol1/1000/fnst_dbq_out.txt; do
+  if "$CLI" --profile "$PROFILE" file rm "$f" --yes >/dev/null 2>&1; then
+    echo "     已删 $f"
+  fi
 done
 
 echo ""

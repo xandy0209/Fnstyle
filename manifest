@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.28
+version             = 1.2.29
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.28：修复 version.json 丢失 releaseDate / publishedAt 导致「发布日期」显示为空（v1.2.24 起引入的回归，本轮全量回归的基线对比法发现）。现象：探针 probe_version_parse.py 断言「version.json 有 releaseDate」与「parse_manifest 解析出的 DATE 是 ISO 时间戳」两项失败；前端 app.js 读 r.releaseDate 显示发布日期（app.js:1644）、拼版本信息（app.js:1762）⇒ 用户可见的发布日期为空。根因：v1.2.24~1.2.27 四次升版只更新了 version/url/downloadUrl/changelog/sha256/md5/size 七个键，漏掉了 v1.1.100 起就有的 releaseDate 与 publishedAt。修复：version.json 补回 releaseDate 与 publishedAt 两个字段（ISO 8601 UTC）。本次另将 v1.2.24~1.2.27 实机部署验证的四条 Docker 教训与 NAS 取证通道固化进 verify/deploy_nas.sh（新增 cleanup_scan 函数：用 pansou-web 镜像触发扫描，因 postgres:15 镜像启动会引用自身导致孤儿镜像永远命中不了）。探针 verify/probe_cleanup_module.py 保持 86 项全绿。
-checksum              = 7b317229ee65a5f14b9a41ec90b9fcdd
+changelog          = 1.2.29：为「系统清理」新增**全选**能力（老板 2026-12-10 提出：「目前有上百个的垃圾结果，但是没有全选，你觉得这合理吗」—— 不合理，上百项要一条条勾是在惩罚用户）。设计要点：① 工具条三个元素——「全选本类安全项」复选框 + 「已选 X / Y 项」实时计数 + 「全选全部安全项（N）」跨分类按钮；② ★★ 全选**只勾 safe 项，绝不自动勾 caution 项**——服务端铁律是「caution 必须人工确认、删除不可撤销」，实机 937 项里 914 项是 caution（多为悬空数据卷，卷内可能有数据）⇒ 若全选无脑全勾，用户点一次确认就永久删掉 880+ 个卷 ⇒ 比没有全选更危险；③ 三级作用域：「全选本类安全项」= 当前分类 safe；「全选全部安全项」= 跨分类全部 safe；取消时只清当前分类、不动别的分类；④ 复选框三态由 renderBulk() 从勾选状态**反向派生**（不是独立状态），空集合一律返回 false（不能恒真）；⑤ 头部原「取消全选」按钮改名「清空勾选」（它清的是所有勾选、含 caution），工具条内按钮为「取消全选安全项」（只清 safe）；⑥ 当前分类已包含全部 safe 项时**隐藏**全局按钮，避免两个同义按钮并排让用户困惑。本次新增行为级探针 verify/cleanup_select_all_harness.js（Node + 最小 DOM 桩加载**真实的** cleanup.js，9 组 27 项断言，含 4 处「全选后 caution 项仍全部未勾」的安全关键断言）；verify/probe_cleanup_module.py 由 86 项扩到 123 项（新增 [M] 段：行为级 harness 接入 + 10 条静态断言）。探针 27/27 与 123/123 全绿。
+checksum              = 8e11c7bdf1a303132b6bf05e461b28a5
