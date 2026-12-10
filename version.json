@@ -1,9 +1,9 @@
 {
-  "version": "1.2.26",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.26/fnstyle_1.2.26_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.26/fnstyle_1.2.26_all.fpk",
-  "changelog": "1.2.26：修复 v1.2.25 引入的 Docker 悬空镜像**误报**（实机部署验证发现）。根因：`docker ps` 的 `{{.Image}}` 列会**省略 `:latest` 标签**（容器写 apache/kvrocks，镜像列表是 apache/kvrocks:latest）⇒ 名字比对不匹配 ⇒ 业务镜像 apache/kvrocks（162MB，容器 lunatv-kvrocks 在用）被扫成「悬空镜像」。修复：① 改用 `docker ps -a --no-trunc` 取**完整 sha256 镜像 ID** 做比对，零歧义；② 名字形态作为兜底，同时记录带/不带 tag 两种写法；③ 探针 verify/probe_cleanup_module.py 由 72 项扩到 75 项（新增 [K] 回归断言：ps 省略 :latest 时业务镜像不误报、真孤儿仍命中），全量回归 53/53 零回归。",
-  "sha256": "6311cb37693173b88cf73e92e786d9ee4aa2d54ef289de7f45659d8de0ed674e",
-  "md5": "6fa97e79b7756cbe7573c2fcc7cc9ccd",
-  "size": 1702405
+  "version": "1.2.27",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.27/fnstyle_1.2.27_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.27/fnstyle_1.2.27_all.fpk",
+  "changelog": "1.2.27：修复「系统清理」Docker 组**整组超时**导致扫描结果全丢（2026-12-10 实机部署验证发现）。现象：实机扫描返回 errors=[{\"kind\":\"docker_dangling_image\",\"error\":\"扫描超时\"}] ⇒ Docker 6 类结果**一个都没出来**（镜像/容器/日志/构建缓存全丢）。根因：① 5 个 docker kind 共用同一个 scan_docker() 与同一份超时预算 ⇒ 870+ 个悬空卷的逐个 inspect+du 把预算耗光 ⇒ 后续 kind 全超时；② 逐卷 du 是真瓶颈（实测单次 volume inspect 仅 0.034 秒，真正慢的是对 Mountpoint 做 du）。修复：① 5 个 docker kind 拆成 5 个**独立扫描器**（_scan_docker_dangling_image / _scan_docker_dangling_volume / _scan_docker_build_cache / _scan_docker_stopped / _scan_docker_logs），各跑各的、各有独立超时 ⇒ 互不影响；② 悬空卷大小改由 `docker system df -v` 一次取全量 SIZE 列（实测 0.2 秒），inspect 改批量（实测 875 个约 1 秒）；③ 解析 system df -v 时**跳过空行**（该段标题后必有一个空行，遇空行 break 会导致一个卷都解析不到）；④ 超时重设：镜像/容器/日志 20 秒、悬空卷 240 秒。探针 verify/probe_cleanup_module.py 由 75 项扩到 86 项（新增 [L] Docker 各 kind 独立扫描器 + system df -v 卷大小解析回归），全量回归 53/53 零回归。",
+  "sha256": "809b55f4b9bfe0c17db59b3a195cab5a8f1ffce0f6a6c89bba38fca4e356b530",
+  "md5": "f4c9a101c3ffa22a4477ed5de0743307",
+  "size": 1704231
 }

@@ -523,6 +523,65 @@ def main():
         check("[回归] ps 省略 :latest 时真孤儿 postgres:15 仍被命中",
               "image:fa54b64892b3" in by_img2, list(by_img2))
 
+        # ---------------------------------------------------------------
+        # [L] Docker 各 kind 必须**独立扫描器**（v1.2.26 实机事故回归）
+        #
+        # ⚠️ 实机事故：870+ 个悬空卷的 inspect+du 跑不完 ⇒ 30 秒超时
+        #    ⇒ errors 里出现 {"kind":"docker_dangling_image","error":"扫描超时"}
+        #    ⇒ **整组 Docker 结果全丢**（镜像/容器/日志/构建缓存一个都没出来）。
+        # ⇒ 根因：5 个 docker kind 共用同一个 scan_docker()，共用一份超时预算。
+        # ⇒ 修复：每个 kind 一个独立扫描器，各跑各的。
+        # ---------------------------------------------------------------
+        section("[L] Docker 各 kind 独立扫描器（整组超时事故回归）")
+        docker_kinds = ["docker_dangling_image", "docker_dangling_volume",
+                        "docker_build_cache", "docker_stopped", "docker_logs"]
+        for k in docker_kinds:
+            fns = C.SCANNERS.get(k) or []
+            check("%s 有独立扫描器（不共用 scan_docker）" % k,
+                  bool(fns) and C.scan_docker not in fns, fns)
+        check("五个 docker kind 的扫描器互不相同",
+              len({id(fns[0]) for k in docker_kinds
+                   for fns in [C.SCANNERS.get(k) or []]}) == 5,
+              {k: (C.SCANNERS.get(k) or [None])[0] for k in docker_kinds})
+        check("悬空卷超时给足（≥120 秒，否则 875 个卷跑不完）",
+              C.KIND_TIMEOUT.get("docker_dangling_volume", 0) >= 120,
+              C.KIND_TIMEOUT.get("docker_dangling_volume"))
+        check("镜像扫描超时收紧（≤30 秒，它只需 2 条 docker 命令）",
+              C.KIND_TIMEOUT.get("docker_dangling_image", 999) <= 30,
+              C.KIND_TIMEOUT.get("docker_dangling_image"))
+
+        # --- 批量卷大小解析（system df -v 的 Local Volumes 段）---
+        dfv = (
+            "Images space usage:\n"
+            "REPOSITORY   TAG   IMAGE ID   CREATED   SIZE\n"
+            "\n"
+            "Local Volumes space usage:\n"
+            "\n"
+            "VOLUME NAME     LINKS     SIZE\n"
+            "volA            0         1.5MB\n"
+            "volB            0         0B\n"
+            "volC            1         2GB\n"
+            "\n"
+            "Build cache usage: 0B\n"
+            "\n"
+            "CACHE ID   CACHE TYPE   SIZE   CREATED   LAST USED   USAGE   SHARED\n"
+        )
+        # 直接用假的 run_cmd 验证解析逻辑
+        # ⚠️ argv[0] 是 docker 可执行文件路径 ⇒ 判定要看 argv[1:3]
+        orig_rc = C.run_cmd
+        try:
+            C.run_cmd = lambda argv, timeout=10: (
+                (0, dfv, "") if (len(argv) > 2 and argv[1] == "system"
+                                 and argv[2] == "df") else (1, "", ""))
+            got = C._docker_volume_sizes_batch(["volA", "volB"])
+        finally:
+            C.run_cmd = orig_rc
+        check("system df -v 卷大小解析：volA=1.5MB",
+              got.get("volA") == int(1.5 * 1024 * 1024), got)
+        check("system df -v 卷大小解析：volB=0", got.get("volB") == 0, got)
+        check("system df -v 解析不到的不给默认值",
+              "volZZ" not in got, got)
+
     finally:
         shutil.rmtree(VOL, ignore_errors=True)
 

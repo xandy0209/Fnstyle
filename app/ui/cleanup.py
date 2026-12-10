@@ -642,40 +642,35 @@ def _parse_buildcache_size(dfv):
     return total
 
 
-def scan_docker():
-    """C 组：Docker 残留垃圾。
+def _scan_docker_dangling_image():
+    """C 组：悬空镜像（**独立扫描器**）。
 
-    ★ 只做**只读**探测：列镜像/卷/容器，不执行任何 prune。
-    prune 属写操作，统一走 execute 阶段。
+    ⚠️⚠️ 实机教训（2026-12-10，两条）：
+    #
+    # ① **不能用 `docker images -f dangling=true`**：
+    #    dangling=true 的语义是「<none>:<none>」⇒ **有 tag 但没有任何容器使用的镜像
+    #    完全不会被命中**（实测加 `-a` 也一样返回空）。
+    #    实测样本：`postgres:15`（462MB，Containers=0，业务容器无一使用）
+    #      ⇒ 老实现扫不到它 ⇒ 462MB 悬空镜像在页面上根本不出现。
+    #    ⇒ 改成：取全量镜像（`images -a --no-trunc`），减去「被任意容器引用」的镜像。
+    #
+    # ② **必须用镜像 ID 比对，不能只比名字**：
+    #    `docker ps` 的 `{{.Image}}` 列会把 `:latest` **省略** ⇒
+    #    容器写的是 `apache/kvrocks`，而镜像列表是 `apache/kvrocks:latest`
+    #    ⇒ 名字比对不匹配 ⇒ **业务镜像被误判成孤儿镜像**。
+    #    实机事故：apache/kvrocks（162MB，业务容器 lunatv-kvrocks 在用）
+    #    被扫成「悬空镜像 · apache/kvrocks:latest」。
+    #    ⇒ 正解：`docker ps -a --no-trunc` 在 --no-trunc 下给**完整 sha256 镜像 ID**
+    #    ⇒ 与镜像列表的 ID 直接比对，零歧义。
+    #
+    # ⚠️ 判定「被容器引用」必须用 `docker ps -a`（**含已停止容器**）——
+    #    已停止容器仍引用着镜像，删了镜像会导致该容器无法启动。
     """
     items = []
     ok, _msg = docker_available()
     if not ok:
         return items
 
-    # --- 悬空镜像 ---
-    #
-    # ⚠️⚠️ 实机教训（2026-12-10）：**不能只用 `docker images -f dangling=true`**。
-    #    dangling=true 的语义是「<none>:<none>」⇒ **有 tag 但没有任何容器使用的镜像
-    #    完全不会被命中**（实测加 `-a` 也一样返回空）。
-    #    实测样本：`postgres:15`（462MB，Containers=0，业务容器无一使用）
-    #      ⇒ 老实现扫不到它 ⇒ 462MB 悬空镜像在页面上根本不出现。
-    #
-    # ⇒ 改成：取全量镜像（`images -a --no-trunc`），减去「被任意容器引用」的镜像。
-    #
-    # ⚠️ 判定「被容器引用」必须用 `docker ps -a`（**含已停止容器**）——
-    #    已停止容器仍引用着镜像，删了镜像会导致该容器无法启动。
-    #    `ps` 的 `{{.Image}}` 列直接给 `repo:tag`（或 `sha256:...`）⇒ 可直接比对。
-    used_refs = set()
-    # ⚠️⚠️ 实机教训（2026-12-10）：**必须用镜像 ID 比对，不能用名字**。
-    #    `docker ps` 的 `{{.Image}}` 列会把 `:latest` **省略** ⇒
-    #    容器写的是 `apache/kvrocks`，而镜像列表是 `apache/kvrocks:latest`
-    #    ⇒ 名字比对不匹配 ⇒ **业务镜像被误判成孤儿镜像**。
-    #    实机事故：apache/kvrocks（162MB，业务容器 lunatv-kvrocks 在用）
-    #    被扫成「悬空镜像 · apache/kvrocks:latest」。
-    #
-    # ⇒ 正解：`docker ps -a --no-trunc --format {{.Image}}` 在 --no-trunc 下
-    #    给的是**完整 sha256 镜像 ID** ⇒ 与镜像列表的 ID 直接比对，零歧义。
     used_ids = set()
     used_names = set()
     rc_u, out_u, _ = run_cmd([docker_cli(), "ps", "-a", "--no-trunc",
@@ -732,42 +727,155 @@ def scan_docker():
                       else "有标签但没有任何容器使用（孤儿镜像）"),
                 detail="镜像 ID %s" % short,
             ))
+    return items
 
-    # --- 悬空数据卷 ---
+
+def _docker_volume_sizes_batch(names):
+    """批量取卷大小：一次 `system df -v` 拿全量 SIZE 列。
+
+    ⚠️⚠️ 实机教训（2026-12-10）：**不能逐个卷 du**。
+    #   逐个 `volume inspect` + 对 Mountpoint 做 dir_size(du) ⇒
+    #   实机 875 个悬空卷 ⇒ 整段跑不完 ⇒ 30 秒超时 ⇒ **整组 Docker 结果全丢**
+    #   （实机事故：errors 里出现 {"kind":"docker_dangling_image","error":"扫描超时"}）。
+    #
+    # ⇒ 正解：`docker system df -v` 一次输出全部卷的 SIZE（LINKS=0 即悬空），
+    #   0.2 秒搞定；个别卷没出现在 df 输出里就退化为 0。
+    """
+    sizes = {}
+    rc, out, _ = run_cmd([docker_cli(), "system", "df", "-v"], timeout=30)
+    if rc != 0:
+        return sizes
+    in_vol = False
+    seen_header = False
+    for line in out.splitlines():
+        if "Local Volumes space usage" in line:
+            in_vol = True
+            continue
+        if in_vol:
+            # ⚠️⚠️ 实机坑：`Local Volumes space usage` 后面**有一个空行**
+            #    （真实 docker 输出就是这样）⇒ 不能遇空行就 break，
+            #    否则一个卷都解析不到（探针曾因此返回空 dict）。
+            if not line.strip():
+                continue
+            if line.startswith("Build cache"):
+                break
+            parts = line.split()
+            # 段标题行：VOLUME NAME  LINKS  SIZE
+            if len(parts) >= 2 and parts[0] == "VOLUME":
+                seen_header = True
+                continue
+            if len(parts) >= 3 and parts[1].isdigit():
+                sizes[parts[0]] = _parse_docker_size(parts[2])
+    return sizes
+
+
+def _scan_docker_dangling_volume():
+    """C 组：悬空数据卷（**独立扫描器**）。
+
+    ⚠️ 这一段曾经是**整组最慢**的：每个卷都 `volume inspect` + 对 Mountpoint 做 du
+    ⇒ 实机 875 个悬空卷 ⇒ 跑不完 ⇒ 超时 ⇒ 拖垮同组其它 kind。
+    ⇒ 现在大小走 `docker system df -v`（一次拿全量），inspect 批量做。
+    """
+    items = []
+    ok, _msg = docker_available()
+    if not ok:
+        return items
     rc, out, _ = run_cmd([docker_cli(), "volume", "ls", "-f", "dangling=true",
                           "--format", "{{.Name}}"], timeout=15)
-    if rc == 0:
-        for name in out.splitlines():
-            name = name.strip()
-            if not name:
-                continue
-            sz = _docker_volume_size(name)
-            items.append(_mk_item(
-                "docker_dangling_volume", "volume:%s" % name,
-                "悬空数据卷 · %s" % name, sz, "caution",
-                note="卷内可能有数据，删除后不可恢复",
-                detail="卷名 %s" % name,
-            ))
+    if rc != 0:
+        return items
+    names = [n.strip() for n in out.splitlines() if n.strip()]
+    if not names:
+        return items
 
-    # --- 已停止容器 ---
+    sizes = _docker_volume_sizes_batch(names)
+
+    # ⚠️ 批量 inspect：一次查全部（实测 875 个只要 ~1 秒）；
+    #    分批以防命令行过长（ARG_MAX）。
+    mountpoints = {}
+    BATCH = 120
+    for i in range(0, len(names), BATCH):
+        chunk = names[i:i + BATCH]
+        rc_i, out_i, _ = run_cmd([docker_cli(), "volume", "inspect"] + chunk,
+                                 timeout=30)
+        if rc_i != 0:
+            continue
+        try:
+            objs = json.loads(out_i)
+        except Exception:
+            continue
+        if not isinstance(objs, list):
+            continue
+        for o in objs:
+            if isinstance(o, dict) and o.get("Name"):
+                mountpoints[o["Name"]] = o.get("Mountpoint", "")
+
+    for name in names:
+        sz = sizes.get(name, 0)
+        mp = mountpoints.get(name, "")
+        items.append(_mk_item(
+            "docker_dangling_volume", "volume:%s" % name,
+            "悬空数据卷 · %s" % name, sz, "caution",
+            note="卷内可能有数据，删除后不可恢复",
+            detail=("卷名 %s（挂载点 %s）" % (name, mp) if mp
+                    else "卷名 %s" % name),
+        ))
+    return items
+
+
+def _scan_docker_stopped():
+    """C 组：已停止容器（**独立扫描器**）。
+
+    ⚠️ 批量 inspect 取可写层大小（逐个 inspect 慢；实测一批很快）。
+    """
+    items = []
+    ok, _msg = docker_available()
+    if not ok:
+        return items
     rc, out, _ = run_cmd([docker_cli(), "ps", "-a", "--filter", "status=exited",
                           "--filter", "status=created",
                           "--format", "{{.ID}}\t{{.Names}}\t{{.Status}}"], timeout=15)
-    if rc == 0:
-        for line in out.splitlines():
-            parts = line.split("\t")
-            if len(parts) < 3:
-                continue
-            cid, cname, cstat = parts[0], parts[1], parts[2]
-            sz = _docker_container_size(cid)
-            items.append(_mk_item(
-                "docker_stopped", "container:%s" % cid,
-                "已停止容器 · %s" % cname, sz, "caution",
-                note="容器内可能有未导出的数据",
-                detail="%s（%s）" % (cname, cstat),
-            ))
+    if rc != 0:
+        return items
+    rows = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        rows.append((parts[0].strip(), parts[1].strip(), parts[2].strip()))
+    if not rows:
+        return items
 
-    # --- 容器日志文件 ---
+    # 批量 inspect（一次查全部停止容器）
+    sizes = {}
+    try:
+        rc_i, out_i, _ = run_cmd([docker_cli(), "inspect"] +
+                                 [r[0] for r in rows], timeout=30)
+        if rc_i == 0:
+            objs = json.loads(out_i)
+            if isinstance(objs, list):
+                for o in objs:
+                    if not isinstance(o, dict):
+                        continue
+                    cid = (o.get("Id") or "")[:12]
+                    drv = o.get("GraphDriver", {}) or {}
+                    sizes[cid] = int(drv.get("Data", {}).get("SizeRw", 0) or 0)
+    except Exception:
+        sizes = {}
+
+    for cid, cname, cstat in rows:
+        items.append(_mk_item(
+            "docker_stopped", "container:%s" % cid,
+            "已停止容器 · %s" % cname, sizes.get(cid[:12], 0), "caution",
+            note="容器内可能有未导出的数据",
+            detail="%s（%s）" % (cname, cstat),
+        ))
+    return items
+
+
+def _scan_docker_logs():
+    """C 组：容器日志文件（**独立扫描器**）。"""
+    items = []
     for vol in list_volumes():
         root = os.path.join(vol, "docker", "containers")
         if not os.path.isdir(root):
@@ -791,8 +899,15 @@ def scan_docker():
                 note="容器 stdout/stderr 日志，删除不影响容器运行",
                 detail="文件 %s" % lf,
             ))
+    return items
 
-    # --- 构建缓存（整体一项）---
+
+def _scan_docker_build_cache():
+    """C 组：构建缓存（**独立扫描器**，整体一项）。"""
+    items = []
+    ok, _msg = docker_available()
+    if not ok:
+        return items
     rc, out, _ = run_cmd([docker_cli(), "system", "df", "-v"], timeout=25)
     if rc == 0:
         sz = _parse_buildcache_size(out)
@@ -803,6 +918,26 @@ def scan_docker():
                 note="可重建的构建缓存；清理需带 -a 才能回收 shared 缓存",
                 detail="docker system df -v 统计值",
             ))
+    return items
+
+
+def scan_docker():
+    """C 组：Docker 残留垃圾（**兼容入口**）。
+
+    ★ 只做**只读**探测：列镜像/卷/容器，不执行任何 prune。
+    prune 属写操作，统一走 execute 阶段。
+
+    ⚠️ v1.2.26 起：**实际调度走 SCANNERS 里按 kind 拆开的独立扫描器**
+    （_scan_docker_dangling_image / _scan_docker_dangling_volume /
+      _scan_docker_stopped / _scan_docker_logs / _scan_docker_build_cache）。
+    本函数仅保留给老调用方与探针用（返回全部 kind 的合并结果）。
+    """
+    items = []
+    items.extend(_scan_docker_dangling_image())
+    items.extend(_scan_docker_dangling_volume())
+    items.extend(_scan_docker_stopped())
+    items.extend(_scan_docker_logs())
+    items.extend(_scan_docker_build_cache())
     return items
 
 
@@ -1355,11 +1490,16 @@ SCANNERS = {
     "ai_probe_fpk": [scan_ai_residue],
     "ai_tmp_out": [scan_ai_residue],
     "ai_shell_scratch": [_scan_ai_shell_scratch],
-    "docker_dangling_image": [scan_docker],
-    "docker_dangling_volume": [scan_docker],
-    "docker_build_cache": [scan_docker],
-    "docker_stopped": [scan_docker],
-    "docker_logs": [scan_docker],
+    # ⚠️ v1.2.26：Docker 组按 kind **拆成独立扫描器**。
+    #    原因（实机事故）：870 个悬空卷的 inspect+du 会跑很久，
+    #    混在同一个 scan_docker() 里 ⇒ 第一个 kind 就把 30 秒预算耗光
+    #    ⇒ docker_dangling_image 报「扫描超时」⇒ **整组 Docker 结果全丢**。
+    #    ⇒ 每个 kind 各跑各的，各有独立超时，互不影响。
+    "docker_dangling_image": [_scan_docker_dangling_image],
+    "docker_dangling_volume": [_scan_docker_dangling_volume],
+    "docker_build_cache": [_scan_docker_build_cache],
+    "docker_stopped": [_scan_docker_stopped],
+    "docker_logs": [_scan_docker_logs],
     "docker_dead_dirs": [_scan_docker_dead_dirs],
     "sys_tmp_old": [scan_system],
     "sys_var_tmp": [scan_system],
@@ -1371,10 +1511,13 @@ SCANNERS = {
 
 # 每类的独立超时（秒）—— 单类卡住不影响其它类
 KIND_TIMEOUT = {
+    # ⚠️ v1.2.26：Docker 各 kind 拆开扫描后，超时按**各自实际耗时**给。
+    #    镜像/容器/日志：只跑 1~2 条 docker 命令 ⇒ 20 秒足够。
+    #    悬空卷：每个卷要 inspect + du ⇒ 实机 870 个 ⇒ 给足 240 秒。
     "docker_build_cache": 40,
-    "docker_dangling_image": 30,
-    "docker_dangling_volume": 30,
-    "docker_stopped": 30,
+    "docker_dangling_image": 20,
+    "docker_dangling_volume": 240,
+    "docker_stopped": 20,
     "docker_logs": 25,
     "docker_dead_dirs": 20,
     "app_meta_shell": 30,
