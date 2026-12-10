@@ -97,6 +97,48 @@ nas_db_query() {
   echo "$out"
 }
 
+# ---------------------------------------------------------------------------
+# nas_appcenter_cli —— 在 NAS 上执行 appcenter-cli 命令并取回输出
+#
+# ⚠️⚠️⚠️ 三个硬条件（2026-12-10 实机踩坑，逐条都是真失败）：
+#   ① **容器内也必须用宿主真实路径** `/vol1/1000/...`
+#      —— appcenter-cli 把路径原样交给宿主上的 appcenter 服务，
+#      宿主看不见容器里的 `/hostvol/...` ⇒ 上传不落地 ⇒ **真实安装失败**。
+#      失败判据：`/vol1/appcenter-downloads/` 留下 **size=0 的空 `upload-*-tpk` 目录**。
+#   ② **容器镜像必须 glibc 兼容**：appcenter-cli 是**动态链接**的 glibc 程序
+#      ⇒ 用 `pansou-web` 等镜像会报 `cannot execute: required file not found`
+#      ⇒ 固定用 **postgres:15**（glibc 2.36）+ 挂 `/usr:/hostusr`。
+#      ⚠️ 绝不要设 `LD_LIBRARY_PATH` 指向 `/hostusr/lib`
+#         （宿主 glibc 2.38 > 容器 2.36 ⇒ GLIBC_2.38 not found）。
+#   ③ 二进制路径是宿主真实位置 **`/hostusr/trim/bin/appcenter-cli`**。
+#
+# 用法：nas_appcenter_cli "install-fpk /vol1/1000/.../x.fpk -v 1"
+#       nas_appcenter_cli "check fnstyle"
+# ---------------------------------------------------------------------------
+nas_appcenter_cli() {
+  local args="$1"
+  local cid="fnst_accli"
+  # ⚠️ 脚本先落盘再执行：--cmd 按空格 split，直接塞参数会被拆坏。
+  # ⚠️ 参数里的路径必须是**宿主真实路径**（见条件①）。
+  printf '#!/bin/bash\n/hostusr/trim/bin/appcenter-cli %s > /hostvol/1000/fnst_accli_out.txt 2>&1\necho "rc=$?" >> /hostvol/1000/fnst_accli_out.txt\n' "$args" \
+    > /tmp/fnst_accli.sh
+  "$CLI" --profile "$PROFILE" file upload /vol1/1000 /tmp/fnst_accli.sh --overwrite replace --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container rm "$cid" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" docker container create \
+    --image postgres:15 --name "$cid" \
+    --mount /vol1:/hostvol --mount /vol1:/vol1 \
+    --mount /usr:/hostusr --mount /run:/run --mount /var:/hostvar \
+    --cmd "/bin/bash /hostvol/1000/fnst_accli.sh" \
+    --start --yes >/dev/null 2>&1
+  sleep 8
+  local out
+  out=$(nas_fetch /vol1/1000/fnst_accli_out.txt)
+  "$CLI" --profile "$PROFILE" docker container rm "$cid" --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_accli.sh --yes >/dev/null 2>&1
+  "$CLI" --profile "$PROFILE" file rm /vol1/1000/fnst_accli_out.txt --yes >/dev/null 2>&1
+  echo "$out"
+}
+
 # ---- 版本号：manifest 是唯一权威来源 ----
 VERSION="${VERSION:-$(awk -F= '/^version[[:space:]]*=/ {gsub(/[[:space:]]/, "", $2); print $2}' "$ROOT/manifest")}"
 if [ -z "$VERSION" ]; then
@@ -164,37 +206,37 @@ echo "── [4/8] 安装 v${VERSION} ──"
 "$CLI" --profile "$PROFILE" file upload "$PROBE_DIR" "$FPK" --overwrite replace --yes 2>&1 | tail -2
 REMOTE_FPK="$PROBE_DIR/$(basename "$FPK")"
 
-# ⚠️⚠️⚠️ 18000/10900 有**两个独立失败源**（2026-12-10 实机定案，勿混淆）
+# ⚠️⚠️⚠️ 2026-12-10 实机定案：**必须用 appcenter-cli 直装**，不要用 `app install-fpk`
 #
-#   【失败源 A：轮询误报】
-#     `app install-fpk` 的**状态轮询**会调 POST /app-center/v1/install/status，
-#     该接口内部 GetCloudDetail 需访问 fnOS 云商店拉应用详情。
-#     这台 NAS 对该云端路径返回 `error status code: -6`
-#     ⇒ CLI 报 code:10900 / appcenter-cli 报 code:18000
-#     ⇒ **此时安装其实已成功落地**。
-#     实机证据：appcenter-cli install-fpk（不走云端轮询）→ 成功，
-#     `app` 表出现 213|fnstyle|1.2.23|running；
-#     同一 reqid 的 info.log 有完整成功链：
-#       install app → manual package installation authorized → install_start
-#       → success → install_success → start app → already running
+#   `app install-fpk --remote-path` 走的是**云商店轮询**通道（POST /app-center/v1/install/status
+#   内部 GetCloudDetail 需访问 fnOS 云商店）⇒ 这台 NAS 对云端返回 `error status code: -6`
+#   ⇒ CLI 报 code:10900 / appcenter-cli 报 code:18000 ⇒ **误报安装失败**。
 #
-#   【失败源 B：路径错误 —— 这才是真失败】
-#     appcenter-cli 把 `--remote-path` 的路径**原样**交给宿主上的 appcenter 服务。
-#     宿主上看不见容器里的 `/hostvol/...` ⇒ 上传不落地 ⇒ **真实安装失败**。
-#     现场证据：`/vol1/appcenter-downloads/` 留下 4 个 **size=0 的空 `upload-*-tpk` 目录**。
-#     ⇒ 容器内也必须用**宿主真实路径** `/vol1/1000/...`，不能用 `/hostvol/1000/...`。
+#   ★ 实测（v1.2.28）：走 `app install-fpk` 这条路 ⇒ info.log 只到 `install app ... version=1.2.28`
+#     就断了（**无 install_start**）⇒ error.log 里也没有 1.2.28 的任何记录
+#     ⇒ 安装**卡死**在 install app 之后 ⇒ 主应用从 app 列表里消失 ⇒ 必须重装。
+#     改走 appcenter-cli 直装 ⇒ `[Info]Installation complete.` ⇒ check=Installed ⇒ status=running ✅
 #
-#   ⇒ 这里**不以轮询结果下结论**，改为提交后查 CLI + DB 三表确认；
-#     且上传/安装路径一律用 `/vol1/...`。
-INSTALL_OUT=$("$CLI" --profile "$PROFILE" app install-fpk --remote-path "$REMOTE_FPK" --yes 2>&1)
-echo "$INSTALL_OUT" | tail -8
-if echo "$INSTALL_OUT" | grep -qE 'code:? *(10900|18000)'; then
-  echo "  ⚠️ 轮询报错（10900/18000）—— 分两种情况："
-  echo "     A) 云商店轮询失败（GetCloudDetail -6）⇒ 安装**可能已成功**"
-  echo "     B) 路径用错（宿主看不见 /hostvol/...）⇒ 真实失败"
-  echo "     ⇒ 两者无法从退出码区分 ⇒ 必须用 CLI + DB 三表确认（见第 5 步），不要在此判失败。"
-  echo "     ⇒ 若确认失败，检查 appcenter-downloads/ 下是否留下 size=0 的空 upload-* 目录："
-  echo "        有 ⇒ 失败源 B ⇒ 改用宿主真实路径 /vol1/1000/... 重来。"
+#   appcenter-cli 直装的三个硬条件：
+#     ① **容器内也必须用宿主真实路径** `/vol1/1000/...`（**不是** `/hostvol/1000/...`）
+#        —— appcenter-cli 把路径原样交给宿主服务，宿主看不见容器里的 /hostvol/... ⇒ 上传不落地。
+#        失败判据：`/vol1/appcenter-downloads/` 留下 **size=0 的空 upload-*-tpk 目录**。
+#     ② **容器镜像必须 glibc 兼容**：appcenter-cli 是动态链接的 glibc 程序
+#        ⇒ pansou-web 等镜像跑会报 `cannot execute: required file not found`
+#        ⇒ 用 **postgres:15**（glibc 2.36）+ 挂 `/usr:/hostusr`。
+#        ⚠️ 绝不要设 `LD_LIBRARY_PATH` 指向 `/hostusr/lib`（宿主 glibc 2.38 > 容器 2.36 ⇒ GLIBC_2.38 not found）。
+#     ③ **路径是 `/hostusr/trim/bin/appcenter-cli`**（宿主真实位置）。
+#
+#   子命令：`install-fpk <path> -v 1` / `check <app>` / `status <app>` / `start` / `stop` / `uninstall`。
+#   ⚠️ 装完 `start` 可能报 `error code 10500`（运行中拒绝状态操作）⇒ 必须 stop → sleep → start。
+INSTALL_OUT=$(nas_appcenter_cli "install-fpk /vol1/1000/.nas-probe/$(basename "$FPK") -v 1")
+echo "$INSTALL_OUT" | tr '\r' '\n' | grep -vE '^\s*[\\/|-]?\s*(Verifying|installing)\.' | tail -8
+if echo "$INSTALL_OUT" | grep -q "Installation complete"; then
+  echo "  ✅ appcenter-cli 直装成功"
+elif echo "$INSTALL_OUT" | grep -qE 'code:? *(10900|18000)'; then
+  echo "  ⚠️ 报 10900/18000 —— 仍可能是云商店轮询误报，**不以此判失败**，用第 5 步的 DB 三表确认。"
+else
+  echo "  ⚠️ 未见 'Installation complete' ⇒ 用第 5 步的 DB 三表确认是否真失败。"
 fi
 
 # ---------- 5. 确认 running（精确判定，不看轮询） ----------
