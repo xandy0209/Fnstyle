@@ -54,7 +54,7 @@ __APP_VERSION__ = "unset"
 
 # 兜底常量（万一 A/B/C 全失败，也不要返回 "0.0.0"）
 # "0.0.0" 是**灾难值**：它会让版本闸门恒判「需刷新」⇒ 无限重装循环。
-_FALLBACK = "1.2.30"
+_FALLBACK = "1.2.31"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -77,6 +77,12 @@ def _from_index_cgi():
     为什么优先读它而不是 version.json：
       · index.cgi **在 app.tgz 里** ⇒ 装到 NAS 后必然存在；
       · version.json **不在打包清单** ⇒ NAS 上不存在。
+
+    ⚠️ v1.2.31：源码里 index.cgi 的 `APP_VERSION` 是**构建期占位符**
+       `__APP_VERSION__`（由 build.sh 整行替换成真值）。
+       ⇒ 正则要求**首字符是数字**，占位符天然匹配不上 ⇒ 返回空串
+       ⇒ 落到路径 C（version.json）⇒ 源码态行为不变。
+       ⇒ 构建态则是真值数字 ⇒ 正常命中（这条是 NAS 上的主路径）。
     """
     for rel in ("index.cgi", os.path.join("..", "..", "app", "ui", "index.cgi")):
         try:
@@ -87,10 +93,12 @@ def _from_index_cgi():
             with open(rp, "r", encoding="utf-8", errors="ignore") as f:
                 # 只需要读前 8KB —— APP_VERSION 在文件头部
                 head = f.read(8192)
+            # ⚠️ 首字符必须数字：这样 `__APP_VERSION__` 占位符天然被排除
             m = re.search(r'APP_VERSION\s*=\s*["\']([0-9][^"\']*)["\']', head)
             if m:
                 v = m.group(1).strip()
-                if v:
+                # ⚠️ 必须像真版本号（x.y.z），否则视为未注入
+                if v and re.match(r"^\d+\.\d+\.\d+$", v):
                     return v
         except Exception:
             continue

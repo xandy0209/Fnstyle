@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CGI = os.path.join(ROOT, "app", "ui", "index.cgi")
+# ★ v1.2.31：跑的是「注入真值版本号的 index.cgi 副本」（模拟 NAS 上的构建产物）
+_PREPARED_CGI = None
 
 results = []
 
@@ -45,6 +47,44 @@ def free_port():
     return port
 
 
+def _prepared_cgi():
+    """返回一份「注入真值版本号」的 index.cgi 副本路径（模拟 NAS 上的构建产物）。
+
+    ⚠️ v1.2.31：源码里 index.cgi 的 APP_VERSION 是**构建期占位符**
+       `__APP_VERSION__`（真值由 build.sh 在打包副本里注入）
+       ⇒ 直接跑源码会返回 current="__APP_VERSION__" ⇒ 版本比较全失效。
+    ⇒ 正解：探针复制一份副本、把占位符替换成 manifest.version，再跑它。
+       ⚠️ 副本必须放在**同一目录**（index.cgi 内部按相对路径找 ui/ 下的文件）。
+    """
+    global _PREPARED_CGI
+    if _PREPARED_CGI and os.path.exists(_PREPARED_CGI):
+        return _PREPARED_CGI
+    src = CGI
+    with open(src, encoding="utf-8") as f:
+        content = f.read()
+    ver = _manifest_version()
+    if "__APP_VERSION__" in content and ver:
+        content = content.replace('APP_VERSION="__APP_VERSION__"',
+                                  'APP_VERSION="%s"' % ver)
+    dst = os.path.join(os.path.dirname(src), ".update_check_cgi.tmp")
+    with open(dst, "w", encoding="utf-8") as f:
+        f.write(content)
+    _PREPARED_CGI = dst
+    return dst
+
+
+def _manifest_version():
+    """读 manifest 的 version（版本号权威来源）。"""
+    try:
+        with open(os.path.join(ROOT, "manifest"), encoding="utf-8") as f:
+            for line in f:
+                if line.strip().startswith("version"):
+                    return line.strip().split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return ""
+
+
 def run_cgi(version_url, api_url):
     """调用 index.cgi 的 /api/version，返回解析后的 JSON（失败返回 None）。"""
     env = dict(os.environ)
@@ -61,7 +101,7 @@ def run_cgi(version_url, api_url):
     env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
     os.makedirs("/tmp/fnstyle_vercheck_share/deskdata", exist_ok=True)
     p = subprocess.run(
-        ["/bin/bash", CGI],
+        ["/bin/bash", _prepared_cgi()],
         env=env,
         capture_output=True,
         timeout=60,
@@ -86,13 +126,22 @@ def main():
         print("✗ 找不到 CGI: " + CGI)
         sys.exit(1)
 
-    # 读取本地当前版本（从 CGI 的 APP_VERSION 常量）
+    # 读取本地当前版本
+    #
+    # ⚠️ v1.2.31：源码里 index.cgi 的 APP_VERSION 已改为**构建期占位符**
+    #    `__APP_VERSION__`（真值由 build.sh 在打包副本里注入）
+    #    ⇒ 直接抠会拿到占位符 ⇒ 版本比较全失效 ⇒ 探针假红。
+    # ⇒ 正解：抠到占位符时**回退到 manifest 的 version**（版本号的权威来源）。
     cur = "unknown"
     with open(CGI, encoding="utf-8") as f:
         for line in f:
             if line.strip().startswith('APP_VERSION='):
                 cur = line.strip().split("=", 1)[1].strip().strip('"')
                 break
+    if cur == "__APP_VERSION__":
+        # 构建期占位符 ⇒ 取 manifest.version
+        cur = _manifest_version() or cur
+        print("（index.cgi 是构建期占位符 ⇒ 改用 manifest.version）")
     print("本地安装版本 APP_VERSION = %s\n" % cur)
 
     # ---------- 动态派生的「更高版本」 ----------
@@ -255,9 +304,16 @@ import shutil  # noqa: E402
 
 
 def _atexit_cleanup():
-    """删 /tmp/fnstyle_vercheck_share（吞掉一切异常，含 SystemExit）。"""
+    """删沙箱与临时 CGI 副本（吞掉一切异常，含 SystemExit）。"""
     try:
         shutil.rmtree('/tmp/fnstyle_vercheck_share', ignore_errors=True)
+    except BaseException:
+        pass
+    # ★ v1.2.31：删掉注入用的 index.cgi 副本（别留在源码目录里）
+    global _PREPARED_CGI
+    try:
+        if _PREPARED_CGI and os.path.exists(_PREPARED_CGI):
+            os.unlink(_PREPARED_CGI)
     except BaseException:
         pass
 

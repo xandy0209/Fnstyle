@@ -1,11 +1,11 @@
 {
-  "version": "1.2.30",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.30/fnstyle_1.2.30_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.30/fnstyle_1.2.30_all.fpk",
-  "changelog": "1.2.30：修复「Docker 应用发布桌面」卡片**经常加载不出来、要刷新一下才行**的问题（老板 2026-12-10 实测反馈：「很多时候打开都加载不出来，需要刷新一下才行，看看是否需要优化」）。★ 根因（已量化，见 verify/probe_docker_backend_cost.py）：/api/docker/apps 底层要跑 `docker ps` + **N 次串行 `docker inspect`**（每个一个子进程、超时 20s）+ 一次 psql，实机容器 5~10 个 ⇒ 总耗时 3~23 秒，**逼近甚至超过前端 25 秒超时线** ⇒ 卡片一直转圈到超时；而「刷新一下就好」是因为第二次 Docker daemon 已热身（CLI 连接 + 元数据缓存）。⇒ 本版做**三件套**：① 【后端】`docker_desktop._inspect_many()` —— inspect 改**批量**（一次传所有容器名，只跑 1 个子进程），耗时从 O(N) 降到 O(1) 次往返；实测 8 容器场景 **3.51s → 1.30s（快 2.7 倍）**。⚠️ 老代码注释顾虑的「批量一次失败就全盘皆输」已用**分级降级**解决：批量失败 / 数量对不上 / 某个名字缺失 ⇒ **逐个补跑那几个** ⇒ 永远不会因为批量而少显示容器；且阶段一做**名字白名单校验**（docker 侧若返回了没点名的容器，一律丢弃，等价于老行为）。② 【后端】`fnstyle_server` 加**短 TTL 缓存（5 秒）**，只存采集结果（items/hidden）；⚠️「是否已发布」与「外网 URL」**每次实时算** —— 它们在发布/撤下后会变，缓存会导致按钮状态不对（规则：可配置项不做常量快照）；publish / unpublish / refresh 三个写操作后**清缓存**。③ 【前端】`docker-desktop.js` 补三样，让「慢」与「坏」在 UI 上可区分：加载中状态行显示**已用秒数**（「正在读取 Docker 应用列表…（已用 N 秒）」，用户知道它在跑不是死了）；失败后**自动重试 2 次**（间隔递增 1.2s / 2.4s，覆盖 Docker daemon 抖动）；最终失败态给一个**「重试」按钮**（不用用户去顶部找「刷新列表」）；★ 关键修复：失败后把 `loaded` 复位 —— 否则用户离开「系统工具」标签再回来时 ensure() 不会重新加载（loaded=true ⇒ 直接跳过）⇒ 页面一直停在失败态、必须手动点刷新，**这正是老板说的「要刷新一下才行」**。本次新增三个正式探针：verify/probe_docker_load_perf.py（行为级 32 项：批量优先 / 批量失败降级逐个 / 数量对不上补跑 / 顺序不保证仍按 Name 对上 / 外来容器被丢弃 / TTL 命中不重跑 / 过期重采集 / 三处写操作清缓存 / published 与 externalUrl 不进缓存）；verify/probe_docker_backend_cost.py（耗时 A/B 对比 6 项：批量 vs 逐个同条件比耗，并做**变异测试**确认能把「批量退化回逐个」抓住）；verify/probe_docker_load_ui.py（浏览器级 16 项：已用秒数 / 自动重试次数 / 重试按钮 / 失败后 loaded 复位 ⇒ 切标签能自动重载 / 成功路径不受影响）。三探针 54/54 全绿，全量回归 53/53 通过。",
-  "sha256": "067719402fe0f4508b9671655e58e4839f8fd204e2b04bbbb6e7f7e73c688082",
-  "md5": "46f629b5fda49d95ac9d7cdbe4ac0d17",
-  "size": 1709840,
-  "releaseDate": "2026-12-10T11:17:20Z",
-  "publishedAt": "2026-12-10T11:17:20Z"
+  "version": "1.2.31",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.31/fnstyle_1.2.31_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.31/fnstyle_1.2.31_all.fpk",
+  "changelog": "1.2.31：修复「版本号显示自相矛盾」并**从机制上杜绝**这类问题复发（老板 2026-12-10 实测截图：顶部版本胶囊显示 v1.2.30，但更新横幅却写「发现新版本 v1.2.30（当前 v1.2.29）」⇒ 同一个页面两个版本号打架，且「立即更新」会把已经是 1.2.30 的包再装一遍）。★ 根因（**不是偶发疏忽，是机制性缺陷**）：版本号**散落硬编码在 7 个文件**里（manifest / version.json / index.html / app.js / monitor_collect.py / app_version.py / index.cgi）；而 build.sh 原本**只注入 app_version.py**，`index.cgi` 的 `APP_VERSION` 完全靠人工改；升版脚本 `_bump_version_json.py` 又只管 version.json 的 9 个键 ⇒ **漏任何一处就溜到实机**，且此前**没有任何探针检查版本号一致性** ⇒ 漏改一路畅通无阻。⇒ 本版做**四层加固**：① 【结构】`index.cgi` 的 APP_VERSION 改为**构建期占位符** `__APP_VERSION__`，由 build.sh 在打包副本里整行 perl 替换成真值（并追加 `bash -n` 语法校验，防止注入出错导致整个 CGI 500）⇒ **人工不再需要碰它**；② 【流程】升版脚本 `_bump_version_json.py` 新增 `sync_version_sites()`，**一次同步全部真值版本号点**（manifest / index.html / app.js / monitor_collect.py / app_version.py），并在结束时逐点复核 + 断言构建期点仍是占位符 ⇒ **漏改会直接报错退出**，不再静默通过；③ 【探针】新增 `verify/probe_version_consistency.py`（**20 项**）：A 段断言 7 处版本号全等、B 段断言「构建产物里 index.cgi 的 APP_VERSION == manifest.version」且注入后 CGI 仍是合法 shell、C 段**变异测试**（改坏一处必须变红）、D 段断言 build.sh 的注入契约与升版脚本的同步能力；④ 【防御】`app_version.py` 的路径 B 从 index.cgi 抠版本号时，新增「必须形如 x.y.z」的校验 ⇒ 源码态读到占位符会**自动跳过**落到 version.json，行为不变。另修 `app_version.py` 的一个潜在隐患：原先只要匹配到非空字符串就返回，若 index.cgi 被写入 `unset` 之类非版本号，会被当成版本号带进版本闸门。",
+  "sha256": "ac3dd0437ed1ad855780f4a16663375ac02691acea153de37c839bf56b1e91f5",
+  "md5": "454d531e7a228d76ade5c3a608d0c4d8",
+  "size": 1709986,
+  "releaseDate": "2026-12-10T12:32:58Z",
+  "publishedAt": "2026-12-10T12:32:58Z"
 }

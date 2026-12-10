@@ -115,6 +115,39 @@ else
     exit 1
 fi
 
+# 🔴🔴🔴 v1.2.31：**同样注入 index.cgi 的 APP_VERSION**。
+#
+#   事故（2026-12-10 实机）：v1.2.30 升版时**漏改了 index.cgi 的 APP_VERSION**
+#   ⇒ NAS 上 `/api/version` 返回 current="1.2.29"
+#   ⇒ 页面顶部胶囊 v1.2.30、更新横幅却写「（当前 v1.2.29）」⇒ 同页两版本号打架
+#   ⇒ 且「立即更新」会把已经是 1.2.30 的包再装一遍。
+#
+#   ★ 根因是**机制性缺陷**：版本号散落 7 个文件，只有 app_version.py 被注入，
+#     其余 6 处全靠人工 ⇒ 漏一处就溜到实机，且**没有任何探针能发现**。
+#   ⇒ 正解：把「靠人工」的点全部收进构建期注入，
+#     再由 verify/probe_version_consistency.py 兜底（7 处必须全等）。
+#
+#   ⚠️ 同样只改打包副本，不动源码（保可重复构建铁律）。
+if [ -f "$TMP_APP/ui/index.cgi" ]; then
+    # ⚠️ 必须替换**整行**：源码里写的是 `APP_VERSION="__APP_VERSION__"`，
+    #    只替换占位符本身会得到 `APP_VERSION=""1.2.31""` ⇒ CGI 语法错误。
+    perl -pi -e 's/^APP_VERSION\s*=\s*"[^"]*"/APP_VERSION="'"$VERSION"'"/' \
+        "$TMP_APP/ui/index.cgi"
+    if ! grep -q "^APP_VERSION=\"$VERSION\"$" "$TMP_APP/ui/index.cgi"; then
+        echo "[fail] 版本号注入 index.cgi 失败" >&2
+        exit 1
+    fi
+    # ⚠️ 注入后 CGI 必须仍是合法 shell（语法错 ⇒ 整个 CGI 500）
+    if ! bash -n "$TMP_APP/ui/index.cgi" 2>/dev/null; then
+        echo "[fail] 注入后 index.cgi 语法错误" >&2
+        exit 1
+    fi
+    echo "[3c/6] 版本号已注入 ui/index.cgi: $VERSION"
+else
+    echo "[fail] 缺少 ui/index.cgi" >&2
+    exit 1
+fi
+
 # ⚠️⚠️ 必须让构建**可重复**（deterministic）！
 #
 #   问题（2026-11-13 实测）：`tar czf` 会把
