@@ -43,7 +43,13 @@ PKG = "fnstyle"
 # ---------------------------------------------------------------------------
 GROUPS = [
     {"key": "app", "title": "应用清理残留", "icon": "📦"},
-    {"key": "ai", "title": "AI 工具操作残留", "icon": "🤖"},
+    # ⚠️ v1.2.35：**AI 工具操作残留**分组已移除（老板需求：去掉该清理分类）。
+    #    ⇒ 对应的 4 个 kind（ai_probe_dir / ai_probe_fpk / ai_tmp_out /
+    #      ai_shell_scratch）也一并从 KINDS / KIND_ORDER / SCANNERS /
+    #      KIND_TIMEOUT 中摘掉 ⇒ 标签页不再出现，扫描不再产出该类项。
+    #    ★ 扫描器函数（scan_ai_residue 等）**保留定义但不调用**：
+    #      万一将来要恢复，只要把 4 个 kind 加回 KIND_ORDER 即可，
+    #      且能立刻确认当时的行为没变（比重新实现安全）。
     {"key": "docker", "title": "Docker 残留垃圾", "icon": "🐳"},
     {"key": "system", "title": "系统相关垃圾", "icon": "🧹"},
 ]
@@ -63,11 +69,10 @@ KINDS = {
     "app_shares_orphan": ("app", "应用数据共享孤儿", "caution"),
     # ★ v1.2.32：宿主侧卸载残留（@appconf 有而 @appcenter 无 ⇒ 已卸载）
     "app_host_conf_residue": ("app", "宿主配置残留", "safe"),
-    # ---- B AI 工具操作残留 ----
-    "ai_probe_dir": ("ai", "助手探针临时目录", "safe"),
-    "ai_probe_fpk": ("ai", "助手探针安装包", "safe"),
-    "ai_tmp_out": ("ai", "助手临时输出目录", "safe"),
-    "ai_shell_scratch": ("ai", "助手脚本草稿", "caution"),
+    # ⚠️ v1.2.35：AI 组 4 个 kind 已移除（老板需求：去掉该清理分类）
+    #    —— ai_probe_dir / ai_probe_fpk / ai_tmp_out / ai_shell_scratch
+    #    ⇒ 不在 KINDS 里 ⇒ 扫描不产出、api_kinds 不返回、
+    #      执行期 _path_allowed 也永不会被问到这 4 类。
     # ---- C Docker 残留垃圾 ----
     "docker_dangling_image": ("docker", "悬空镜像", "safe"),
     "docker_dangling_volume": ("docker", "悬空数据卷", "caution"),
@@ -93,7 +98,7 @@ KIND_ORDER = [
     "app_meta_shell", "app_data_residue", "app_conf_residue", "app_home_residue",
     "appcenter_download", "appcenter_upload", "app_shares_orphan",
     "app_host_conf_residue",
-    "ai_probe_dir", "ai_probe_fpk", "ai_tmp_out", "ai_shell_scratch",
+    # ⚠️ v1.2.35：AI 组 4 个 kind 已移除（老板需求：去掉该清理分类）
     "docker_dangling_image", "docker_dangling_volume", "docker_build_cache",
     "docker_stopped", "docker_logs", "docker_dead_dirs",
     "sys_tmp_old", "sys_log_old", "sys_coredump", "sys_var_tmp",
@@ -538,7 +543,16 @@ def scan_ai_residue():
 
     范围：助手（阿策）在 NAS 上留下的探针目录、探针 fpk、临时输出、脚本草稿。
     ⚠️ **绝不碰**助手的正式安装目录与用户数据（@appshare/fnstyle 下的 deskdata 等）。
+
+    ⚠️⚠️ **v1.2.35 已下线**（老板需求：去掉「AI 工具操作残留」清理分类）。
+    #   该 kind 已从 KINDS / KIND_ORDER / SCANNERS 中移除 ⇒ 本函数**永不调用**。
+    #   ★ 代码保留是为了「将来要恢复时行为完全不变」，但**必须显式下线**：
+    #     这里的 ai_probe_dir / ai_probe_fpk / ai_tmp_out 已不在 KINDS 里，
+    #     一旦误接线，产出的项会因 kind 未知而无法执行（静默失效）。
+    #   ⇒ 保留定义 + 加守卫（直接返回空），万一被误调用也**不会产出无效项**。
     """
+    return []
+    # ↓↓↓ 以下为保留的历史实现（已下线，不可达）↓↓↓
     items = []
     # 1) 探针临时目录（.nas-probe 等）与探针 fpk
     for vol in list_volumes():
@@ -1449,7 +1463,14 @@ def _scan_ai_shell_scratch():
 
     扫两处：卷下用户目录根、卷下 docker 目录（探针最爱扔的地方，
     但**只认特征文件名**，不碰 docker 系统目录）。
+
+    ⚠️⚠️ **v1.2.35 已下线**（老板需求：去掉「AI 工具操作残留」清理分类）。
+    #   ai_shell_scratch 已从 KINDS / KIND_ORDER / SCANNERS 中移除
+    #   ⇒ 本函数**永不调用**；保留定义是为了将来恢复时行为不变。
+    #   ⇒ 同样加下线守卫：误调用时返回空，不产出 kind 未知的无效项。
     """
+    return []
+    # ↓↓↓ 以下为保留的历史实现（已下线，不可达）↓↓↓
     out = []
     seen = set()
     for vol in list_volumes():
@@ -1857,10 +1878,9 @@ SCANNERS = {
     "appcenter_upload": [scan_app_residue],
     "app_shares_orphan": [_scan_shares_orphan],
     "app_host_conf_residue": [_scan_host_conf_residue],
-    "ai_probe_dir": [scan_ai_residue],
-    "ai_probe_fpk": [scan_ai_residue],
-    "ai_tmp_out": [scan_ai_residue],
-    "ai_shell_scratch": [_scan_ai_shell_scratch],
+    # ⚠️ v1.2.35：AI 组 4 个 kind 已移除（老板需求：去掉该清理分类）
+    #    ⇒ 扫描器函数 scan_ai_residue / _scan_ai_shell_scratch **保留定义**
+    #      但不再被 SCANNERS 引用 ⇒ 永不执行。
     # ⚠️ v1.2.26：Docker 组按 kind **拆成独立扫描器**。
     #    原因（实机事故）：870 个悬空卷的 inspect+du 会跑很久，
     #    混在同一个 scan_docker() 里 ⇒ 第一个 kind 就把 30 秒预算耗光
@@ -1904,10 +1924,7 @@ KIND_TIMEOUT = {
     "appcenter_upload": 20,
     "app_shares_orphan": 30,
     "app_host_conf_residue": 30,
-    "ai_probe_dir": 25,
-    "ai_probe_fpk": 20,
-    "ai_tmp_out": 15,
-    "ai_shell_scratch": 25,
+    # ⚠️ v1.2.35：AI 组 4 个 kind 已移除（老板需求：去掉该清理分类）
     "sys_tmp_old": 25,
     "sys_var_tmp": 15,
     "sys_coredump": 15,
@@ -2121,49 +2138,12 @@ def _path_allowed(kind, path):
         if not re.match(r"^\d{14}$", name):
             return False, "仅允许 14 位时间戳目录"
         return True, ""
-    if kind == "ai_probe_dir":
-        # ⚠️ 双条件：① 路径形态是 /volN/<用户>/.<隐藏目录>
-        #    ② 目录名在**探针命名白名单**里（`.@#local` 等系统目录不在其中）
-        if not _under_vol_user_hidden(path):
-            return False, "需为 /volN/<用户>/.<隐藏目录>"
-        if not _is_ai_probe_dir_name(os.path.basename(path)):
-            return False, "目录名不在助手探针白名单内"
-        return True, ""
-    if kind == "ai_probe_fpk":
-        if not path.endswith(".fpk"):
-            return False, "需为 .fpk 文件"
-        return (_under_vol_user_hidden(os.path.dirname(path)) or
-                any(path.startswith(os.path.join(v, u) + "/")
-                    for v in _vol_prefixes() for u in _list_user_dirs(v)),
-                "需位于 /volN/<用户>/ 下")
-    if kind == "ai_tmp_out":
-        # 助手自身 var 下的 tmp/scratch/out/work。
-        # ⚠️ 不能写死某一条路径：助手的 var 目录在不同机器上落点不同
-        #    （/var/apps/<pkg>/var 或 /usr/local/apps/@appdata/<pkg>，
-        #    软链解到卷上的 @appdata/<pkg>/var）⇒ 先算出真实 var 根再判定。
-        # ⚠️⚠️ 比较时**两边都要 realpath**：某些系统 /var 本身就是软链
-        #    （macOS 的 /var -> /private/var）⇒ 只归一化一侧会永远对不上。
-        try:
-            real_path = os.path.realpath(path)
-        except Exception:
-            real_path = path
-        for real in _self_var_roots():
-            if real_path == real or real_path.startswith(real + "/"):
-                if os.path.basename(path) in ("tmp", "scratch", "out", "work"):
-                    return True, ""
-        return False, "仅允许助手自身 var 下的临时目录"
-    if kind == "ai_shell_scratch":
-        base = os.path.basename(path).lower()
-        if not any(p.match(base) for p in AI_SCRATCH_PATTERNS):
-            return False, "文件名不匹配助手草稿特征"
-        for v in _vol_prefixes():
-            for u in _list_user_dirs(v):
-                pre = os.path.join(v, u)
-                if path.startswith(pre + "/"):
-                    return True, ""
-            if path.startswith(os.path.join(v, "docker") + "/"):
-                return True, ""
-        return False, "需位于 /volN/<用户>/ 或 /volN/docker/ 下"
+    # ⚠️ v1.2.35：AI 组 4 个 kind（ai_probe_dir / ai_probe_fpk /
+    #    ai_tmp_out / ai_shell_scratch）已移除（老板需求：去掉该清理分类）
+    #    ⇒ 这里的执行期校验分支**一并移除**：
+    #      留着会让后来者以为这些 kind 还能被清理。
+    #    ★ 安全边界**不受影响**：这 4 类已不在 KINDS 里，
+    #      execute_one 一进门就 `if kind not in KINDS: return False`。
     if kind == "docker_logs":
         if not path.endswith("-json.log"):
             return False, "需为容器日志文件"
@@ -2517,6 +2497,32 @@ def api_scan(kinds=None):
     }
 
 
+# ★★ v1.2.35：单次请求允许的最大清理项数。
+#
+#   背景：v1.2.23 初始版设的上限是 **500**，那时实机只有 937 项 ⇒ 够用。
+#   v1.2.33 新增「选择所有项目（全部）」后，实机扫描已达 **1439 项**
+#   ⇒ 点一次「全部」必然撞上限，报「清理失败：单次清理项过多」。
+#   ⇒ 这是**新功能撞旧护栏**，不是误操作 ⇒ 护栏要随规模上调。
+#
+#   ⚠️ 这条上限**只防「一次请求塞爆 CGI」的滥用**，**不是安全护栏**：
+#      真正的安全边界是下面 execute_one 里**逐项的二次校验**
+#      （保护名单 + 路径形态 + kind 分派），与总项数无关。
+#      ⇒ 放大上限**不会**放宽任何删除权限。
+#
+#   ⚠️⚠️ **为什么不能无限大**：执行是**串行**的，而 Docker 类每项都要
+#      fork 一次 docker 进程（约 0.3~1 秒/项）⇒ 1439 项全是最慢类型时
+#      总耗时可达 **700+ 秒**。
+#      而 index.cgi 的转发 curl 是 `--max-time 180` ⇒ 单批必须能在
+#      **180 秒内跑完**，否则 curl 先超时、但服务端仍在继续删 ⇒
+#      前端拿到「服务未就绪」而实际已删了一半（状态不可知）。
+#      ⇒ **单批上限必须按「最慢类型 × 180 秒」反推**，而不是随便取整。
+#
+#   ⇒ 取 200：即使 200 项全是 Docker（200 × 1s = 200s）也接近上限，
+#     而实测中 Docker 类占比极低（实机 1439 项里绝大多数是文件删除），
+#     ⇒ 实际耗时远低于上限。
+MAX_ITEMS_PER_CALL = 200
+
+
 def api_execute(items):
     """执行接口（写）。
 
@@ -2526,9 +2532,15 @@ def api_execute(items):
     """
     if not isinstance(items, list):
         return {"success": False, "error": "参数格式错误"}
-    if len(items) > 500:
+    if len(items) > MAX_ITEMS_PER_CALL:
         return {"success": False, "error": "单次清理项过多"}
 
+def _execute_items(items):
+    """逐项执行清理，返回 (results, done, failed, freed)。
+
+    ★ 每项在删除前会**再校验一次**保护名单 + 路径形态。
+    ★ 逐项执行、逐项记录成功失败 ⇒ 失败不影响其它项。
+    """
     results = []
     freed = 0
     done = 0
@@ -2556,7 +2568,11 @@ def api_execute(items):
             "message": msg, "freed": int(fb or 0),
             "freed_text": human_size(fb),
         })
+    return results, done, failed, freed
 
+
+def _write_history(results, done, failed, freed, extra=None):
+    """把一次清理的结果写入历史（保留最近 100 条）。"""
     rec = {
         "time": int(time.time()),
         "done": done, "failed": failed,
@@ -2564,10 +2580,35 @@ def api_execute(items):
         "items": [{"kind": r["kind"], "path": r["path"], "ok": r["ok"],
                     "message": r["message"]} for r in results[:50]],
     }
+    if isinstance(extra, dict):
+        rec.update(extra)
     try:
         append_history(rec)
     except Exception:
         pass
+    return rec
+
+
+def api_execute(items, no_history=False):
+    """执行接口（写）。
+
+    items: [{"kind": ..., "path": ..., "arg": ...}, ...]
+    ★ 每项在删除前会**再校验一次**保护名单 + 路径形态。
+    ★ 逐项执行、逐项记录成功失败 ⇒ 失败不影响其它项。
+
+    ★★ v1.2.35：新增 `no_history` 开关。
+    #   前端分批执行时传 True ⇒ 各批**不写历史**，
+    #   由前端汇总后调 api_history_add 写**一条合并记录**
+    #   （老板拍板：批量清理历史只留一条，不刷屏）。
+    """
+    if not isinstance(items, list):
+        return {"success": False, "error": "参数格式错误"}
+    if len(items) > MAX_ITEMS_PER_CALL:
+        return {"success": False, "error": "单次清理项过多"}
+
+    results, done, failed, freed = _execute_items(items)
+    if not no_history:
+        _write_history(results, done, failed, freed)
 
     return {
         "success": True,
@@ -2575,6 +2616,142 @@ def api_execute(items):
         "freed_bytes": freed,
         "freed_text": human_size(freed),
         "results": results,
+    }
+
+
+def api_history_add(obj):
+    """★ v1.2.35：追加一条清理历史（合并记录用）。
+
+    前端分批执行完成后，把各批结果汇总成**一条**历史写进来。
+    入参：{done, failed, freed, items:[{kind,path,ok,message}], batches, batch_total}
+    """
+    if not isinstance(obj, dict):
+        return {"success": False, "error": "参数格式错误"}
+    items = obj.get("items")
+    if not isinstance(items, list):
+        items = []
+    clean = []
+    for it in items[:50]:
+        if not isinstance(it, dict):
+            continue
+        clean.append({
+            "kind": str(it.get("kind") or ""),
+            "path": str(it.get("path") or ""),
+            "ok": bool(it.get("ok")),
+            "message": str(it.get("message") or "")[:160],
+        })
+    freed = int(obj.get("freed") or 0)
+    done = int(obj.get("done") or 0)
+    failed = int(obj.get("failed") or 0)
+    extra = {}
+    if obj.get("batches"):
+        extra["batches"] = int(obj.get("batches") or 0)
+    if obj.get("batch_total"):
+        extra["batch_total"] = int(obj.get("batch_total") or 0)
+    rec = _write_history(clean, done, failed, freed, extra=extra)
+    return {"success": True, "record": rec}
+
+
+def _chunk_by_kind(items, limit):
+    """把待执行项切成若干批，**同一 kind 的项尽量不跨批**。
+
+    ★ 为什么按 kind 分组切批（而不是简单顺序切片）：
+    #   顺序切片会把同一 kind 拦腰截断 ⇒ 同一类残留被拆到两批里，
+    #   一旦第二批失败，前面的批次已经把同类删了一半 ⇒ 语义割裂、难排查。
+    #   ⇒ 先按 kind 聚合，某个 kind 自身就超限时再按顺序拆它。
+    """
+    groups = []
+    by_kind = {}
+    order = []
+    for it in items:
+        kind = str(it.get("kind") or "") if isinstance(it, dict) else ""
+        if kind not in by_kind:
+            by_kind[kind] = []
+            order.append(kind)
+        by_kind[kind].append(it)
+    for kind in order:
+        lst = by_kind[kind]
+        while len(lst) > limit:
+            groups.append(lst[:limit])
+            lst = lst[limit:]
+        if lst:
+            groups.append(lst)
+    # ★ 批次过多时把不足 limit 的小批**合并**（减少往返），
+    #   但不跨越 kind 边界。
+    merged = []
+    for g in groups:
+        if merged:
+            last_kind = str(merged[-1][0].get("kind") or "") \
+                if isinstance(merged[-1][0], dict) else ""
+            this_kind = str(g[0].get("kind") or "") if isinstance(g[0], dict) else ""
+            if (last_kind == this_kind and
+                    len(merged[-1]) + len(g) <= limit):
+                merged[-1].extend(g)
+                continue
+        merged.append(list(g))
+    return merged
+
+
+def api_execute_batch(items):
+    """★ v1.2.35：批量执行接口（写）。
+
+    ★ 为什么要它：v1.2.23 起的单次上限 500 项，在实机 1439 项下被
+    #   「选择所有项目（全部）」必然撞穿 ⇒ 报「清理失败：单次清理项过多」。
+    #   ⇒ 本接口在**服务端**把大批切成小批顺序执行，
+    #     前端只需发一次请求，历史也天然是**一条合并记录**。
+
+    ★ 安全边界不变：每一项仍然走 execute_one 的**二次校验**
+    #   （保护名单 + 路径形态 + kind 分派），与批大小无关。
+    ★ 单批异常**不中断**后续批次 ⇒ 最大化清理成功率。
+    """
+    if not isinstance(items, list):
+        return {"success": False, "error": "参数格式错误"}
+    if not items:
+        return {"success": False, "error": "没有要清理的项"}
+    # ★ 总项数硬上限：防止畸形/恶意请求一次性触发上万次删除。
+    if len(items) > MAX_ITEMS_PER_CALL * 4:
+        return {"success": False, "error": "单次清理项过多"}
+
+    batches = _chunk_by_kind(items, MAX_ITEMS_PER_CALL)
+    all_results = []
+    total_done = 0
+    total_failed = 0
+    total_freed = 0
+    batch_reports = []
+    for idx, batch in enumerate(batches):
+        try:
+            res, done, failed, freed = _execute_items(batch)
+        except Exception as e:
+            # ★ 单批整体异常也不中断后续批次
+            res, done, failed, freed = [], 0, len(batch), 0
+            batch_reports.append({
+                "index": idx + 1, "total": len(batches),
+                "count": len(batch), "done": 0, "failed": failed,
+                "error": "批次执行异常: %s" % str(e)[:120],
+            })
+            total_failed += failed
+            continue
+        all_results.extend(res)
+        total_done += done
+        total_failed += failed
+        total_freed += int(freed or 0)
+        batch_reports.append({
+            "index": idx + 1, "total": len(batches),
+            "count": len(batch), "done": done, "failed": failed,
+        })
+
+    # ★ 历史**合并成一条**（老板拍板：批量清理只留一条记录）
+    _write_history(all_results, total_done, total_failed, total_freed,
+                   extra={"batches": len(batches), "batch_total": len(items)})
+
+    return {
+        "success": True,
+        "done": total_done, "failed": total_failed,
+        "freed_bytes": total_freed,
+        "freed_text": human_size(total_freed),
+        "batches": len(batches),
+        "batch_reports": batch_reports,
+        "results": all_results,
     }
 
 

@@ -656,6 +656,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._handle_cleanup_execute()
             self._send_json(405, {"success": False, "error": "该接口需要 POST"})
             return True
+        # ★ v1.2.35：批量执行（服务端切批，前端一次请求搞定上千项）
+        if p == "/api/cleanup/execute_batch":
+            if self.command == "POST":
+                return self._handle_cleanup_execute_batch()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
         if p == "/api/cleanup/kinds":
             return self._handle_cleanup_kinds()
         if p == "/api/cleanup/scope":
@@ -664,6 +670,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_cleanup_scope_get()
         if p == "/api/cleanup/history":
             return self._handle_cleanup_history()
+        # ★ v1.2.35：写一条合并后的清理历史（前端分批执行后调用）
+        if p == "/api/cleanup/history_add":
+            if self.command == "POST":
+                return self._handle_cleanup_history_add()
+            self._send_json(405, {"success": False, "error": "该接口需要 POST"})
+            return True
         return False
 
     def _handle_storage_scan(self):
@@ -917,8 +929,39 @@ class Handler(BaseHTTPRequestHandler):
     def _handle_cleanup_execute(self):
         """执行清理（POST，写）。
 
+        body: {"items": [{"kind": "...", "path": "...", "arg": "..."}, ...],
+               "no_history": true}
+        ⚠️ 每项在删除前会再校验一次保护名单 + 路径形态（后端强制）。
+        ★ v1.2.35：body 带 `no_history: true` 时本批**不写历史**
+          （前端分批执行用；汇总后由 /api/cleanup/history_add 写一条）。
+        """
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        items = (body or {}).get("items")
+        if not isinstance(items, list):
+            self._send_json(400, {"success": False, "error": "缺少 items 参数"})
+            return True
+        no_history = bool((body or {}).get("no_history"))
+        try:
+            res = _CLEANUP.api_execute(items, no_history=no_history)
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200, res)
+        return True
+
+    def _handle_cleanup_execute_batch(self):
+        """★ v1.2.35：批量清理执行（POST）。
+
         body: {"items": [{"kind": "...", "path": "...", "arg": "..."}, ...]}
         ⚠️ 每项在删除前会再校验一次保护名单 + 路径形态（后端强制）。
+        ★ 与 /api/cleanup/execute 的区别：**服务端切批**执行，
+          前端一次请求即可清理上千项，历史合并为一条记录。
         """
         if _CLEANUP is None:
             return self._cleanup_unavailable()
@@ -932,7 +975,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"success": False, "error": "缺少 items 参数"})
             return True
         try:
-            res = _CLEANUP.api_execute(items)
+            res = _CLEANUP.api_execute_batch(items)
         except Exception as e:
             self._send_json(500, {"success": False, "error": str(e)})
             return True
@@ -947,6 +990,28 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, _CLEANUP.api_kinds())
         except Exception as e:
             self._send_json(500, {"success": False, "error": str(e)})
+            return True
+
+    def _handle_cleanup_history_add(self):
+        """★ v1.2.35：追加一条合并后的清理历史（POST，写）。
+
+        body: {done, failed, freed, items:[...], batches, batch_total}
+        ★ 前端分批执行完成后调用 ⇒ 历史里只留**一条**总记录
+          （老板拍板：批量清理不刷屏）。
+        """
+        if _CLEANUP is None:
+            return self._cleanup_unavailable()
+        try:
+            body = self._read_json_body()
+        except Exception as e:
+            self._send_json(400, {"success": False, "error": "请求体解析失败：%s" % e})
+            return True
+        try:
+            res = _CLEANUP.api_history_add(body or {})
+        except Exception as e:
+            self._send_json(500, {"success": False, "error": str(e)})
+            return True
+        self._send_json(200, res)
         return True
 
     def _handle_cleanup_scope_get(self):

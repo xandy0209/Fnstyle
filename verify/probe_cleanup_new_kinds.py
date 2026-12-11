@@ -294,13 +294,18 @@ for k in ("sys_trim_log", "sys_pkg_cache", "sys_man_cache",
 # api_kinds 能吐出来
 res = CL.api_kinds()
 kinds_out = {k["kind"] for k in res["kinds"]}
-check("api_kinds 吐出全部 28 类", len(res["kinds"]) == 28, len(res["kinds"]))
+check("api_kinds 吐出全部 24 类", len(res["kinds"]) == 24, len(res["kinds"]))
 check("api_kinds 含新类",
       {"sys_trim_log", "sys_pkg_cache", "sys_man_cache",
        "sys_app_log_rotate", "app_host_conf_residue"} <= kinds_out)
 groups_out = {g["key"] for g in res["groups"]}
-check("api_kinds 分组仍为 4 组", groups_out == {"app", "ai", "docker", "system"},
-      groups_out)
+# ★ v1.2.35：AI 组已移除 ⇒ 3 组（app/docker/system）
+check("api_kinds 分组为 3 组（AI 组已下线）",
+      groups_out == {"app", "docker", "system"}, groups_out)
+# ★ v1.2.35：AI 类不再出现在 api_kinds 里
+check("api_kinds 不再含 AI 类",
+      not any(k.startswith("ai_") for k in kinds_out),
+      sorted(k for k in kinds_out if k.startswith("ai_")))
 
 # ===========================================================================
 teardown_sandbox()

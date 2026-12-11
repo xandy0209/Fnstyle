@@ -2567,7 +2567,7 @@ PY
         exit 0
         ;;
 
-    /api/cleanup/scan|/api/cleanup/execute|/api/cleanup/kinds|/api/cleanup/scope|/api/cleanup/history)
+    /api/cleanup/scan|/api/cleanup/execute|/api/cleanup/execute_batch|/api/cleanup/kinds|/api/cleanup/scope|/api/cleanup/history|/api/cleanup/history_add)
         # 系统清理（系统工具 → 系统清理卡片）
         #
         # ⚠️ 为什么转发到 9910 而不是 CGI 自己实现：
@@ -2580,8 +2580,8 @@ PY
         CL_URL="http://127.0.0.1:9910/api/cleanup${CL_PATH}"
         CL_FILE="${TMPDIR:-/tmp}/fnstyle_cleanup.$$"
 
-        if [ "$CL_PATH" = "/execute" ] || [ "$CL_PATH" = "/scope" ]; then
-            # 这两个是写接口：必须 POST + 转发 body
+        if [ "$CL_PATH" = "/execute" ] || [ "$CL_PATH" = "/execute_batch" ] || [ "$CL_PATH" = "/history_add" ] || [ "$CL_PATH" = "/scope" ]; then
+            # 这些是写接口：必须 POST + 转发 body
             if [ "$REQ_METHOD" != "POST" ]; then
                 http_json "405 Method Not Allowed" '{"success":false,"error":"该接口仅支持 POST"}'
                 rm -f "$CL_FILE"

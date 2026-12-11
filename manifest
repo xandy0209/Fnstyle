@@ -1,5 +1,5 @@
 appname             = fnstyle
-version             = 1.2.34
+version             = 1.2.35
 display_name        = FnStyle
 desc                = 飞牛 fnOS 个性化与效率增强工具箱：集中管理系统标题栏、登录页、壁纸、毛玻璃、任务栏等个性化项，内置多源主题库一键应用；提供系统监控与常用系统工具；可将 Docker 应用发布为桌面入口并自动跟随更新；卸载后自动还原系统默认样式。
 platform            = all
@@ -15,5 +15,5 @@ desktop_applaunchname= fnstyle.main
 service_port        = 9910
 checkport           = false
 ctl_stop            = true
-changelog          = 1.2.34：系统清理选择按钮布局调整 + 卡片标题栏可点击折叠（老板 2026-12-11 需求）。① 【全局按钮移到标签行右侧】「选择所有项目（全部）」从按钮行提升为 #cleanupToolbar 的直接子节点，与分类标签行 #cleanupTabs 同级兄弟，用 margin-left:auto 推到标签行最右端；按钮行 #cleanupBulk 整体移出工具条、独立成第二行并靠左对齐（不再靠右）。② 【安全项按钮双向化】「选中所有安全项」点完变「取消选择所有安全项」，再点一次撤销**本分类**安全项的勾选；作用域严格限定本类 safe，绝不碰需确认项、绝不碰其它分类。③ 【标题栏可点击折叠】每个卡片的标题栏整体可点击收起/展开，行为与点击右侧折叠箭头按钮完全一致；标题栏加 pointer 光标与 hover 反馈；标题栏内的按钮/链接/输入框等交互元素不触发折叠。④ 【探针】新增 verify/probe_card_head_click.py（41 项：点标题文字/图标 span/空白区均可折叠、与箭头按钮共用状态、持久化、多卡片互不影响、交互元素与 body 内部不误触发）；扩充 verify/cleanup_select_semantics_harness.js（55 项）、verify/probe_cleanup_toolbar_ui.py（52 项新增 I 段）；同步 verify/cleanup_select_all_ui.py、verify/probe_cleanup_module.py 到新语义；变异测试：移除标题栏通路后探针正确报出 16 项失败 ⇒ 排除假绿；全量回归经 git stash 基线对比，零新增失败。
-checksum              = 65825c10aea98a1a8b67e9f075f59d99
+changelog          = 1.2.35：系统清理「单次清理项过多」修复 + 去掉「AI 工具操作残留」分类（老板 2026-12-11 需求）。① 【根因】v1.2.23 起后端有「单次清理项过多」护栏（原 500 项），而 v1.2.34 实机扫描已达 **1439 项** ⇒ v1.2.33 新增的「选择所有项目（全部）」**必然撞穿** ⇒ 这是**新功能撞旧护栏**，不是误操作。② 【前端自动分批】点「清理选中项」后按 **200 项/批** 自动切批，逐批汇报进度（「正在清理… 第 N / M 批（X 项）」）；**切批按 kind 聚合**（同类残留不跨批，否则一批失败会导致同类删一半、语义割裂）；**单批失败不中断**后续批次（最大化清理成功率，失败批计入失败数并提示）；批大小按最慢类型反推（Docker 类每项要 fork 一次 docker 进程，而 index.cgi 转发 curl 是 --max-time 180 ⇒ 单批必须能在 180 秒内跑完，否则 curl 先超时但服务端仍在继续删）。③ 【历史合并成一条】各批传 no_history 不写历史，全部批次结束后汇总写**一条**合并记录（含 done/failed/freed/batches/batch_total），历史不刷屏；历史写失败不影响清理结果。④ 【后端】单批上限由 500 调整为 200；新增 /api/cleanup/execute_batch（服务端切批，单批异常不中断后续）与 /api/cleanup/history_add（写合并历史）；**上限不是安全护栏**——真正的安全边界仍是 execute_one 里的逐项二次校验（保护名单 + 路径形态 + kind 精确分派），调整上限不放宽任何删除权限。⑤ 【去掉 AI 工具操作残留分类】「AI 工具操作残留」整个分组下线（分组 4→3、kind 28→24）：ai_probe_dir / ai_probe_fpk / ai_tmp_out / ai_shell_scratch 四类从 KINDS/KIND_ORDER/SCANNERS/KIND_TIMEOUT/_path_allowed 全部摘除；扫描器保留定义但加 return [] 下线守卫（防误接线产出 kind 未知的无效项）；execute_one 进门即拒未登记的 kind ⇒ 已下线类别无法被删除。⑥ 【探针】新增 verify/cleanup_batch_execute_harness.js（34 项：批上限/少量项单批/超上限多批无丢失无重复/同 kind 不跨批/单批失败不中断/各批 no_history/chunkByKind 纯逻辑/进度回调/全失败不抛异常）与 verify/probe_cleanup_batch_ui.py（23 项：真浏览器模拟实机 1439 项 ⇒ 13 个分批请求、每批 ≤200、总数无丢失无重复、每批只含 1 种 kind、各批 no_history、只 1 次 history_add、进度文案、汇总「清理完成」文案、清理后复查、无 JS 报错）；同步 probe_cleanup_module.py（262 项，含 no_history 与合并历史 9 项新增断言）、probe_cleanup_new_kinds.py（85 项）、cleanup_select_all_ui.py（59 项）、probe_cleanup_toolbar_ui.py（52 项）；变异测试：前端 BATCH_LIMIT 改大报红 3 项、不切批报红 7 项、后端忽略 no_history 报红 2 项 ⇒ 排除假绿；全量回归经 git stash 基线对比（49/4 ⇒ 49/4），零新增失败。
+checksum              = 9501489484c22a921d63a3a0f715f1ed

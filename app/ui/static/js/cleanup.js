@@ -492,6 +492,127 @@
     });
   }
 
+  /* ---------------- 分批执行（v1.2.35 新增） ----------------
+   *
+   * ★★ 为什么需要分批：
+   *   后端 v1.2.23 起有「单次清理项过多」护栏（原 500 项），
+   *   实机扫描已达 **1439 项** ⇒ v1.2.33 新增的「选择所有项目（全部）」
+   *   **必然撞穿**，报「清理失败：单次清理项过多」。
+   *   ⇒ 这是**新功能撞旧护栏**，不是误操作 ⇒ 修法是分批，不是禁止全选。
+   *
+   * ★ 为什么切批要**按 kind 聚合**（而不是顺序切片）：
+   *   顺序切片会把同一 kind 拦腰截断 ⇒ 同类残留被拆到两批，
+   *   一旦第二批失败，第一批已经把同类删了一半 ⇒ 语义割裂、难排查。
+   *   ⇒ 先按 kind 聚合，某个 kind 自身超限再按顺序拆它。
+   *
+   * ★★ 为什么批大小要**按最慢类型反推**（而不是随便取整）：
+   *   执行是串行的；Docker 类每项都要 fork 一次 docker 进程
+   *   （约 0.3~1 秒/项）；而 index.cgi 的转发 curl 是 `--max-time 180`
+   *   ⇒ 单批必须能在 180 秒内跑完，否则 curl 先超时、
+   *   **但服务端仍在继续删** ⇒ 前端拿到「服务未就绪」而实际已删一半。
+   *   ⇒ 批大小取保守值（BATCH_LIMIT）。
+   */
+  var BATCH_LIMIT = 200;
+
+  /* 把待执行项切成若干批（同 kind 不跨批，除非该 kind 自身超限） */
+  function chunkByKind(list, limit) {
+    var byKind = [], order = [], map = {};
+    list.forEach(function (it) {
+      var k = it.kind || '';
+      if (!map[k]) { map[k] = []; order.push(k); }
+      map[k].push(it);
+    });
+    order.forEach(function (k) {
+      var lst = map[k];
+      while (lst.length > limit) {
+        byKind.push(lst.slice(0, limit));
+        lst = lst.slice(limit);
+      }
+      if (lst.length) byKind.push(lst);
+    });
+    /* 合并不足 limit 的相邻同 kind 小批（减少往返） */
+    var merged = [];
+    byKind.forEach(function (g) {
+      if (merged.length) {
+        var lk = merged[merged.length - 1][0].kind || '';
+        var tk = g[0].kind || '';
+        if (lk === tk && merged[merged.length - 1].length + g.length <= limit) {
+          merged[merged.length - 1] = merged[merged.length - 1].concat(g);
+          return;
+        }
+      }
+      merged.push(g);
+    });
+    return merged;
+  }
+
+  /* 逐批执行；单批失败**不中断**后续批次；汇总全部结果
+   *
+   * ★ v1.2.35：各批传 `no_history: true` ⇒ **不写历史**；
+   *   全部批次结束后由调用方调 history_add 写**一条合并记录**
+   *   （老板拍板：批量清理历史只留一条，不刷屏）。
+   */
+  function executeInBatches(payloadList, onProgress) {
+    var batches = chunkByKind(payloadList, BATCH_LIMIT);
+    var agg = {
+      success: true, done: 0, failed: 0, freed_bytes: 0,
+      freed_text: '', results: [], batchErrors: [], batchCount: batches.length
+    };
+    var idx = 0;
+
+    function step() {
+      if (idx >= batches.length) {
+        agg.freed_text = humanSize(agg.freed_bytes);
+        return Promise.resolve(agg);
+      }
+      var batch = batches[idx];
+      var no = idx + 1, total = batches.length;
+      if (onProgress) onProgress(no, total, batch.length);
+      return api('api/cleanup/execute', {
+        method: 'POST',
+        body: { items: batch, no_history: true },
+        timeout: 300000
+      }).then(function (r) {
+        if (r && r.success) {
+          agg.done += r.done || 0;
+          agg.failed += r.failed || 0;
+          agg.freed_bytes += r.freed_bytes || 0;
+          agg.results = agg.results.concat(r.results || []);
+        } else {
+          /* ★ 单批失败**不中断**后续批次 —— 最大化清理成功率。
+           *   这批的项算失败，但后面的批照常执行。 */
+          agg.failed += batch.length;
+          agg.batchErrors.push({
+            batch: no, total: total,
+            error: (r && (r.error || r.message)) || '未知错误'
+          });
+        }
+        idx++;
+        return step();
+      });
+    }
+    return step();
+  }
+
+  /* ★ v1.2.35：把分批结果汇总写成**一条**清理历史 */
+  function writeMergedHistory(agg) {
+    return api('api/cleanup/history_add', {
+      method: 'POST',
+      body: {
+        done: agg.done || 0,
+        failed: agg.failed || 0,
+        freed: agg.freed_bytes || 0,
+        items: (agg.results || []).slice(0, 50),
+        batches: agg.batchCount || 0,
+        batch_total: (agg.results || []).length
+      },
+      timeout: 20000
+    }).catch(function () {
+      /* ★ 历史写失败**绝不影响**清理结果（清理已经真实发生了） */
+      return { success: false };
+    });
+  }
+
   function doExecute() {
     if (executing) return;
     var picked = items.filter(function (it) { return checked[keyOf(it)]; });
@@ -518,28 +639,51 @@
     var payload = picked.map(function (it) {
       return { kind: it.kind, path: it.path, arg: it.arg || '' };
     });
-    api('api/cleanup/execute', {
-      method: 'POST', body: { items: payload }, timeout: 300000
-    }).then(function (r) {
+    /* ★ v1.2.35：自动分批执行 —— 超过单批上限时自动切批，
+     *   逐批汇报进度；单批失败不中断后续批次。 */
+    executeInBatches(payload, function (no, total, cnt) {
+      setStatus('正在清理… 第 ' + no + ' / ' + total + ' 批（' + cnt + ' 项）');
+    }).then(function (agg) {
       executing = false;
-      if (!r || !r.success) {
-        setStatus('清理失败：' + ((r && (r.error || r.message)) || '未知错误'));
-        notify('清理失败：' + ((r && (r.error || r.message)) || '未知错误'), 'err');
+      if (!agg || !agg.success) {
+        setStatus('清理失败：' + ((agg && (agg.error || agg.message)) || '未知错误'));
+        notify('清理失败：' + ((agg && (agg.error || agg.message)) || '未知错误'), 'err');
         render();
-        return;
+        return agg;
       }
-      var done = r.done || 0, failed = r.failed || 0;
+      var done = agg.done || 0, failed = agg.failed || 0;
       setStatus('清理完成：成功 ' + done + ' 项' +
         (failed ? ('，失败 ' + failed + ' 项') : '') +
-        '，回收 ' + (r.freed_text || humanSize(r.freed_bytes)) + '。正在重新扫描…');
-      if (failed) {
-        var bad = (r.results || []).filter(function (x) { return !x.ok; }).slice(0, 3);
-        notify('有 ' + failed + ' 项未能清理：' + bad.map(function (x) {
-          return (x.kind || '') + ' ' + (x.message || '');
-        }).join('；'), 'err');
+        '，回收 ' + (agg.freed_text || humanSize(agg.freed_bytes)) + '。正在重新扫描…');
+      if (agg.batchErrors && agg.batchErrors.length) {
+        notify('有 ' + agg.batchErrors.length + ' 批未能清理：' +
+          agg.batchErrors.map(function (b) {
+            return ('第 ' + b.batch + '/' + b.total + ' 批 ' + b.error);
+          }).join('；').slice(0, 200), 'err');
       }
-      /* ★ 清理后**必须复查**（CowButler 的教训：报告成功、再扫还在） */
-      doScan();
+      if (failed) {
+        var bad = (agg.results || []).filter(function (x) { return !x.ok; }).slice(0, 3);
+        if (bad.length) {
+          notify('有 ' + failed + ' 项未能清理：' + bad.map(function (x) {
+            return (x.kind || '') + ' ' + (x.message || '');
+          }).join('；'), 'err');
+        }
+      }
+      /* ★ v1.2.35：写**一条**合并历史（各批本身带 no_history 没写）。
+       *   ★ 放在 setStatus **之后**：历史是一次网络往返，
+       *     若先 await 它再设状态 ⇒ 用户要干等一个来回才看到「清理完成」。
+       *   ⇒ 先给用户反馈，再补写历史；历史写失败**不影响**清理结果。 */
+      writeMergedHistory(agg);
+      /* ★ 清理后**必须复查**（CowButler 的教训：报告成功、再扫还在）
+       *
+       * ★★ 必须**延后一个 tick** 再扫：doScan() 第一件事就是
+       *    setStatus('正在扫描各类垃圾…')，而它与上面的「清理完成」
+       *    在**同一个同步块**里 ⇒ 浏览器会在本 tick 末尾统一渲染，
+       *    用户**根本看不到**「清理完成」就被「正在扫描」顶掉了。
+       *    ⇒ setTimeout(doScan, 0) 让两次文案分属两个 tick，
+       *      「清理完成」能真正显示出来。 */
+      setTimeout(function () { doScan(); }, 0);
+      return agg;
     });
   }
 
@@ -700,7 +844,11 @@
       selectGlobalAll: selectGlobalAll,
       unselectGlobalAll: unselectGlobalAll,
       isGlobalAllChecked: isGlobalAllChecked,
-      isCurrentAllChecked: isCurrentAllChecked
+      isCurrentAllChecked: isCurrentAllChecked,
+      /* ★ v1.2.35：分批执行 —— 供行为级探针验证切批逻辑 */
+      chunkByKind: chunkByKind,
+      executeInBatches: executeInBatches,
+      batchLimit: function () { return BATCH_LIMIT; }
     }
   };
 })();

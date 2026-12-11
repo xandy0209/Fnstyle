@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""系统清理模块 —— 专项探针（v1.2.23）。
+"""系统清理模块 —— 专项探针（v1.2.23 起，v1.2.35 更新）。
 
 背景：
     老板要求在本软件的系统工具标签页新增「系统清理」卡片，能清理飞牛 NAS 上的
-    四类垃圾（应用清理残留 / AI 工具操作残留 / Docker 残留垃圾 / 系统相关垃圾），
-    并提供分类选择。
+    垃圾（原本四类：应用清理残留 / AI 工具操作残留 / Docker 残留垃圾 /
+    系统相关垃圾），并提供分类选择。
+    ★ **v1.2.35：AI 工具操作残留分类已下线**（老板需求：去掉该清理分类）
+      ⇒ 现为 **3 组 × 24 个 kind**。
 
 本探针在**本地沙箱**（临时目录模拟卷结构）里验证后端 cleanup.py 的关键契约：
-    [A] 分类覆盖   —— 老板点名的 4 大组 × 28 个 kind 全部有扫描实现与执行分派
+    [A] 分类覆盖   —— 现存 3 大组 × 24 个 kind 全部有扫描实现与执行分派
     [B] 扫描只读   —— scan 全程不改盘
     [C] 风险在服务端 —— default_checked 由后端按 risk 置位，高风险项默认不勾
     [D] 保护路径   —— /var/apps、本应用自身、宿主 @app* 一律不可删
@@ -132,11 +134,25 @@ def install_fakes(C):
 def main():
     import cleanup as C
 
-    section("[A] 分类覆盖：老板点名的 4 组 × 全部 kind")
+    section("[A] 分类覆盖：3 组 × 全部 kind")
     group_keys = [g["key"] for g in C.GROUPS]
-    check("分组为 4 大组（app/ai/docker/system）",
-          group_keys == ["app", "ai", "docker", "system"], group_keys)
-    check("kind 总数 = 28（v1.2.32 补 5 类后）", len(C.KINDS) == 28, len(C.KINDS))
+    # ★ v1.2.35：AI 组已下线（老板需求：去掉该清理分类）⇒ 3 组
+    check("分组为 3 大组（app/docker/system，AI 组已下线）",
+          group_keys == ["app", "docker", "system"], group_keys)
+    check("kind 总数 = 24（v1.2.35 移除 AI 组 4 类后）", len(C.KINDS) == 24, len(C.KINDS))
+    # ★ v1.2.35：AI 组已彻底移除
+    check("AI 组 4 个 kind 已不在 KINDS 里",
+          not any(k.startswith("ai_") for k in C.KINDS),
+          sorted(k for k in C.KINDS if k.startswith("ai_")))
+    check("AI 组 4 个 kind 已不在 KIND_ORDER 里",
+          not any(k.startswith("ai_") for k in C.KIND_ORDER),
+          sorted(k for k in C.KIND_ORDER if k.startswith("ai_")))
+    check("AI 组 4 个 kind 已不在 SCANNERS 里",
+          not any(k.startswith("ai_") for k in C.SCANNERS),
+          sorted(k for k in C.SCANNERS if k.startswith("ai_")))
+    check("AI 组 4 个 kind 已不在 KIND_TIMEOUT 里",
+          not any(k.startswith("ai_") for k in C.KIND_TIMEOUT),
+          sorted(k for k in C.KIND_TIMEOUT if k.startswith("ai_")))
     check("每个 kind 都在 KIND_ORDER 里",
           set(C.KINDS) == set(C.KIND_ORDER),
           set(C.KINDS) ^ set(C.KIND_ORDER))
@@ -159,13 +175,10 @@ def main():
             "app_shares_orphan": VOL + "/@appshare/x",
             "appcenter_download": VOL + "/appcenter-downloads/x",
             "appcenter_upload": VOL + "/appcenter-downloads/upload/20260101000000",
-            # ⚠️ ai_probe_dir 的白名单靠**列举**用户目录下的隐藏项来匹配
-            #    ⇒ 样本必须是沙箱里真实存在的隐藏目录
-            "ai_probe_dir": VOL + "/1000/.nas-probe",
-            "ai_probe_fpk": VOL + "/1000/fnstyle_1.0.0_all.fpk",
-            # ⚠️ ai_tmp_out 走 realpath ⇒ 宿主 /var/apps 是保护区，
-            #    合法形态是「助手自身 var 下、软链解到卷上的临时目录」
-            "ai_tmp_out": VOL + "/@appdata/fnstyle/var/tmp",            "ai_shell_scratch": VOL + "/1000/probe1.sh",
+            # ⚠️ v1.2.35：AI 组 4 类（ai_probe_dir / ai_probe_fpk /
+            #    ai_tmp_out / ai_shell_scratch）已下线 ⇒ 白名单样本一并移除。
+            #    （它们已不在 C.KINDS 里，本就不会被遍历到；
+            #      留着会让人以为还能清理。）
             "docker_dangling_image": "image:abc123",
             "docker_dangling_volume": "volume:abc",
             "docker_stopped": "container:abc123",
@@ -218,9 +231,7 @@ def main():
             "app_conf_residue": "gone-app",
             "app_home_residue": "gone-app",
             "app_shares_orphan": "gone-app",
-            "ai_probe_dir": ".nas-probe",
-            "ai_probe_fpk": "fnstyle_1.2.0_all.fpk",
-            "ai_shell_scratch": "probe152.sh",
+            # ⚠️ v1.2.35：AI 组 3 类期望命中已下线（老板需求：去掉该分类）
             "appcenter_download": "foo-1.0-tpk",
             "appcenter_upload": "20261209123456",
             "docker_dead_dirs": "deadshell",
@@ -228,6 +239,11 @@ def main():
         for kind, want in expect_hit.items():
             got = by.get(kind, [])
             check("命中 %s -> %s" % (kind, want), want in got, got)
+
+        # ★ v1.2.35：AI 组已下线 ⇒ 扫描结果里**不应出现**任何 ai_ 类项。
+        #   （正向验证下线生效，而不只是「旧断言不再失败」）
+        ai_hits = sorted(k for k in by if k.startswith("ai_"))
+        check("扫描结果不含任何 AI 类项（AI 组已下线）", not ai_hits, ai_hits)
 
         section("[C] 误报防护：运行中应用 / 用户文件 / 非空目录 / Docker 系统目录")
         leaks = []
@@ -332,6 +348,43 @@ def main():
         check("caution 类未被误删（默认不勾，须人工确认）",
               not caution_kept, caution_kept)
 
+        section("[H2] ★ v1.2.35 分批执行的历史合并语义")
+        # ★ 前端分批时各批传 no_history=true ⇒ 不写历史；
+        #   全部批次结束后由前端汇总调 api_history_add 写**一条**合并记录。
+        hist_path = os.path.join(C._data_dir(), C.HISTORY_FILE)
+        # 清掉历史起点，便于精确计数
+        before_len = len(C.get_history())
+        # ① no_history=True ⇒ 不写历史
+        dummy = [{"kind": "app_meta_shell", "path": VOL + "/@appmeta/x"}]
+        C.api_execute(dummy, no_history=True)
+        check("★ api_execute(no_history=True) 不写历史",
+              len(C.get_history()) == before_len,
+              "before=%d after=%d" % (before_len, len(C.get_history())))
+        # ② no_history=False（默认）⇒ 写历史
+        C.api_execute(dummy)
+        check("api_execute（默认）仍写历史",
+              len(C.get_history()) == before_len + 1,
+              "before=%d after=%d" % (before_len, len(C.get_history())))
+        # ③ api_history_add ⇒ 写一条带批次信息的合并记录
+        n_before = len(C.get_history())
+        r = C.api_history_add({
+            "done": 1500, "failed": 20, "freed": 1536000,
+            "items": [{"kind": "sys_tmp_old", "path": "/tmp/x",
+                       "ok": True, "message": "模拟成功"}],
+            "batches": 8, "batch_total": 1520,
+        })
+        lst = C.get_history()
+        check("api_history_add 写入成功", r.get("success") is True, r)
+        check("★ api_history_add 只写一条（历史不刷屏）",
+              len(lst) == n_before + 1,
+              "before=%d after=%d" % (n_before, len(lst)))
+        rec = lst[0] if lst else {}
+        check("★ 合并记录含总项数 done=1500", rec.get("done") == 1500, rec.get("done"))
+        check("★ 合并记录含总失败数 failed=20", rec.get("failed") == 20, rec.get("failed"))
+        check("★ 合并记录含批次信息 batches=8", rec.get("batches") == 8, rec.get("batches"))
+        check("★ 合并记录含 batch_total=1520", rec.get("batch_total") == 1520, rec.get("batch_total"))
+        check("★ 合并记录含回收量", rec.get("freed") == 1536000, rec.get("freed"))
+
         section("[J] 实机缺陷回归：fnOS 约定目录 / 符号链接 / 0 字节占位")
         # --- D1：fnOS 系统约定目录不得被列为探针残留 ---
         reserved_hits = [(i["kind"], os.path.basename(i["path"]))
@@ -343,16 +396,16 @@ def main():
               C.is_protected("/vol1/1000/.@#local") is True)
         check("is_protected 拦下 .@recycle",
               C.is_protected("/vol1/1000/.@recycle") is True)
-        # 执行期防线：即便手工构造路径，也必须被路径形态白名单拒掉
-        ok, why = C._path_allowed("ai_probe_dir", VOL + "/1000/.@#local")
-        check("_path_allowed 拒掉非白名单隐藏目录", not ok, why)
+        # ★ v1.2.35：AI 组已下线 ⇒ 原「_path_allowed 拒掉非白名单隐藏目录」
+        #   这条断言（针对 ai_probe_dir）已无对象。
+        #   ⇒ 改为验证**更强**的性质：**任何已下线/未知 kind 都不能删任何东西**，
+        #     且 .@#local 这类系统目录绝不会出现在任何扫描结果里。
         ok, msg, _ = C.execute_one("ai_probe_dir", VOL + "/1000/.@#local")
-        check("execute_one 拒删 .@#local", not ok, msg)
+        check("已下线的 kind（ai_probe_dir）execute_one 直接拒删", not ok, msg)
+        check("已下线的 kind 不在 KINDS 里（无法被分派）",
+              "ai_probe_dir" not in C.KINDS)
         check("沙箱里的 .@#local 未被删除",
               os.path.isdir(os.path.join(VOL, "1000", ".@#local")))
-        # 白名单目录仍须命中
-        check("探针白名单目录仍命中",
-              ".nas-probe" in by.get("ai_probe_dir", []), by.get("ai_probe_dir"))
 
         # --- D2：符号链接 / 0 字节文件不得被列为旧日志 ---
         logroot = os.path.join(VOL, "varlog")

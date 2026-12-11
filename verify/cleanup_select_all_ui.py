@@ -19,7 +19,8 @@
    - ⚠️ 选择阶段**不弹确认词**（老板拍板）⇒ 闸门在最终执行那道 confirm。
 
 ⚠️ 合成数据按**实机真实形态**构造（见 _cleanup_select_all_preview.py）：
-   safe 项**分散在 4 个分类**（app 4 / ai 1 / docker 1 / system 1）——
+   ★ v1.2.35：AI 组已下线（老板需求：去掉该清理分类）⇒ 现为 3 个分类。
+   safe 项**分散在 3 个分类**（app 4 / docker 1 / system 1）——
    只有 safe 分散，才能验证「跨分类全选」与「取消本类不影响别的分类」。
 
 用法：python3 verify/cleanup_select_all_ui.py
@@ -33,13 +34,14 @@ DST = "/tmp/fnstyle_cl_selall"
 # 合成数据里的 safe/caution 分布
 # ⚠️ **必须从预览数据的 MIX 精确推算，不能手估**：
 #   MIX 是「每个 kind」的条数，而 app 组有 3 个 caution kind ⇒ app 合计 4+4+4=12。
-#   实测：app 4safe/12caution、ai 1/0、docker 1/11、system 1/3 ⇒ 共 7 safe + 26 caution = 33 项。
-SAFE_BY_GROUP = {"app": 4, "ai": 1, "docker": 1, "system": 1}
-CAUTION_BY_GROUP = {"app": 12, "ai": 0, "docker": 11, "system": 3}
-TOTAL_SAFE = sum(SAFE_BY_GROUP.values())          # = 7
+#   实测：app 4safe/12caution、docker 1/11、system 1/3 ⇒ 共 6 safe + 26 caution = 32 项。
+# ★ v1.2.35：AI 组已下线（老板需求：去掉该清理分类）⇒ 少 1 safe / 0 caution。
+SAFE_BY_GROUP = {"app": 4, "docker": 1, "system": 1}
+CAUTION_BY_GROUP = {"app": 12, "docker": 11, "system": 3}
+TOTAL_SAFE = sum(SAFE_BY_GROUP.values())          # = 6
 TOTAL_CAUTION = sum(CAUTION_BY_GROUP.values())    # = 26
-TOTAL_ALL = TOTAL_SAFE + TOTAL_CAUTION           # = 33
-EXPECT_TABS = ["app", "ai", "docker", "system"]
+TOTAL_ALL = TOTAL_SAFE + TOTAL_CAUTION           # = 32
+EXPECT_TABS = ["app", "docker", "system"]
 
 results = []
 

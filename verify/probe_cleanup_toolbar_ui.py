@@ -56,7 +56,7 @@ KINDS_META = {
 
 GROUPS = [
     {"key": "app", "title": "应用", "icon": "📦"},
-    {"key": "ai", "title": "AI", "icon": "🤖"},
+    # ⚠️ v1.2.35：AI 工具操作残留分类已下线（老板需求：去掉该清理分类）
     {"key": "docker", "title": "Docker", "icon": "🐳"},
     {"key": "system", "title": "系统", "icon": "🧹"},
 ]
