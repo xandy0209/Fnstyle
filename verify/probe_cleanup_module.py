@@ -385,6 +385,151 @@ def main():
         check("★ 合并记录含 batch_total=1520", rec.get("batch_total") == 1520, rec.get("batch_total"))
         check("★ 合并记录含回收量", rec.get("freed") == 1536000, rec.get("freed"))
 
+        section("[H3] ★★ v1.2.36 按 kind 豁免的**端到端**贯通（实机事故回归）")
+        # ★★★ 事故现象（2026-12-12 实机）：
+        #   「有 4 项未能清理：app_host_conf_residue 受保护路径，拒绝删除」
+        #   ⇒ 扫描得到、列表看得见，但**执行必被拒**。
+        #   根因：豁免只作用在 _path_allowed()（第一道），
+        #        而 _delete_path() 用的是全局红线 is_protected()（第三道）
+        #        ⇒ **豁免没贯穿到删除器**。
+        # ★ 本段断言「豁免类**真的删得掉**」+「豁免**不打开**自我保护口子」。
+        #   （此前探针只测 _path_allowed ⇒ 漏掉了这条断链。）
+
+        # --- 搭一个宿主 @app* 沙箱（替换 HOST_APP_ROOT）---
+        host_root = os.path.join(VOL, "hostapps")
+        for d in ("@appconf", "@apphome", "@apptemp", "@appcenter", "@appdata"):
+            os.makedirs(os.path.join(host_root, d), exist_ok=True)
+        # 已卸载应用的残留（应能删）
+        gone_app = os.path.join(host_root, "@appconf", "qlink2d.gone")
+        os.makedirs(gone_app, exist_ok=True)
+        with open(os.path.join(gone_app, "leftover.cfg"), "w") as f:
+            f.write("x")
+        # ★ 绝对红线样本：自身目录 / 自身壳 / fnOS 约定目录（**绝不可删**）
+        for bad_name in ("fnstyle", "fnstyle-dk-x", ".@#local"):
+            os.makedirs(os.path.join(host_root, "@appconf", bad_name),
+                        exist_ok=True)
+        # ★ sys_trim_log 沙箱（另一个受影响的 kind）
+        trim_root = os.path.join(VOL, "trim")
+        os.makedirs(os.path.join(trim_root, "logs"), exist_ok=True)
+        trim_log = os.path.join(trim_root, "logs", "upnp_service_2026-12-03.log")
+        with open(trim_log, "w") as f:
+            f.write("old dated log")
+
+        old_root = C.HOST_APP_ROOT
+        old_dirs = C.HOST_APP_DIRS
+        old_protected = list(C.PROTECTED_PREFIXES)
+        try:
+            C.HOST_APP_ROOT = host_root
+            C.HOST_APP_DIRS = ("@appconf", "@apphome", "@apptemp")
+            # ★ 豁免前缀是**模块加载时**算出来的 ⇒ 必须一并替换，
+            #   否则 KIND_PROTECT_EXEMPT 里还指着旧的 /usr/local/apps。
+            old_exempt = dict(C.KIND_PROTECT_EXEMPT)
+            C.KIND_PROTECT_EXEMPT["app_host_conf_residue"] = (
+                tuple(os.path.join(host_root, d) + "/"
+                      for d in C.HOST_APP_DIRS), 0)
+            C.KIND_PROTECT_EXEMPT["sys_trim_log"] = (
+                (os.path.join(trim_root, "logs") + "/",), 0)
+            # ★★★★★ 关键：必须**同时替换全局红线**（PROTECTED_PREFIXES）！
+            #   PROTECTED_PREFIXES 里写的是**绝对路径** /usr/local/apps/@appconf、
+            #   /usr/trim ⇒ 沙箱路径（VOL 下的临时目录）压根不触发全局红线
+            #   ⇒ 本段初版是**假绿**：把 _delete_path 改回 is_protected()
+            #     探针照样全绿（测不出「豁免没贯穿到删除器」这条断链）。
+            #   ⇒ 沙箱必须**同时**被塞进全局红线，两套判定才会真正分叉。
+            C.PROTECTED_PREFIXES = list(old_protected) + [
+                os.path.join(host_root, d) for d in
+                ("@appconf", "@apphome", "@apptemp", "@appcenter", "@appdata")
+            ] + [trim_root]
+
+            # ★★ 自检（**防假绿**）：先证明沙箱确实落在全局红线内，
+            #   且「豁免判定」与「全局红线」结论**相反** —— 否则下面所有断言都是空转。
+            check("★★ 自检：沙箱 @appconf 路径**确实落在全局红线内**（否则本段假绿）",
+                  C.is_protected(gone_app) is True,
+                  "is_protected=%s" % C.is_protected(gone_app))
+            check("★★ 自检：豁免判定与全局红线**结论相反**（本段才有效）",
+                  C.is_protected_for_kind(gone_app, "app_host_conf_residue") is False,
+                  "for_kind=%s" % C.is_protected_for_kind(
+                      gone_app, "app_host_conf_residue"))
+            check("★★ 自检：沙箱 trim 日志**确实落在全局红线内**",
+                  C.is_protected(trim_log) is True,
+                  "is_protected=%s" % C.is_protected(trim_log))
+
+            # ① ★ 豁免类**真的删得掉**（这是本次事故的核心断言）
+            ok, msg, freed = C.execute_one("app_host_conf_residue", gone_app)
+            check("★ 豁免类能真的删掉（不再报「受保护路径」）",
+                  ok, msg)
+            check("★ 豁免类删除后目标确实消失",
+                  not os.path.exists(gone_app), gone_app)
+
+            # ①-b ★ sys_trim_log 同根同源 ⇒ 端到端也必须删得掉
+            #   （_path_allowed 对本 kind 硬编码了 /usr/trim/logs/ 形态，
+            #     沙箱路径过不了那一关 ⇒ 这里直接测删除器这一道）
+            ok_t, msg_t = C._delete_path(trim_log, "sys_trim_log")
+            check("★ sys_trim_log 豁免类也能真的删掉", ok_t, msg_t)
+            check("★ sys_trim_log 删除后目标确实消失",
+                  not os.path.exists(trim_log), trim_log)
+
+            # ② ★★ 绝对红线**永不可豁免**（防止把修复做成安全漏洞）
+            for bad_name, why in (
+                    ("fnstyle", "自身目录"),
+                    ("fnstyle-dk-x", "自身壳"),
+                    (".@#local", "fnOS 约定目录")):
+                p = os.path.join(host_root, "@appconf", bad_name)
+                ok2, msg2, _ = C.execute_one("app_host_conf_residue", p)
+                check("★ 豁免**不放开**%s（%s）" % (why, bad_name),
+                      (not ok2) and os.path.isdir(p), msg2)
+
+            # ③ 豁免**不放宽**层级上限（单层子目录）
+            deep = os.path.join(host_root, "@appconf", "a", "b")
+            os.makedirs(deep, exist_ok=True)
+            ok3, msg3, _ = C.execute_one("app_host_conf_residue", deep)
+            check("★ 豁免不放宽层级上限（多层子目录被拒）",
+                  (not ok3) and os.path.isdir(deep), msg3)
+            check("★ 豁免判定本身也不放宽层级上限",
+                  C.is_protected_for_kind(deep, "app_host_conf_residue") is True)
+
+            # ④ 豁免**不放宽**到别的前缀
+            other = os.path.join(host_root, "@appcenter", "x")
+            os.makedirs(other, exist_ok=True)
+            ok4, msg4, _ = C.execute_one("app_host_conf_residue", other)
+            check("★ 豁免不放宽到非豁免前缀", not ok4, msg4)
+            check("★ 豁免判定也不放宽到非豁免前缀",
+                  C.is_protected_for_kind(other, "app_host_conf_residue") is True)
+
+            # ⑤ 路径穿越仍被拦（豁免路径下）
+            trav = os.path.join(host_root, "@appconf", "a", "..", "..", "..", "etc")
+            ok5, msg5, _ = C.execute_one("app_host_conf_residue", trav)
+            check("★ 豁免路径下的穿越仍被拦", not ok5, msg5)
+            check("★ 豁免判定也拦路径穿越",
+                  C.is_protected_for_kind(trav, "app_host_conf_residue") is True)
+        finally:
+            C.HOST_APP_ROOT = old_root
+            C.HOST_APP_DIRS = old_dirs
+            C.PROTECTED_PREFIXES = old_protected
+            C.KIND_PROTECT_EXEMPT.clear()
+            C.KIND_PROTECT_EXEMPT.update(old_exempt)
+
+        # ⑥ ★ 所有豁免 kind 的豁免前缀**必须**能被删除器兑现
+        #   （= 豁免表与删除器判定一致 ⇒ 不会再出现「看得到删不掉」）
+        for kind, (prefixes, _depth) in C.KIND_PROTECT_EXEMPT.items():
+            for pre in prefixes:
+                probe = os.path.join(pre, "probe_target")
+                check("★ 豁免前缀 %s（%s）不被豁免判定拦" % (pre, kind),
+                      C.is_protected_for_kind(probe, kind) is False,
+                      "for_kind=%s" % C.is_protected_for_kind(probe, kind))
+        # ⑥-b ★★ 两个**真正需要豁免**的 kind（其前缀本身在全局红线里）
+        #   ⇒ 必须验证「全局红线拦得住、豁免判定放得过」这对分叉成立，
+        #     否则「豁免」其实没生效，删除器改不改都一个样（= 假绿）。
+        for kind, pre in (("app_host_conf_residue",
+                           "/usr/local/apps/@appconf/"),
+                          ("sys_trim_log", "/usr/trim/logs/")):
+            probe = os.path.join(pre, "probe_target")
+            check("★★ %s 的豁免前缀**确实被全局红线覆盖**" % kind,
+                  C.is_protected(probe) is True,
+                  "is_protected=%s" % C.is_protected(probe))
+            check("★★ %s 的豁免判定**确实能放行**" % kind,
+                  C.is_protected_for_kind(probe, kind) is False,
+                  "for_kind=%s" % C.is_protected_for_kind(probe, kind))
+
         section("[J] 实机缺陷回归：fnOS 约定目录 / 符号链接 / 0 字节占位")
         # --- D1：fnOS 系统约定目录不得被列为探针残留 ---
         reserved_hits = [(i["kind"], os.path.basename(i["path"]))

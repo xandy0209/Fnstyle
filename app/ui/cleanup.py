@@ -279,16 +279,43 @@ def is_protected_for_kind(path, kind):
     ★ 本函数只对**明确列在 KIND_PROTECT_EXEMPT 里**的 kind 开一个精确豁免口，
       且豁免范围限定在「具体前缀 + 有限层级」⇒ 不会把红线整体打开。
     ★ 豁免也不绕过形态校验：_path_allowed() 仍会独立把关（第三道）。
+
+    ★★★ v1.2.36 补强（实机事故：「扫描得到但执行必被拒」）：
+       原实现走豁免前缀时**直接 return False**，⇒ 跳过了 is_protected() 里的
+       **绝对红线**（SELF_NAMES 自身目录 / FNOS_RESERVED_HIDDEN fnOS 约定目录）。
+       ⇒ 一旦把删除器改成用本函数判定，就等于给「删掉 fnstyle 自身目录」
+         「删掉 .@#local」开了口子。
+       ⇒ 修正：**绝对红线永不可豁免**，豁免只针对「路径前缀红线」这一类。
     """
     entry = KIND_PROTECT_EXEMPT.get(kind)
     if not entry:
         return is_protected(path)
+
+    # ★★★ 绝对红线（永不可豁免）—— 与路径前缀无关的三条：
+    #   ① 路径穿越
+    #   ② 自身目录（SELF_NAMES：fnstyle / fnstyle-dk-*）
+    #   ③ fnOS 系统约定目录（FNOS_RESERVED_HIDDEN：.@#local / .@trash …）
+    # ⇒ 先独立判这三条，再谈前缀豁免。
+    if not path:
+        return True
+    seg = str(path).split("/")
+    if ".." in seg:
+        return True
+    try:
+        ap = os.path.abspath(path)
+    except Exception:
+        return True
+    if not ap or ap == "/":
+        return True
+    base = os.path.basename(ap)
+    if base in SELF_NAMES or base.startswith(PKG + "-dk-"):
+        return True
+    if base in FNOS_RESERVED_HIDDEN:
+        return True
+
     prefixes, max_depth = entry
     for p in prefixes:
         if path.startswith(p):
-            # ★ 仍要挡住路径穿越与空路径
-            if not path or ".." in str(path).split("/"):
-                return True
             rest = path[len(p):]
             if not rest:
                 return True
@@ -2244,11 +2271,27 @@ def _path_allowed(kind, path):
 #
 # ⚠️ 每类删除前**再次**校验保护路径 ⇒ 即便前端传了恶意 path 也会被拒。
 # ---------------------------------------------------------------------------
-def _delete_path(path):
-    """删除一个文件或目录（带保护校验）。返回 (ok, message)。"""
+def _delete_path(path, kind=""):
+    """删除一个文件或目录（带保护校验）。返回 (ok, message)。
+
+    ★★★ v1.2.36 修复（实机事故：「有 4 项未能清理：受保护路径，拒绝删除」）：
+       原实现用 `is_protected(path)`（**全局红线**）判定 ⇒ 与「按 kind 豁免」
+       所在的 `_path_allowed()` **不是同一套判定** ⇒ 豁免**没有贯穿到删除器**。
+       ⇒ 后果：豁免类（app_host_conf_residue / sys_trim_log）**扫描得到、
+         列表里看得见、但执行必被拒** ⇒ 老板看到「有 N 项未能清理：受保护路径」。
+
+       ⇒ 修正：**删除器也走按 kind 的豁免判定**（is_protected_for_kind），
+         且该函数内部已把「绝对红线」（自身目录 / fnOS 约定目录 / 路径穿越）
+         设为**永不可豁免** ⇒ 放宽的只是「路径前缀红线」这一类，
+         不会顺带删掉 fnstyle 自己或 fnOS 的约定目录。
+    """
     if not path:
         return False, "路径为空"
-    if is_protected(path):
+    # ★ 按 kind 判定：没有 kind 的调用点（历史兼容）退回全局红线。
+    if kind:
+        if is_protected_for_kind(path, kind):
+            return False, "受保护路径，拒绝删除"
+    elif is_protected(path):
         return False, "受保护路径，拒绝删除"
     if not os.path.exists(path):
         return True, "目标已不存在"
@@ -2319,7 +2362,7 @@ def execute_one(kind, path, arg=""):
             sz = os.path.getsize(path)
         except OSError:
             sz = 0
-        ok, msg = _delete_path(path)
+        ok, msg = _delete_path(path, kind)
         return ok, msg, (sz if ok else 0)
 
     # ---- 文件系统类：逐项删除 ----
@@ -2331,7 +2374,8 @@ def execute_one(kind, path, arg=""):
             else os.path.getsize(path)
     except OSError:
         sz = 0
-    ok, msg = _delete_path(path)
+    # ★ v1.2.36：必须带 kind ⇒ 删除器才知道能不能走「按 kind 豁免」。
+    ok, msg = _delete_path(path, kind)
     return ok, msg, (sz if ok else 0)
 
 
