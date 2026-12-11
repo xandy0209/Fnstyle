@@ -109,19 +109,21 @@ HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="cl-status" id="cleanupStatusLine"></div>
-    <!-- ★ v1.2.32/1.2.33：真实结构 = #cleanupToolbar(flex) 下挂
-         #cleanupTabs 与 #cleanupBulk 两个**兄弟节点**（按钮组在标签行最右侧） -->
+    <!-- ★ v1.2.32~1.2.34：真实结构
+         #cleanupToolbar(flex) 下挂 #cleanupTabs 与 #clBulkGlobal（**兄弟节点**，
+         全局按钮在标签行最右侧）；
+         #cleanupBulk（计数 + 本类按钮）是**独立的第二行**，靠左对齐。 -->
     <div class="cl-toolbar" id="cleanupToolbar" hidden>
       <div class="cl-tabs" id="cleanupTabs"></div>
-      <div class="cl-bulk" id="cleanupBulk" hidden>
-        <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
-        <div class="cl-bulk-group" id="clBulkCurrent" hidden>
-          <button type="button" class="btn sm" id="btnCleanupSelectCurrent">选择所有项目</button>
-          <button type="button" class="btn sm" id="btnCleanupSelectCurrentSafe">选中所有安全项</button>
-        </div>
-        <div class="cl-bulk-group" id="clBulkGlobal" hidden>
-          <button type="button" class="btn sm" id="btnCleanupSelectAll">选择所有项目（全部）</button>
-        </div>
+      <div class="cl-bulk-global" id="clBulkGlobal" hidden>
+        <button type="button" class="btn sm" id="btnCleanupSelectAll">选择所有项目（全部）</button>
+      </div>
+    </div>
+    <div class="cl-bulk" id="cleanupBulk" hidden>
+      <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
+      <div class="cl-bulk-group" id="clBulkCurrent" hidden>
+        <button type="button" class="btn sm" id="btnCleanupSelectCurrent">选择所有项目</button>
+        <button type="button" class="btn sm" id="btnCleanupSelectCurrentSafe">选中所有安全项</button>
       </div>
     </div>
     <div id="cleanupList" class="cl-list"></div>

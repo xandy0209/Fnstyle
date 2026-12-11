@@ -162,6 +162,19 @@
     render();
   }
 
+  /* ★★ v1.2.34（老板需求）：「选中所有安全项」点完变「取消选择所有安全项」，
+   *   再点一次把**本类安全项**的勾选撤掉。
+   *
+   * ★ 只撤**本类 safe 项**的勾选：
+   *   ① 不碰 caution（铁律：安全项按钮绝不碰需确认项）
+   *   ② 不碰**其它分类**的安全项（作用域与「选择所有项目」一致）
+   *   ③ 不碰本类的 caution 项
+   */
+  function unselectCurrentSafe() {
+    currentSafe().forEach(function (it) { checked[keyOf(it)] = false; });
+    render();
+  }
+
   /* ---------------- 需确认项的查询（v1.2.32 起） ----------------
    *
    * ⚠️ v1.2.33：**删除确认词闸门与 caution 全选按钮**（老板拍板）。
@@ -310,16 +323,20 @@
     }
     if (btnCurSafe) {
       var safe = currentSafe();
-      btnCurSafe.textContent = '选中所有安全项';
+      /* ★★ v1.2.34（老板需求）：全部 safe 已勾上 ⇒ 按钮变「取消选择所有安全项」，
+       *   再点一次撤销本类安全项的勾选。 */
+      var safeOn = isCurrentAllSafeChecked();
+      btnCurSafe.textContent = safeOn ? '取消选择所有安全项' : '选中所有安全项';
       btnCurSafe.disabled = !safe.length;
-      /* ★ 全部 safe 已勾上时按钮置为「已选中」态（仅视觉，不改语义） */
-      btnCurSafe.classList.toggle('active-toggle', isCurrentAllSafeChecked());
+      btnCurSafe.classList.toggle('active-toggle', safeOn);
       btnCurSafe.title = safe.length
-        ? ('选中当前分类下 ' + safe.length + ' 个安全项')
+        ? (safeOn
+          ? ('取消当前分类下 ' + safe.length + ' 个安全项的勾选')
+          : ('选中当前分类下 ' + safe.length + ' 个安全项'))
         : '当前分类没有安全项';
     }
 
-    /* ---- 全局按钮组 ---- */
+    /* ---- 全局按钮组（v1.2.34：已挪到标签行最右侧，是 #cleanupToolbar 的子节点） ---- */
     var globalBox = $('#clBulkGlobal');
     var btnAll = $('#btnCleanupSelectAll');
     if (globalBox) globalBox.hidden = !items.length;
@@ -580,11 +597,17 @@
       });
     }
 
-    /* ★ v1.2.33：本类「选中所有安全项」（只勾 safe，不碰 caution） */
+    /* ★ v1.2.33：本类「选中所有安全项」/ v1.2.34「取消选择所有安全项」
+     （只勾/只撤 safe，不碰 caution；再点一次可撤销） */
     var btnCurSafe = $('#btnCleanupSelectCurrentSafe');
     if (btnCurSafe) {
       btnCurSafe.addEventListener('click', function () {
-        selectAllSafe('current');
+        if (isCurrentAllSafeChecked()) {
+          /* 取消：只撤本类安全项的勾选，caution 与其它分类都不动 */
+          unselectCurrentSafe();
+        } else {
+          selectAllSafe('current');
+        }
       });
     }
 
@@ -641,6 +664,11 @@
         items.forEach(function (it) { checked[keyOf(it)] = !!it.default_checked; });
       },
       setGroup: function (g) { activeGroup = g; },
+      /* ★ v1.2.34：暴露 items / kindsMeta —— 供行为级探针重置勾选态
+       *   （setItems 会把 checked 重置回 default_checked = safe 全勾）。
+       *   ⚠️ 只读引用，不要就地改。 */
+      allItems: function () { return items; },
+      kindsMeta: function () { return kindsMeta; },
       isChecked: function (it) { return !!checked[keyOf(it)]; },
       checkedKeys: function () {
         return items.filter(function (it) { return checked[keyOf(it)]; })
@@ -648,6 +676,11 @@
       },
       selectAllSafe: selectAllSafe,
       unselectAll: unselectAll,
+      /* ★ v1.2.34：导出 render —— 行为级探针需要模拟真实流程
+       *   （扫描结果落地后必定会 render 一次，按钮文案/勾选态才刷新）。 */
+      render: render,
+      /* ★ v1.2.34：撤销本类安全项勾选（安全项按钮的取消态） */
+      unselectCurrentSafe: unselectCurrentSafe,
       currentList: currentList,
       currentSafe: currentSafe,
       isCurrentAllSafeChecked: isCurrentAllSafeChecked,

@@ -76,10 +76,14 @@ const els = {};
  'btnCleanupSelectCurrent', 'btnCleanupSelectCurrentSafe', 'btnCleanupSelectAll'
 ].forEach(id => { els[id] = makeEl(id); });
 
-/* ★ v1.2.32/1.2.33：真实结构是 #cleanupToolbar(flex) 下挂 #cleanupTabs 与 #cleanupBulk 两个**兄弟节点**
+/* ★ v1.2.32~1.2.34：真实结构是 #cleanupToolbar(flex) 下挂 #cleanupTabs 与
+ *   #clBulkGlobal 两个**兄弟节点**（全局按钮在标签行最右侧）；
+ *   #cleanupBulk（计数 + 本类按钮）是**独立的第二行**，靠左对齐。
  *   ⇒ 这里复刻一份真实的父子关系，断言按钮组与标签是兄弟而不是嵌套。 */
 els.cleanupToolbar.appendChild(els.cleanupTabs);
-els.cleanupToolbar.appendChild(els.cleanupBulk);
+els.cleanupToolbar.appendChild(els.clBulkGlobal);
+els.cleanupBulk.appendChild(els.clBulkCount);
+els.cleanupBulk.appendChild(els.clBulkCurrent);
 
 const documentStub = {
   readyState: 'complete',
@@ -156,6 +160,10 @@ function reset() {
   promptCalls = [];
   promptAnswer = '';
   T.setItems(ITEMS, META);
+  /* ★ v1.2.34：真实流程里扫描结果落地后必定 render 一次，
+   *   按钮文案/勾选态才刷新 ⇒ 探针必须补上这一步，
+   *   否则断言的是「HTML 初始文案」而不是「真实运行态文案」。 */
+  T.render();
 }
 
 /* ================= [1] 本类「选择所有项目」：作用域 = 当前标签，含需确认项 ================= */
@@ -250,25 +258,70 @@ check('[6.4] ★ 取消本类**不影响**其它分类的勾选',
   byGroup('app').every(it => T.isChecked(it)),
   'checked=' + JSON.stringify(T.checkedKeys()));
 
-/* 6.5 本类安全项按钮 */
+/* 6.5 本类安全项按钮
+ * ★ v1.2.34：按钮是**双向**的「选中所有安全项」⇄「取消选择所有安全项」。
+ *   而后端铁律 `default_checked = (risk == "safe")` ⇒ **safe 项默认就勾上**
+ *   ⇒ reset() 之后 safe 已是全勾态 ⇒ 按钮此时显示「取消选择所有安全项」。 */
 reset();
 T.setGroup('docker');
+check('[6.5] 初始（safe 默认已勾）按钮文案 = 「取消选择所有安全项」',
+  els.btnCleanupSelectCurrentSafe.textContent === '取消选择所有安全项',
+  els.btnCleanupSelectCurrentSafe.textContent);
+check('[6.5] 初始 isCurrentAllSafeChecked = true（safe 默认已勾）',
+  T.isCurrentAllSafeChecked() === true);
+/* 点一次 ⇒ 取消本类 safe */
 els.btnCleanupSelectCurrentSafe.listeners.click.forEach(fn => fn());
-check('[6.5] 点本类「选中所有安全项」⇒ 本类 safe 全勾',
-  byKind('docker_dangling_image').every(it => T.isChecked(it)) &&
-  byKind('docker_logs').every(it => T.isChecked(it)));
+check('[6.5] 点一次 ⇒ 本类 safe 全部取消勾选',
+  byKind('docker_dangling_image').every(it => !T.isChecked(it)) &&
+  byKind('docker_logs').every(it => !T.isChecked(it)));
 check('[6.5] ★ 本类 caution 未被勾',
   byKind('docker_dangling_volume').every(it => !T.isChecked(it)));
+check('[6.5] 取消后按钮文案 = 「选中所有安全项」',
+  els.btnCleanupSelectCurrentSafe.textContent === '选中所有安全项',
+  els.btnCleanupSelectCurrentSafe.textContent);
+/* 再点 ⇒ 恢复「选中」路径 */
+els.btnCleanupSelectCurrentSafe.listeners.click.forEach(fn => fn());
+check('[6.5] ★ 再点一次 ⇒ 本类 safe 全勾',
+  byKind('docker_dangling_image').every(it => T.isChecked(it)) &&
+  byKind('docker_logs').every(it => T.isChecked(it)));
+check('[6.5] ★ 恢复后文案 = 「取消选择所有安全项」',
+  els.btnCleanupSelectCurrentSafe.textContent === '取消选择所有安全项',
+  els.btnCleanupSelectCurrentSafe.textContent);
 
 /* ================= [7] DOM 归属：按钮组与标签是兄弟节点 ================= */
-check('[7] #cleanupBulk 的父容器是 #cleanupToolbar',
-  els.cleanupBulk.parentNode === els.cleanupToolbar);
-check('[7] ★ #cleanupBulk 与 #cleanupTabs 是**兄弟节点**（不是嵌套在标签里）',
-  els.cleanupToolbar.children.indexOf(els.cleanupBulk) >= 0 &&
+check('[7] ★ #clBulkGlobal 的父容器是 #cleanupToolbar（全局按钮在标签行）',
+  els.clBulkGlobal.parentNode === els.cleanupToolbar);
+check('[7] ★ #clBulkGlobal 与 #cleanupTabs 是**兄弟节点**（不是嵌套在标签里）',
+  els.cleanupToolbar.children.indexOf(els.clBulkGlobal) >= 0 &&
   els.cleanupToolbar.children.indexOf(els.cleanupTabs) >= 0 &&
   els.cleanupTabs.parentNode === els.cleanupToolbar);
-check('[7] ★ #cleanupTabs 里**不含** #cleanupBulk（渲染标签不会清掉按钮组）',
-  els.cleanupTabs.children.indexOf(els.cleanupBulk) < 0);
+check('[7] ★ #cleanupTabs 里**不含** #clBulkGlobal（渲染标签不会清掉全局按钮）',
+  els.cleanupTabs.children.indexOf(els.clBulkGlobal) < 0);
+check('[7] ★ #cleanupBulk 已**移出**工具条（独立第二行）',
+  els.cleanupBulk.parentNode !== els.cleanupToolbar &&
+  els.cleanupBulk.parentNode === null);
+check('[7] ★ #cleanupBulk 内含计数与本类按钮组',
+  els.cleanupBulk.children.indexOf(els.clBulkCount) >= 0 &&
+  els.cleanupBulk.children.indexOf(els.clBulkCurrent) >= 0);
+check('[7] ★ 本类按钮组里**不含**全局按钮（避免同名歧义）',
+  els.clBulkCurrent.children.indexOf(els.btnCleanupSelectAll) < 0);
+
+/* ================= [6.6] v1.2.34：取消态的作用域（只影响本类 safe） ================= */
+reset();
+T.setGroup('docker');
+/* 全局全选 ⇒ 所有分类都勾上 */
+T.selectGlobalAll();
+/* 取消本类 safe */
+els.btnCleanupSelectCurrentSafe.listeners.click.forEach(fn => fn());
+check('[6.6] ★ 取消态：只撤**本类** safe 的勾选',
+  byGroup('docker').every(it => it.risk === 'caution' || !T.isChecked(it)) &&
+  byKind('docker_dangling_image').every(it => !T.isChecked(it)) &&
+  byKind('docker_logs').every(it => !T.isChecked(it)));
+check('[6.6] ★ 取消态：★ 本类 caution 仍保持勾选（不被误伤）',
+  byKind('docker_dangling_volume').every(it => T.isChecked(it)));
+check('[6.6] ★ 取消态：**其它分类**的勾选不受影响',
+  byGroup('app').every(it => T.isChecked(it)),
+  'checked=' + JSON.stringify(T.checkedKeys()));
 
 /* ================= [8] 空集合边界（不能恒真） ================= */
 reset();

@@ -81,6 +81,25 @@
       btn.setAttribute('aria-label', folded ? '展开' : '收起');
       btn.setAttribute('title', folded ? '展开' : '收起');
     }
+    /* ★★ v1.2.34（老板需求）：标题栏整体可点 ⇒ 给 header 打标记，
+     *   CSS 据此加 pointer 光标 + hover 反馈。
+     *   ⚠️ 只给**直接子级** header 打标记 ——
+     *   抽屉（.mon-drawer-head）虽也是 <header>，但不在带 data-card-id 的卡片里，
+     *   这里用「父级就是卡片本身」来判定，避免误标。 */
+    var hdr = directHeader(card);
+    if (hdr && hdr.setAttribute) hdr.setAttribute('data-card-head-clickable', '');
+  }
+
+  /* 取卡片的**直接子级** header（不用 querySelector('header')，
+   *   因为它会递归命中嵌套的 header） */
+  function directHeader(card) {
+    if (!card || !card.children) return null;
+    for (var i = 0; i < card.children.length; i++) {
+      var el = card.children[i];
+      var tag = (el.tagName || '').toUpperCase();
+      if (tag === 'HEADER') return el;
+    }
+    return null;
   }
 
   /* 应用某张卡片保存的状态（页面加载时调） */
@@ -134,12 +153,72 @@
     var t = e.target;
     if (!t || !t.closest) return;
     var btn = t.closest('[data-card-fold]');
-    if (!btn) return;
-    /* 点在按钮里的小图标/SVG 上时 closest 会往上找到按钮，OK */
-    var card = btn.closest('[data-card-id]');
-    if (!card) return;
+    if (btn) {
+      /* 点在折叠按钮（含按钮内的小图标/SVG）⇒ 走按钮通路 */
+      var card = btn.closest('[data-card-id]');
+      if (!card) return;
+      e.preventDefault();
+      toggle(card);
+      return;
+    }
+
+    /* ★★ v1.2.34（老板需求）：「每个卡片的**标题栏**增加点击收起和展开的能力，
+     *   与点击右侧『见图』图标（折叠箭头按钮）一样的效果」。
+     *
+     * ⚠️ 关键约束：
+     *   ① **必须排除标题栏里的交互元素** ——
+     *      否则会跟按钮自己的点击打架（点一次 = 触发两次 = 折了又展）。
+     *      排除清单：BUTTON / A / INPUT / SELECT / TEXTAREA / LABEL /
+     *               contenteditable / 带 role=button 的元素。
+     *   ② 只认**卡片的直接子级 header** —— 用 directHeader() 精确比对，
+     *      不靠 closest('header')（它会递归命中嵌套的 header）。
+     */
+    var card2 = t.closest('[data-card-id]');
+    if (!card2) return;
+    var hdr = directHeader(card2);
+    if (!hdr) return;
+    /* 点在 header 之外（body 里的东西）⇒ 不触发 */
+    if (!hdr.contains || !hdr.contains(t)) return;
+    /* 点在交互元素上 ⇒ 不触发（避免与按钮/输入框行为冲突） */
+    if (isInteractive(t)) return;
+
     e.preventDefault();
-    toggle(card);
+    toggle(card2);
+  }
+
+  /* 判断目标元素是否属于「可交互元素」（标题栏里的按钮/链接/输入框等）
+   * ★ 从 target 一路往上找 —— 点 SVG 路径时 target 是 <path>，
+   *   必须找到最近的交互祖先。 */
+  function isInteractive(target) {
+    var el = target;
+    var guard = 0;
+    while (el && el.nodeType === 1 && guard < 20) {
+      var tag = (el.tagName || '').toUpperCase();
+      if (tag === 'BUTTON' || tag === 'A' || tag === 'INPUT' ||
+          tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'LABEL' ||
+          tag === 'OPTION') {
+        return true;
+      }
+      if (el.getAttribute) {
+        var ro = el.getAttribute('role');
+        if (ro && (ro === 'button' || ro === 'link' || ro === 'checkbox' ||
+                   ro === 'tab' || ro === 'switch')) {
+          return true;
+        }
+        /* ⚠️ contenteditable 判据用 hasAttribute 而不是 getAttribute !== null：
+         *   getAttribute 对「属性不存在」返回 null、对「属性存在但值为空」返回 ""，
+         *   两种情况都该算可编辑 ⇒ 用 hasAttribute 更准。 */
+        if (el.hasAttribute && el.hasAttribute('contenteditable') &&
+            el.getAttribute('contenteditable') !== 'false') {
+          return true;
+        }
+        /* 带自己的折叠标记 ⇒ 交给按钮通路处理 */
+        if (el.hasAttribute && el.hasAttribute('data-card-fold')) return true;
+      }
+      el = el.parentElement;
+      guard++;
+    }
+    return false;
   }
 
   function init() {

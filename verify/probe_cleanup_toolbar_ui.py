@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""v1.2.32 浏览器级探针：系统清理「全选按钮组移到分类标签行最右侧」。
+"""v1.2.34 浏览器级探针：系统清理「选择按钮布局 + 安全项取消态」。
 
-老板需求（2026-12-10）：
-    「取消全选安全项/全选全部安全项 按钮应该放到垃圾分类标签最右侧显示」
+老板需求（2026-12-11，截图驱动）：
+    ① 「选择所有项目（全部）」按钮调整到**标签行右侧**显示
+    ② 点击「所有安全项」按钮后按钮变为「取消选择所有安全项」
+    ③ 按钮行**靠左对齐**显示
 
 本探针在**真实浏览器**里加载真实的 index.html + app.css + cleanup.js，
 用 getBoundingClientRect() 实测像素（★ 绝不用肉眼判断对齐），覆盖：
 
-  [A] 结构：#cleanupBulk 与 #cleanupTabs 是 #cleanupToolbar 下的兄弟节点
-  [B] 几何：按钮组右边缘贴齐工具条右边缘（margin-left:auto 生效）
-  [C] 几何：按钮组与标签组**同一行**（top 基线重叠，垂直中心接近）
+  [A] 结构：#clBulkGlobal 与 #cleanupTabs 是 #cleanupToolbar 下的兄弟节点；
+            #cleanupBulk（按钮行）已**移出**工具条 ⇒ 独立第二行
+  [B] 几何：全局按钮右边缘贴齐工具条右边缘（margin-left:auto 生效）
+  [B2] 几何：按钮行**靠左对齐**（不再 margin-left:auto 推右）
+  [C] 几何：全局按钮与标签组**同一行**；按钮行在标签行**下方**
   [D] 三档宽度（1440 / 980 / 760）不溢出、不折行错位
-  [E] 交互：点「全选全部需确认项」弹 prompt，输入「删除」才放行
-  [F] 交互：「取消全选安全项」不得清掉 caution 勾选
-  [G] 渲染稳定性：反复切分组 ⇒ 按钮组不消失、事件绑定不丢
+  [E] 交互：选择阶段**不弹 prompt**（v1.2.33 闸门下移）
+  [F] 交互：取消本类**不影响其它分类**
+  [G] 渲染稳定性：反复切分组 ⇒ 按钮不消失、事件绑定不丢
+  [I] 交互：安全项按钮「选中所有安全项」⇄「取消选择所有安全项」切换
+            （★ 只撤本类 safe，**不碰 caution**、**不影响其它分类**）
 
 跑法：python3 verify/probe_cleanup_toolbar_ui.py
 """
@@ -204,55 +210,85 @@ def main():
         page.wait_for_timeout(400)
 
         # ================================================================
-        print("\n=== [A] 结构：按钮组与标签是兄弟节点 ===")
+        print("\n=== [A] 结构：全局按钮与标签是兄弟节点；按钮行独立 ===")
         rel = page.evaluate("""() => {
           const tb = document.querySelector('#cleanupToolbar');
           const tabs = document.querySelector('#cleanupTabs');
+          const glob = document.querySelector('#clBulkGlobal');
           const bulk = document.querySelector('#cleanupBulk');
-          if (!tb || !tabs || !bulk) return null;
+          if (!tb || !tabs || !glob || !bulk) return null;
           return {
-            bulkParent: bulk.parentNode === tb ? 'toolbar' : (bulk.parentNode ? bulk.parentNode.id : 'none'),
-            tabsParent: tabs.parentNode === tb ? 'toolbar' : (tabs.parentNode ? tabs.parentNode.id : 'none'),
+            globParent: glob.parentNode === tb ? 'toolbar'
+                        : (glob.parentNode ? glob.parentNode.id : 'none'),
+            tabsParent: tabs.parentNode === tb ? 'toolbar'
+                        : (tabs.parentNode ? tabs.parentNode.id : 'none'),
+            bulkParent: bulk.parentNode === tb ? 'toolbar'
+                        : (bulk.parentNode ? bulk.parentNode.id : 'none'),
+            globInTabs: tabs.contains ? tabs.contains(glob) : false,
             bulkInTabs: tabs.contains ? tabs.contains(bulk) : false,
-            tabsInBulk: bulk.contains ? bulk.contains(tabs) : false,
           };
         }""")
-        check("A.1 #cleanupBulk 的父节点是 #cleanupToolbar",
-              rel and rel["bulkParent"] == "toolbar", rel)
+        check("A.1 ★ #clBulkGlobal 的父节点是 #cleanupToolbar（与标签同级）",
+              rel and rel["globParent"] == "toolbar", rel)
         check("A.2 #cleanupTabs 的父节点是 #cleanupToolbar",
               rel and rel["tabsParent"] == "toolbar", rel)
-        check("A.3 ★ 按钮组**不在** #cleanupTabs 内部（兄弟关系）",
+        check("A.3 ★ 全局按钮**不在** #cleanupTabs 内部（兄弟关系）",
+              rel and rel["globInTabs"] is False, rel)
+        check("A.4 ★ 按钮行 #cleanupBulk 已**移出**工具条（独立第二行）",
+              rel and rel["bulkParent"] != "toolbar", rel)
+        check("A.5 按钮行**不在** #cleanupTabs 内部",
               rel and rel["bulkInTabs"] is False, rel)
-        check("A.4 #cleanupTabs 也不在 #cleanupBulk 内部",
-              rel and rel["tabsInBulk"] is False, rel)
 
         # ================================================================
-        print("\n=== [B] 几何：按钮组推到最右侧 ===")
+        print("\n=== [B] 几何：全局按钮贴齐**标签行**右边缘 ===")
         tb = rect(page, "#cleanupToolbar")
         tabs = rect(page, "#cleanupTabs")
+        glob = rect(page, "#clBulkGlobal")
         bulk = rect(page, "#cleanupBulk")
-        check("B.1 三个元素都可见", tb and tabs and bulk and bulk["w"] > 0,
-              (tb, tabs, bulk))
-        if tb and bulk:
-            gap = tb["r"] - bulk["r"]
-            check("B.2 ★ 按钮组右边缘贴齐工具条右边缘（误差 ≤ 2px）",
+        check("B.1 四个元素都可见", tb and tabs and glob and bulk and glob["w"] > 0,
+              (tb, tabs, glob, bulk))
+        if tb and glob:
+            gap = tb["r"] - glob["r"]
+            check("B.2 ★ 全局按钮右边缘贴齐工具条右边缘（误差 ≤ 2px）",
                   abs(gap) <= 2, "gap=%.1f" % gap)
-        if tabs and bulk:
-            check("B.3 按钮组在标签组右侧（左边缘 ≥ 标签右边缘）",
-                  bulk["l"] >= tabs["r"] - 1,
-                  "tabs.r=%.1f bulk.l=%.1f" % (tabs["r"], bulk["l"]))
+        if tabs and glob:
+            check("B.3 全局按钮在标签组右侧（左边缘 ≥ 标签右边缘）",
+                  glob["l"] >= tabs["r"] - 1,
+                  "tabs.r=%.1f glob.l=%.1f" % (tabs["r"], glob["l"]))
 
         # ================================================================
-        print("\n=== [C] 几何：同一行（垂直中心接近） ===")
-        if tabs and bulk:
+        print("\n=== [B2] 几何：按钮行**靠左对齐**（v1.2.34 老板需求）===")
+        card = rect(page, "#cleanupBulk")
+        host = rect(page, "#cleanupToolbar")
+        if card and host:
+            # 按钮行的容器左边缘（.card-body / .tools-body 之类）——
+            # 用工具条左边缘作参照（同属一个卡片内边距容器）
+            left_gap = card["l"] - host["l"]
+            check("B2.1 ★ 按钮行左边缘与工具条左边缘对齐（误差 ≤ 2px）",
+                  abs(left_gap) <= 2, "left_gap=%.1f" % left_gap)
+        # 按钮行内部第一个元素（计数）应贴按钮行左边缘
+        cnt = rect(page, "#clBulkCount")
+        if card and cnt:
+            inner = cnt["l"] - card["l"]
+            check("B2.2 ★ 按钮行内首元素贴左（内边距 ≤ 12px，不靠右）",
+                  inner <= 12, "inner=%.1f" % inner)
+
+        # ================================================================
+        print("\n=== [C] 几何：全局按钮与标签**同一行** ===")
+        if tabs and glob:
             c1 = (tabs["t"] + tabs["b"]) / 2
-            c2 = (bulk["t"] + bulk["b"]) / 2
-            check("C.1 ★ 标签组与按钮组垂直中心相差 ≤ 6px（同一行）",
+            c2 = (glob["t"] + glob["b"]) / 2
+            check("C.1 ★ 标签组与全局按钮垂直中心相差 ≤ 6px（同一行）",
                   abs(c1 - c2) <= 6,
-                  "tabs_c=%.1f bulk_c=%.1f diff=%.1f" % (c1, c2, abs(c1 - c2)))
+                  "tabs_c=%.1f glob_c=%.1f diff=%.1f" % (c1, c2, abs(c1 - c2)))
             check("C.2 两者顶部相差 ≤ 6px",
-                  abs(tabs["t"] - bulk["t"]) <= 6,
-                  "tabs.t=%.1f bulk.t=%.1f" % (tabs["t"], bulk["t"]))
+                  abs(tabs["t"] - glob["t"]) <= 6,
+                  "tabs.t=%.1f glob.t=%.1f" % (tabs["t"], glob["t"]))
+        # ★ 按钮行必须在标签行**下方**（v1.2.34：两行）
+        if tabs and bulk:
+            check("C.3 ★ 按钮行在标签行**下方**（不重叠）",
+                  bulk["t"] >= tabs["b"] - 1,
+                  "tabs.b=%.1f bulk.t=%.1f" % (tabs["b"], bulk["t"]))
 
         # ================================================================
         print("\n=== [D] 三档宽度：不溢出、不折行错位 ===")
@@ -260,17 +296,20 @@ def main():
             page.set_viewport_size({"width": w, "height": 1000})
             page.wait_for_timeout(350)
             tb = rect(page, "#cleanupToolbar")
-            bulk = rect(page, "#cleanupBulk")
+            glob = rect(page, "#clBulkGlobal")
             tabs = rect(page, "#cleanupTabs")
+            bulk = rect(page, "#cleanupBulk")
             check("D.%d [%dpx] 工具条不超出视口右边界" % (w, w),
                   tb and tb["r"] <= w + 1, tb)
-            check("D.%d [%dpx] 按钮组不超出视口右边界" % (w, w),
-                  bulk and bulk["r"] <= w + 1, bulk)
+            check("D.%d [%dpx] 全局按钮不超出视口右边界" % (w, w),
+                  glob and glob["r"] <= w + 1, glob)
             check("D.%d [%dpx] 标签组不超出视口右边界" % (w, w),
                   tabs and tabs["r"] <= w + 1, tabs)
-            if tb and bulk:
-                gap = tb["r"] - bulk["r"]
-                check("D.%d [%dpx] 按钮组仍贴右（误差 ≤ 2px）" % (w, w),
+            check("D.%d [%dpx] 按钮行不超出视口右边界" % (w, w),
+                  bulk and bulk["r"] <= w + 1, bulk)
+            if tb and glob:
+                gap = tb["r"] - glob["r"]
+                check("D.%d [%dpx] 全局按钮仍贴右（误差 ≤ 2px）" % (w, w),
                       abs(gap) <= 2, "gap=%.1f" % gap)
         page.set_viewport_size({"width": 1440, "height": 1000})
         page.wait_for_timeout(300)
@@ -350,10 +389,11 @@ def main():
             page.wait_for_timeout(160)
         bulk2 = rect(page, "#cleanupBulk")
         tb2 = rect(page, "#cleanupToolbar")
-        check("G.1 反复切分组后按钮组仍在", bulk2 and bulk2["w"] > 0, bulk2)
-        check("G.2 按钮组仍在工具条里（没被标签重渲染清掉）",
-              tb2 and bulk2 and abs(tb2["r"] - bulk2["r"]) <= 2,
-              (tb2, bulk2))
+        glob2 = rect(page, "#clBulkGlobal")
+        check("G.1 反复切分组后按钮行仍在", bulk2 and bulk2["w"] > 0, bulk2)
+        check("G.2 ★ 全局按钮仍在工具条里（没被标签重渲染清掉）",
+              tb2 and glob2 and abs(tb2["r"] - glob2["r"]) <= 2,
+              (tb2, glob2))
         # 事件绑定还在？（点本类按钮应能改变勾选数）
         clickable = page.evaluate("""() => {
           const T = window.FnStyleCleanup._test;
@@ -373,6 +413,112 @@ def main():
         }""")
         check("G.4 ★ 全局按钮在切分组后仍可见",
               glob["exists"] and glob["hidden"] is False, glob)
+
+        # ================================================================
+        print("\n=== [I] 交互：安全项按钮的取消态（v1.2.34 老板需求）===")
+        # ★★ 前置重置：F 段做过「全局全选 → 取消本类」，把 safe 的勾选态搅乱了
+        #   （本类 safe 被取消 ⇒ 按钮不再是「取消选择所有安全项」态）。
+        #   而 [I] 断言的前提是「safe 默认全勾」⇒ 这里必须先回到该状态，
+        #   否则断言的是**被污染的状态**⇒ 假红。
+        #   ⚠️ 用 _test.setItems 重建 ⇒ checked 回到 default_checked（=safe 全勾）。
+        page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          T.setItems(T.allItems(), T.kindsMeta());
+          T.render();
+        }""")
+        # 切到 docker 组（safe 少、caution 多）⇒ 便于验证「不碰 caution」
+        page.click('#cleanupTabs [data-cl-group="docker"]')
+        page.wait_for_timeout(250)
+
+        st = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          const b = document.querySelector('#btnCleanupSelectCurrentSafe');
+          return {text: b ? b.textContent : '',
+                  allSafe: T.isCurrentAllSafeChecked(),
+                  safeN: T.currentSafe().length,
+                  curN: T.currentList().length};
+        }""")
+        # ★ 前置：docker 组的安全项**默认就是勾上的**（default_checked=safe）
+        #   ⇒ 初始就处于「取消选择所有安全项」态
+        check("I.1 ★ 安全项默认已勾 ⇒ 按钮文案 = 「取消选择所有安全项」",
+              st["text"] == "取消选择所有安全项", st)
+        check("I.2 ★ 初始 isCurrentAllSafeChecked = true（默认勾选语义）",
+              st["allSafe"] is True, st)
+
+        # 点一次 ⇒ 撤销本类 safe 勾选 ⇒ 按钮变回「选中所有安全项」
+        page.click("#btnCleanupSelectCurrentSafe")
+        page.wait_for_timeout(250)
+        st2 = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          const b = document.querySelector('#btnCleanupSelectCurrentSafe');
+          return {text: b ? b.textContent : '',
+                  allSafe: T.isCurrentAllSafeChecked(),
+                  safeChecked: T.currentSafe().filter(
+                      it => T.isChecked(it)).length,
+                  cautionChecked: T.currentList().filter(
+                      it => it.risk === 'caution' && T.isChecked(it)).length};
+        }""")
+        check("I.3 ★ 点一次后文案变回「选中所有安全项」",
+              st2["text"] == "选中所有安全项", st2)
+        check("I.4 ★ 本类安全项勾选数归零",
+              st2["safeChecked"] == 0, st2)
+        check("I.5 ★ isCurrentAllSafeChecked = false",
+              st2["allSafe"] is False, st2)
+        check("I.6 ★ 需确认项的勾选**一个都没动**（仍是 0）",
+              st2["cautionChecked"] == 0, st2)
+
+        # 再点一次 ⇒ 恢复勾选 ⇒ 文案又变「取消选择所有安全项」
+        page.click("#btnCleanupSelectCurrentSafe")
+        page.wait_for_timeout(250)
+        st3 = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          const b = document.querySelector('#btnCleanupSelectCurrentSafe');
+          return {text: b ? b.textContent : '',
+                  allSafe: T.isCurrentAllSafeChecked(),
+                  safeChecked: T.currentSafe().filter(
+                      it => T.isChecked(it)).length};
+        }""")
+        check("I.7 ★ 再点一次文案回到「取消选择所有安全项」",
+              st3["text"] == "取消选择所有安全项", st3)
+        check("I.8 ★ 本类安全项全部恢复勾选",
+              st3["safeChecked"] == st2["safeChecked"] + st["safeN"], st3)
+
+        # ★ 作用域：取消**本类**安全项**不得**影响**其它分类**的安全项。
+        #   ⚠️ 测法要点：必须在 **docker 组**点取消，然后去 **app 组**查勾选数。
+        #     反过来（在 app 组点取消）测的是「取消 app 组自己」⇒ 必然减少，
+        #     那是本按钮的正常语义，不是作用域越权。
+        page.evaluate("() => window.FnStyleCleanup._test.selectGlobalAll()")
+        page.wait_for_timeout(200)
+        # 先切到 app 组记录 safe 勾选数（全局全选后应全勾）
+        page.click('#cleanupTabs [data-cl-group="app"]')
+        page.wait_for_timeout(250)
+        app_safe_before = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          return T.currentSafe().filter(it => T.isChecked(it)).length;
+        }""")
+        # 切到 docker 组点「取消选择所有安全项」
+        page.click('#cleanupTabs [data-cl-group="docker"]')
+        page.wait_for_timeout(250)
+        # ★ 必须真的点一下按钮，否则测的是「没点过」的状态
+        page.click("#btnCleanupSelectCurrentSafe")
+        page.wait_for_timeout(250)
+        docker_safe_after = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          return T.currentSafe().filter(it => T.isChecked(it)).length;
+        }""")
+        # 回到 app 组查它的 safe 勾选数（应与 before 完全一致）
+        page.click('#cleanupTabs [data-cl-group="app"]')
+        page.wait_for_timeout(250)
+        app_safe_after = page.evaluate("""() => {
+          const T = window.FnStyleCleanup._test;
+          return T.currentSafe().filter(it => T.isChecked(it)).length;
+        }""")
+        check("I.9 ★ 取消本类安全项**不影响其它分类**（app 组 safe 保持全勾）",
+              app_safe_after == app_safe_before,
+              "before=%d after=%d" % (app_safe_before, app_safe_after))
+        check("I.10 ★ 本类（docker）安全项确实被取消了（对照：说明按钮生效了）",
+              docker_safe_after == 0,
+              "dockerSafeAfter=%d" % docker_safe_after)
 
         # ================================================================
         print("\n=== [H] 无 JS 运行时错误 ===")

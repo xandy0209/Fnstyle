@@ -21,6 +21,7 @@
     python3 verify/probe_cleanup_module.py
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -658,9 +659,31 @@ def main():
     check("★ 旧的 caution 全选按钮已移除（v1.2.33）",
           'id="btnCleanupSelectCautionThis"' not in html and
           'id="btnCleanupSelectAllCaution"' not in html)
+    # ★ v1.2.34：全局按钮挪到标签行右侧 ⇒ #clBulkGlobal 是 #cleanupToolbar 的子节点，
+    #   而 #cleanupBulk（按钮行）已移出工具条、独立成第二行。
+    # ⚠️ 用**区间判定**而不是正则 `.*?</div>\s*<div`：
+    #   正则里的 `</div>` 会先撞上 #clBulkGlobal 内层的 </div> ⇒ 误判。
+    #   结束锚点用「下一个 <div class="cl-bulk"」—— 它正好是工具条的下一个兄弟。
+    m_tb = re.search(r'id="cleanupToolbar"[^>]*>', html)
+    tb_body = None
+    if m_tb:
+        rest = html[m_tb.end():]
+        m_end = re.search(r'<div class="cl-bulk" id="cleanupBulk"', rest)
+        if m_end:
+            tb_body = rest[:m_end.start()]
+    check("★ v1.2.34：全局按钮组 #clBulkGlobal 在 #cleanupToolbar 内（标签行右侧）",
+          tb_body is not None and 'id="clBulkGlobal"' in tb_body)
+    check("★ v1.2.34：按钮行 #cleanupBulk 已**移出** #cleanupToolbar（独立第二行）",
+          tb_body is not None and 'id="cleanupBulk"' not in tb_body)
+    check("★ v1.2.34：按钮行容器带 .cl-bulk（不再嵌在工具条里）",
+          re.search(r'<div class="cl-bulk" id="cleanupBulk"', html) is not None)
 
     css = open(os.path.join(UI, "static", "css", "app.css"), encoding="utf-8").read()
     check("app.css 有 .cl-bulk 工具条样式", ".cl-bulk {" in css)
+    check("★ v1.2.34：app.css 有 .cl-bulk-global（全局按钮组）",
+          ".cl-bulk-global {" in css)
+    check("★ v1.2.34：.cl-bulk-global[hidden] 显式声明（display:flex 会盖掉 UA 规则）",
+          ".cl-bulk-global[hidden]" in css)
 
     js_src = open(js, encoding="utf-8").read()
     check("cleanup.js 实现 selectAllSafe", "function selectAllSafe" in js_src)
@@ -669,6 +692,13 @@ def main():
           "risk !== 'caution'" in js_src)
     check("cleanup.js 暴露 _test 供行为级探针驱动",
           "_test:" in js_src)
+    # ★ v1.2.34：安全项按钮的取消态
+    check("★ v1.2.34：cleanup.js 实现 unselectCurrentSafe（撤销本类安全项）",
+          "function unselectCurrentSafe" in js_src)
+    check("★ v1.2.34：安全项按钮有取消态文案「取消选择所有安全项」",
+          "取消选择所有安全项" in js_src)
+    check("★ v1.2.34：安全项按钮默认文案「选中所有安全项」",
+          "选中所有安全项" in js_src)
 
     # -----------------------------------------------------------------------
     # [N] 前端「全选」能力 —— 浏览器级端到端交互验证

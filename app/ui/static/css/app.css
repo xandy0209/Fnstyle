@@ -5877,6 +5877,21 @@ html.mon-scroll-lock .content-scroll {
 .card.folded > .body { display: none; }
 .card.folded > header { border-bottom: none; }
 
+/* ★★ v1.2.34（老板需求）：卡片**标题栏整体可点**收起/展开，
+ *   与点右侧折叠箭头按钮效果一致。
+ *   ⇒ 标题栏加 pointer 光标 + hover 反馈，告诉用户「这里能点」。
+ *   ⚠️ 折叠按钮自己是 <button>，光标本就是 pointer ⇒ 不受影响；
+ *      标题栏里的其它按钮/输入框也各自是 pointer ⇒ 不会被误示成「整栏可点」。
+ *      交互元素已在 JS 侧排除，不会误触发折叠。 */
+.card > header[data-card-head-clickable] {
+  cursor: pointer;
+  user-select: none;
+  transition: background .15s ease;
+}
+.card > header[data-card-head-clickable]:hover {
+  background: var(--bg-hover);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .btn.icon-btn.card-fold .fold-ico { transition: none; }
 }
@@ -5946,9 +5961,9 @@ html.mon-scroll-lock .content-scroll {
 .cl-tab.active .cl-tab-cnt { color: var(--text-secondary); }
 
 /* ★ v1.2.32：全选按钮组移到分类标签行**最右侧**（老板需求）。
-   · 结构：#cleanupToolbar 是 flex 父容器，#cleanupTabs 与 #cleanupBulk 是**兄弟节点**。
-   · 标签在左（可换行），按钮组用 margin-left:auto 推到最右。
-   · 窄屏（按钮组放不下时）按钮组整体换行到下一行，仍然靠右对齐。
+   · 结构：#cleanupToolbar 是 flex 父容器，#cleanupTabs 与 #clBulkGlobal 是**兄弟节点**。
+   · 标签在左（可换行），全局按钮用 margin-left:auto 推到最右。
+   ★ v1.2.34：#cleanupBulk（计数 + 本类按钮）已**移出**工具条，成为独立第二行。
    · ⚠️ display:flex 的优先级高于 UA 的 [hidden]{display:none}
      ⇒ 必须显式声明 [hidden] 规则，否则 hidden 时元素照样显示。 */
 .cl-toolbar {
@@ -5964,16 +5979,12 @@ html.mon-scroll-lock .content-scroll {
   flex: 0 1 auto;
   min-width: 0;
 }
-.cl-toolbar > .cl-bulk {
-  margin-left: auto;
-  margin-bottom: 0;
-}
-@media (max-width: 900px) {
-  .cl-toolbar > .cl-bulk {
-    margin-left: 0;
-    width: 100%;
-    justify-content: flex-end;
-  }
+/* ★ v1.2.34：按钮行（计数 + 本类两个按钮）整体**靠左对齐**（老板需求）。
+   · 以前靠右是 .cl-toolbar > .cl-bulk { margin-left:auto } 带来的，
+     现在它已不是工具条的子节点 ⇒ 去掉 margin-left:auto 即可靠左。 */
+.cl-bulk {
+  margin-left: 0;
+  margin-bottom: .6rem;
 }
 
 .cleanup-list {
@@ -6082,18 +6093,13 @@ html.mon-scroll-lock .content-scroll {
 }
 /* ⚠️ display:flex 覆盖 UA 的 [hidden]{display:none} ⇒ 必须显式声明 */
 .cl-bulk[hidden] { display: none; }
-/* ★ v1.2.33：按钮分组（本类 / 全局），组内按钮贴得更紧、组间用分隔线 */
+/* ★ v1.2.33：按钮分组（本类），组内按钮贴得更紧 */
 .cl-bulk-group {
   display: inline-flex;
   align-items: center;
   gap: .35rem;
 }
 .cl-bulk-group[hidden] { display: none; }
-/* 全局组在右侧 ⇒ 与本类组之间留一条细分隔 */
-.cl-bulk-group + .cl-bulk-group {
-  padding-left: .6rem;
-  border-left: 1px solid var(--border);
-}
 .cl-bulk-cnt {
   font-size: .73rem;
   color: var(--text-secondary);
@@ -6104,6 +6110,28 @@ html.mon-scroll-lock .content-scroll {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
   color: var(--text-primary);
+}
+/* ★★ v1.2.34（老板需求）：全局「选择所有项目（全部）」**独占标签行最右侧**。
+   · 结构：#clBulkGlobal 是 #cleanupToolbar 的**兄弟节点**（不是 #clBulk 的子节点），
+     与 #cleanupTabs 同级 ⇒ 用 margin-left:auto 推到标签行右端。
+   · ⚠️ display:flex 覆盖 UA 的 [hidden]{display:none} ⇒ 必须显式声明。
+   · ⚠️ 与 .cl-bulk（按钮行）是**两行**：本按钮在标签行（第一行），
+     本类按钮 + 计数在第二行（靠左）。 */
+.cl-bulk-global {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.cl-bulk-global[hidden] { display: none; }
+/* ★ v1.2.34：窄屏时全局按钮换到标签下方独占一行，仍靠右 */
+@media (max-width: 900px) {
+  .cl-bulk-global {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 .btn.danger {

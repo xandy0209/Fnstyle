@@ -75,9 +75,13 @@ const els = {};
  'btnCleanupSelectCurrent', 'btnCleanupSelectCurrentSafe', 'btnCleanupSelectAll'
 ].forEach(id => { els[id] = makeEl(id); });
 
-/* ★ v1.2.32：真实结构是 #cleanupToolbar(flex) 下挂 #cleanupTabs 与 #cleanupBulk 两个**兄弟节点** */
+/* ★ v1.2.32~1.2.34：真实结构是 #cleanupToolbar(flex) 下挂 #cleanupTabs 与
+ *   #clBulkGlobal 两个**兄弟节点**（全局按钮在标签行最右侧）；
+ *   #cleanupBulk（计数 + 本类按钮）是**独立的第二行**，靠左。 */
 els.cleanupToolbar.appendChild(els.cleanupTabs);
-els.cleanupToolbar.appendChild(els.cleanupBulk);
+els.cleanupToolbar.appendChild(els.clBulkGlobal);
+els.cleanupBulk.appendChild(els.clBulkCount);
+els.cleanupBulk.appendChild(els.clBulkCurrent);
 
 const documentStub = {
   readyState: 'complete',

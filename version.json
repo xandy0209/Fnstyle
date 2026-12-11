@@ -1,11 +1,11 @@
 {
-  "version": "1.2.33",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.33/fnstyle_1.2.33_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.33/fnstyle_1.2.33_all.fpk",
-  "changelog": "1.2.33：系统清理「选择按钮」重新划分（老板 2026-12-11 需求）。① 【全局按钮】标签栏最右侧新增「选择所有项目（全部）」，跨所有标签选中全部扫描结果（含需确认项）；已全选时按钮变「取消选中所有项目（全部）」，一次清空所有勾选。② 【本类两个按钮】每个标签下提供「选择所有项目」（选中本类全部扫描项，含需确认项；已全选时变「取消选中本类所有项目」，只清本类、不影响其它标签）+「选中所有安全项」（只选本类安全项，绝不碰需确认项）。③ 【确认词闸门下移】按老板拍板，选择阶段一律不弹输入确认词，真正的闸门保留在点「清理选中项」时的最终确认弹窗（含项数 / 总体积 / 安全与需确认分项明细）。④ 【死代码清理】移除 v1.2.32 的确认词闸门函数（askConfirmWord / selectAllCaution / unselectCaution / CONFIRM_WORD）与「全选全部安全项」「全选全部需确认项」按钮及配套 CSS。⑤ 【探针】新增 verify/cleanup_select_semantics_harness.js（44 项：本类 vs 全局作用域、取消语义、零 prompt 断言、空集合不得恒真），重写 verify/cleanup_select_all_ui.py（59 项真浏览器端到端）与 verify/probe_cleanup_toolbar_ui.py 的 E/F/G 段（35 项像素几何 + 交互），删除测已推翻设计的 verify/cleanup_caution_select_harness.js；变异测试 3 个（作用域越界 / 取消本类误清全部 / 偷偷加 prompt 闸门）全部被抓红 ⇒ 排除假绿；全量回归 49/53，经 git stash 对比与 v1.2.32 基线失败项完全一致 ⇒ 零回归。",
-  "sha256": "a7e65a1d7179cabe0e73ca85527af39c8ce4b8b566c700282bee32593337bfe6",
-  "md5": "1e8fe7ca38b35e4a7ada2ae01732e4e7",
-  "size": 1717546,
-  "releaseDate": "2026-12-11T09:44:18Z",
-  "publishedAt": "2026-12-11T09:44:18Z"
+  "version": "1.2.34",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.34/fnstyle_1.2.34_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.34/fnstyle_1.2.34_all.fpk",
+  "changelog": "1.2.34：系统清理选择按钮布局调整 + 卡片标题栏可点击折叠（老板 2026-12-11 需求）。① 【全局按钮移到标签行右侧】「选择所有项目（全部）」从按钮行提升为 #cleanupToolbar 的直接子节点，与分类标签行 #cleanupTabs 同级兄弟，用 margin-left:auto 推到标签行最右端；按钮行 #cleanupBulk 整体移出工具条、独立成第二行并靠左对齐（不再靠右）。② 【安全项按钮双向化】「选中所有安全项」点完变「取消选择所有安全项」，再点一次撤销**本分类**安全项的勾选；作用域严格限定本类 safe，绝不碰需确认项、绝不碰其它分类。③ 【标题栏可点击折叠】每个卡片的标题栏整体可点击收起/展开，行为与点击右侧折叠箭头按钮完全一致；标题栏加 pointer 光标与 hover 反馈；标题栏内的按钮/链接/输入框等交互元素不触发折叠。④ 【探针】新增 verify/probe_card_head_click.py（41 项：点标题文字/图标 span/空白区均可折叠、与箭头按钮共用状态、持久化、多卡片互不影响、交互元素与 body 内部不误触发）；扩充 verify/cleanup_select_semantics_harness.js（55 项）、verify/probe_cleanup_toolbar_ui.py（52 项新增 I 段）；同步 verify/cleanup_select_all_ui.py、verify/probe_cleanup_module.py 到新语义；变异测试：移除标题栏通路后探针正确报出 16 项失败 ⇒ 排除假绿；全量回归经 git stash 基线对比，零新增失败。",
+  "sha256": "729bb15ff9cebe985c9c3ba92aa8bed5f54a7032d0c0bdc47472584eb0225f16",
+  "md5": "7a1c31458a00f4d9de052dac9f7225b1",
+  "size": 1719873,
+  "releaseDate": "2026-12-11T11:45:44Z",
+  "publishedAt": "2026-12-11T11:45:44Z"
 }

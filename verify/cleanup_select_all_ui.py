@@ -179,7 +179,13 @@ with sync_playwright() as pw:
     check("本类「选中所有安全项」按钮可见", st["curSafeVisible"] is True)
     check("全局「选择所有项目」按钮可见", st["allVisible"] is True)
     check("本类按钮初始文案 = 「选择所有项目」", st["curText"] == "选择所有项目", st["curText"])
-    check("本类安全项按钮文案 = 「选中所有安全项」", st["curSafeText"] == "选中所有安全项", st["curSafeText"])
+    # ★ v1.2.34：safe 项**默认就勾上**（后端铁律 default_checked = (risk == "safe")）
+    #   ⇒ 按钮初始就是**取消态**「取消选择所有安全项」（老板拍板的双向按钮）。
+    check("★ v1.2.34：本类安全项按钮初始文案 = 「取消选择所有安全项」",
+          st["curSafeText"] == "取消选择所有安全项", st["curSafeText"])
+    check("★ v1.2.34：safe 默认全勾（与取消态文案自洽）",
+          st["safeChecked"] == st["safeTotal"] and st["safeTotal"] > 0,
+          "safeChecked=%s safeTotal=%s" % (st["safeChecked"], st["safeTotal"]))
     check("全局按钮初始文案 = 「选择所有项目（全部）」", st["allText"] == "选择所有项目（全部）", st["allText"])
 
     print("\n=== [3] 点本类「选择所有项目」⇒ 本类全勾（含 caution）===")
@@ -214,7 +220,9 @@ with sync_playwright() as pw:
     check("本类按钮文案变回「选择所有项目」",
           st4["curText"] == "选择所有项目", st4["curText"])
 
-    print("\n=== [5] 本类「选中所有安全项」⇒ 只勾 safe，绝不碰 caution ===")
+    print("\n=== [5] 本类安全项按钮（v1.2.34 双向）⇒ 只动 safe，绝不碰 caution ===")
+    # ★ 前置：第 [4] 段已把本类**全部**取消（含 safe）⇒ 此时按钮是「选中所有安全项」态。
+    #   点一次 ⇒ 选中本类 safe。
     p.click("#btnCleanupSelectCurrentSafe")
     p.wait_for_timeout(400)
     st5 = page_state(p)
@@ -224,8 +232,25 @@ with sync_playwright() as pw:
           "safeChecked=%s safeTotal=%s" % (st5["safeChecked"], st5["safeTotal"]))
     check("★ 本类 caution 一个都没勾（安全关键）", st5["cautChecked"] == 0,
           "cautChecked=%s" % st5["cautChecked"])
+    check("★ v1.2.34：全勾后按钮文案变「取消选择所有安全项」",
+          st5["curSafeText"] == "取消选择所有安全项", st5["curSafeText"])
     check("选择阶段不弹 prompt", prompt_count(p) == 0,
           "promptCount=%s" % prompt_count(p))
+
+    # ★ v1.2.34：再点一次 ⇒ 撤销本类 safe 的勾选（按钮变回「选中所有安全项」）
+    p.click("#btnCleanupSelectCurrentSafe")
+    p.wait_for_timeout(400)
+    st5b = page_state(p)
+    print("   DOM:", json.dumps(st5b, ensure_ascii=False))
+    check("★ v1.2.34：再点一次 ⇒ 本类 safe 勾选归零",
+          st5b["safeChecked"] == 0, "safeChecked=%s" % st5b["safeChecked"])
+    check("★ v1.2.34：再点一次 ⇒ 文案变回「选中所有安全项」",
+          st5b["curSafeText"] == "选中所有安全项", st5b["curSafeText"])
+    check("★ v1.2.34：取消本类 safe **没碰** caution（仍是 0）",
+          st5b["cautChecked"] == 0, "cautChecked=%s" % st5b["cautChecked"])
+    # 复原（后续段落依赖 safe 已勾的初始态）
+    p.click("#btnCleanupSelectCurrentSafe")
+    p.wait_for_timeout(400)
 
     print("\n=== [6] 全局「选择所有项目」⇒ 跨所有标签全选 ===")
     p.click("#btnCleanupSelectAll")
