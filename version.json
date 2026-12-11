@@ -1,11 +1,11 @@
 {
-  "version": "1.2.32",
-  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.32/fnstyle_1.2.32_all.fpk",
-  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.32/fnstyle_1.2.32_all.fpk",
-  "changelog": "1.2.32：系统清理**补全分类** + **不安全项也能全删** + 全选按钮组移到分类标签行最右侧（老板 2026-12-10 三项需求）。① 【分类补全】实机侦察 NAS 宿主后发现 5 处清理盲区并全部补上，kind 由 23 个增至 **28 个**（分组仍是 4 个：app/ai/docker/system）：**宿主配置残留**（/usr/local/apps/@appconf|@apphome|@apptemp 下不在 @appcenter 清单、且不被任何进程占用的应用目录，实机 2 个）、**fnOS 服务日志**（/usr/trim/logs/*_YYYY-MM-DD.log，实机 2 个）、**软件包缓存**（/var/cache/apt 的 pkgcache.bin/srcpkgcache.bin/archives/*.deb，实机 **120 MB**，是最大一块）、**手册页缓存**（/var/cache/man/<locale>/index.db+CACHEDIR.TAG，实机 54 个 / 2.1 MB）、**应用日志轮转**（/var/log/apps/*.log-YYYYMMDD.gz，实机 114 个 / 217 KB）。★ 「宿主配置残留」用**双证据判据**：目录在宿主 @app* 里但不在 @appcenter（已安装权威清单）里，**且**该名字不被任何进程占用（/proc/*/exe 不指向它）⇒ 防止误删正在运行的应用。★ 新类目标路径**本来就在全局保护名单里**（/usr/trim、/usr/local/apps/@appconf）⇒ 新增 `KIND_PROTECT_EXEMPT` 表 + `is_protected_for_kind(path, kind)`：**不改** is_protected 这条全局红线，只对**明确列出的 kind** 开精确豁免口，并限定「具体前缀 + 有限层级」⇒ 三道独立保险（豁免前缀白名单 / 层级深度上限 0~1 / `_path_allowed()` 形态白名单）⇒ 探针 25 例形态校验全绿。② 【全删 caution】原来只有「全选安全项」，946/958 项是 caution（多为悬空数据卷，卷内可能有数据）⇒ 用户想全删无从下手 ⇒ 新增「全选本类需确认项」「全选全部需确认项」两个按钮，**必须输入确认词「删除」二字**才放行（window.prompt，默认值为空串不预填，精确匹配、容忍首尾空格、取消即放弃；弹窗文案含项数 + 总体积 + 前 5 项样例 + 剩余项数 + 不可恢复警告）；**取消不需要确认词**（取消是安全操作）。★ 顺手修掉一个历史语义 bug：「取消全选安全项」原来调 unselectAll() 会把**用户已勾的 caution 一起清掉**，与按钮文案不符属于越权 ⇒ 改为只清 risk != caution 的项。③ 【按钮位置】原来按钮组在分类标签**下一行**⇒ 改为与标签**同一行且在最右侧**：新增独立 flex 父容器 #cleanupToolbar，#cleanupTabs 与 #cleanupBulk 作为**兄弟节点**并列（不用「appendChild 搬 DOM」—— renderTabs() 的 box.innerHTML = html 会把搬进去的 bulk 一起清空，等于每次渲染都要重搬）。★ 另补 `[hidden]` 显式规则（display:flex 优先级高于 UA 的 [hidden]{display:none}，不写会导致 hidden 时元素照样显示）。④ 【探针】新增 3 个：verify/probe_cleanup_new_kinds.py（**84 项**：5 类扫描器判据 / G4 双证据含进程占用反例 / 25 例路径形态白名单 / 注册一致性 28↔28）、verify/cleanup_caution_select_harness.js（**34 项**：确认词闸门 / 空格容忍 / 取消放弃 / 全局与本类双作用域 / 取消不弹 prompt / ★「取消全选安全项」保留 caution / DOM 归属）、verify/probe_cleanup_toolbar_ui.py（**35 项**：真实浏览器 + getBoundingClientRect 实测像素 —— 兄弟节点结构、按钮组右边缘贴齐工具条右边缘（误差 ≤2px）、与标签垂直中心相差 ≤6px、1440/980/760 三档不溢出、确认词闸门端到端、反复切分组按钮组不丢）。★ 三个探针都做了**变异测试**（改坏 CSS 的 margin-left:auto / 改坏豁免逻辑 ⇒ 探针必须变红）⇒ 排除假绿。★ 全量回归 50/53 通过，3 项失败（verify_alerts_notify / verify_desktop_icon_regression / verify_service_start）经 git stash 对比确认为 **v1.2.31 基线已存在**（index.cgi 构建期占位符遗留），与本次改动无关。",
-  "sha256": "f1a4705e89b533dacf4d0616ddf68b78d5d6a74c69e997f0cb755652ca465e56",
-  "md5": "e7954b2330ffc1ec05fbcbbb4650a0cd",
-  "size": 1718675,
-  "releaseDate": "2026-12-10T15:34:24Z",
-  "publishedAt": "2026-12-10T15:34:24Z"
+  "version": "1.2.33",
+  "url": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.33/fnstyle_1.2.33_all.fpk",
+  "downloadUrl": "https://github.com/xandy0209/Fnstyle/releases/download/v1.2.33/fnstyle_1.2.33_all.fpk",
+  "changelog": "1.2.33：系统清理「选择按钮」重新划分（老板 2026-12-11 需求）。① 【全局按钮】标签栏最右侧新增「选择所有项目（全部）」，跨所有标签选中全部扫描结果（含需确认项）；已全选时按钮变「取消选中所有项目（全部）」，一次清空所有勾选。② 【本类两个按钮】每个标签下提供「选择所有项目」（选中本类全部扫描项，含需确认项；已全选时变「取消选中本类所有项目」，只清本类、不影响其它标签）+「选中所有安全项」（只选本类安全项，绝不碰需确认项）。③ 【确认词闸门下移】按老板拍板，选择阶段一律不弹输入确认词，真正的闸门保留在点「清理选中项」时的最终确认弹窗（含项数 / 总体积 / 安全与需确认分项明细）。④ 【死代码清理】移除 v1.2.32 的确认词闸门函数（askConfirmWord / selectAllCaution / unselectCaution / CONFIRM_WORD）与「全选全部安全项」「全选全部需确认项」按钮及配套 CSS。⑤ 【探针】新增 verify/cleanup_select_semantics_harness.js（44 项：本类 vs 全局作用域、取消语义、零 prompt 断言、空集合不得恒真），重写 verify/cleanup_select_all_ui.py（59 项真浏览器端到端）与 verify/probe_cleanup_toolbar_ui.py 的 E/F/G 段（35 项像素几何 + 交互），删除测已推翻设计的 verify/cleanup_caution_select_harness.js；变异测试 3 个（作用域越界 / 取消本类误清全部 / 偷偷加 prompt 闸门）全部被抓红 ⇒ 排除假绿；全量回归 49/53，经 git stash 对比与 v1.2.32 基线失败项完全一致 ⇒ 零回归。",
+  "sha256": "a7e65a1d7179cabe0e73ca85527af39c8ce4b8b566c700282bee32593337bfe6",
+  "md5": "1e8fe7ca38b35e4a7ada2ae01732e4e7",
+  "size": 1717546,
+  "releaseDate": "2026-12-11T09:44:18Z",
+  "publishedAt": "2026-12-11T09:44:18Z"
 }

@@ -34,9 +34,16 @@ function makeEl(id) {
     disabled: false,
     checked: false,
     className: '',
+    title: '',
     attrs: {},
     children: [],
+    parentNode: null,
     listeners: {},
+    appendChild(child) {
+      this.children.push(child);
+      child.parentNode = this;
+      return child;
+    },
     addEventListener(type, fn) {
       (this.listeners[type] = this.listeners[type] || []).push(fn);
     },
@@ -58,9 +65,19 @@ function makeEl(id) {
 }
 
 const els = {};
+/* ★ v1.2.33：#clBulkThis 复选框已移除（改为「选择所有项目」按钮），
+ *   #btnCleanupSelectAll 语义也变为「全局选择所有项目」。
+ *   本 harness 聚焦**纯函数**（selectAllSafe / unselectAll / 计数口径），
+ *   按钮行为级断言见 verify/cleanup_select_semantics_harness.js。 */
 ['cleanupStatusLine', 'btnCleanupExec', 'btnCleanupReset', 'btnCleanupScan',
- 'cleanupTabs', 'cleanupList', 'cleanupBulk', 'clBulkThis', 'clBulkThisLabel',
- 'clBulkCount', 'btnCleanupSelectAll'].forEach(id => { els[id] = makeEl(id); });
+ 'cleanupToolbar', 'cleanupTabs', 'cleanupList', 'cleanupBulk',
+ 'clBulkCount', 'clBulkCurrent', 'clBulkGlobal',
+ 'btnCleanupSelectCurrent', 'btnCleanupSelectCurrentSafe', 'btnCleanupSelectAll'
+].forEach(id => { els[id] = makeEl(id); });
+
+/* ★ v1.2.32：真实结构是 #cleanupToolbar(flex) 下挂 #cleanupTabs 与 #cleanupBulk 两个**兄弟节点** */
+els.cleanupToolbar.appendChild(els.cleanupTabs);
+els.cleanupToolbar.appendChild(els.cleanupBulk);
 
 const documentStub = {
   readyState: 'complete',

@@ -93,7 +93,7 @@ window.fetch = function (url, opt) {
 
 HTML = """<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<title>FnStyle · 系统清理（全选验证预览）</title>
+<title>FnStyle · 系统清理（选择语义验证预览）</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -109,15 +109,20 @@ HTML = """<!DOCTYPE html>
       </div>
     </div>
     <div class="cl-status" id="cleanupStatusLine"></div>
-    <div class="cl-tabs" id="cleanupTabs"></div>
-    <div class="cl-bulk" id="cleanupBulk" hidden>
-      <label class="cl-bulk-pick" for="clBulkThis">
-        <input type="checkbox" id="clBulkThis" class="cl-bulk-cb">
-        <span id="clBulkThisLabel">全选本类安全项</span>
-      </label>
-      <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
-      <span class="cl-bulk-gap"></span>
-      <button type="button" class="btn sm" id="btnCleanupSelectAll">全选全部安全项</button>
+    <!-- ★ v1.2.32/1.2.33：真实结构 = #cleanupToolbar(flex) 下挂
+         #cleanupTabs 与 #cleanupBulk 两个**兄弟节点**（按钮组在标签行最右侧） -->
+    <div class="cl-toolbar" id="cleanupToolbar" hidden>
+      <div class="cl-tabs" id="cleanupTabs"></div>
+      <div class="cl-bulk" id="cleanupBulk" hidden>
+        <span class="cl-bulk-cnt" id="clBulkCount">已选 0 / 0 项</span>
+        <div class="cl-bulk-group" id="clBulkCurrent" hidden>
+          <button type="button" class="btn sm" id="btnCleanupSelectCurrent">选择所有项目</button>
+          <button type="button" class="btn sm" id="btnCleanupSelectCurrentSafe">选中所有安全项</button>
+        </div>
+        <div class="cl-bulk-group" id="clBulkGlobal" hidden>
+          <button type="button" class="btn sm" id="btnCleanupSelectAll">选择所有项目（全部）</button>
+        </div>
+      </div>
     </div>
     <div id="cleanupList" class="cl-list"></div>
   </section>

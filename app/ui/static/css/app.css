@@ -6082,32 +6082,29 @@ html.mon-scroll-lock .content-scroll {
 }
 /* ⚠️ display:flex 覆盖 UA 的 [hidden]{display:none} ⇒ 必须显式声明 */
 .cl-bulk[hidden] { display: none; }
-.cl-bulk-pick {
+/* ★ v1.2.33：按钮分组（本类 / 全局），组内按钮贴得更紧、组间用分隔线 */
+.cl-bulk-group {
   display: inline-flex;
   align-items: center;
   gap: .35rem;
-  font-size: .76rem;
-  color: var(--text-primary);
-  cursor: pointer;
-  user-select: none;
 }
-.cl-bulk-cb {
-  width: 14px;
-  height: 14px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-.cl-bulk-cb:disabled {
-  cursor: default;
-  opacity: .5;
+.cl-bulk-group[hidden] { display: none; }
+/* 全局组在右侧 ⇒ 与本类组之间留一条细分隔 */
+.cl-bulk-group + .cl-bulk-group {
+  padding-left: .6rem;
+  border-left: 1px solid var(--border);
 }
 .cl-bulk-cnt {
   font-size: .73rem;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-.cl-bulk-gap { flex: 1 1 auto; }
+/* ★ v1.2.33：按钮处于「已全部选中」态时的视觉标记 */
+.btn.active-toggle {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+  color: var(--text-primary);
+}
 
 .btn.danger {
   border-color: color-mix(in srgb, var(--danger, #c0392b) 45%, var(--border));
@@ -6115,15 +6112,6 @@ html.mon-scroll-lock .content-scroll {
 }
 .btn.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger, #c0392b) 12%, transparent);
-}
-
-/* ★ v1.2.32：需确认项的全选按钮 —— 警示色（区别于 safe 的普通按钮） */
-.btn.warn {
-  border-color: color-mix(in srgb, var(--warning, #d68910) 45%, var(--border));
-  color: var(--warning, #d68910);
-}
-.btn.warn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--warning, #d68910) 12%, transparent);
 }
 
 .docker-list {

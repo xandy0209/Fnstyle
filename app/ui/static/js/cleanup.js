@@ -111,7 +111,7 @@
    *   实机上 937 项里 914 项是 caution（多为悬空数据卷，卷内可能有数据）
    *   ⇒ 若全选无脑全勾，用户点一次确认就永久删掉 880+ 个卷 ⇒
    *     **比没有全选更危险**。
-   *   ⇒ 全选只加速「确定要删的那部分」（safe 项，量少、语义明确）。
+   *   ⇒ 「选中所有安全项」只加速「确定要删的那部分」（safe 项，量少、语义明确）。
    *
    * ⚠️ 勾选状态仍以服务端给的 default_checked 为准（铁律：风险判定在服务端），
    *    这里只是**照搬**同一个 risk 字段做筛选，不是前端自行判定风险。
@@ -141,6 +141,11 @@
     return items.filter(function (it) { return it.risk !== 'caution'; }).length;
   }
 
+  /* 全局项总数（所有分类的所有扫描结果） */
+  function allItemCount() {
+    return items.length;
+  }
+
   /* 全局 safe 项是否已全部勾上 */
   function isAllSafeChecked() {
     var safe = items.filter(function (it) { return it.risk !== 'caution'; });
@@ -157,20 +162,17 @@
     render();
   }
 
-  /* ---------------- 全选需确认项（v1.2.32 新增） ----------------
+  /* ---------------- 需确认项的查询（v1.2.32 起） ----------------
    *
-   * ★★ 为什么必须有「输入确认词」这道闸：
-   *   实机 958 项里 946 项是 caution（多为悬空数据卷，卷内可能有数据）
-   *   ⇒ 若点一下就全勾上，等于一次误触就永久删掉 880+ 个数据卷。
-   *   ⇒ 弹窗要求**手动输入「删除」二字**，不预填、不可粘贴 ⇒ 强制用户
-   *     真的看一眼「要删的是哪 946 项、多大体积」。
+   * ⚠️ v1.2.33：**删除确认词闸门与 caution 全选按钮**（老板拍板）。
+   *   原设计是「全选需确认项」要手动输入「删除」二字才放行，
+   *   老板改为：**选择阶段一律不弹窗**，真正的闸门是点「清理选中项」
+   *   时那道 confirm（会列出项数 / 总体积 / safe-caution 分项明细）。
+   *   ⇒ 本节只保留**纯查询**函数，供执行确认文案与统计使用。
    *
    * ⚠️ 勾选状态仍以服务端给的 risk 字段为依据（铁律：风险判定在服务端），
    *    这里只是**照搬**同一个 risk 字段做筛选，不是前端另行判定风险。
    */
-
-  /* 确认词（用户必须手动输入这两个字） */
-  var CONFIRM_WORD = '删除';
 
   /* 当前分类下的 caution 项 */
   function currentCaution() {
@@ -196,6 +198,57 @@
     return c.every(function (it) { return !!checked[keyOf(it)]; });
   }
 
+  /* ★★ v1.2.33：本类「选择所有项目」—— 选中当前标签下的**全部**项（含需确认项）。
+   *
+   * ⚠️ **不弹确认词**（老板 2026-12-11 拍板）：
+   *   真正的闸门是点「清理选中项」时那道 confirm —— 它会列出项数、
+   *   总体积、safe/caution 分项明细。选阶段弹窗反而打断批量操作。
+   *   ⇒ 选中本身**不删任何东西**，是不可逆操作之前的可回退步骤。
+   */
+  function selectCurrentAll() {
+    var target = currentList();
+    if (!target.length) {
+      notify('该分类下没有可清理项', 'err');
+      return false;
+    }
+    target.forEach(function (it) { checked[keyOf(it)] = true; });
+    render();
+    return true;
+  }
+
+  /* ★★ v1.2.33：全局「选择所有项目」—— 跨所有标签全选。
+   *   同样不弹确认词（闸门在最终执行）。 */
+  function selectGlobalAll() {
+    if (!items.length) {
+      notify('没有可清理项', 'err');
+      return false;
+    }
+    items.forEach(function (it) { checked[keyOf(it)] = true; });
+    render();
+    return true;
+  }
+
+  /* ★★ v1.2.33：全局「取消选中所有项目」—— 清掉**所有**标签的勾选。
+   *   ⚠️ 与旧的「取消全选安全项」语义不同：这里连 caution 一起清
+   *      （文案就是「取消选中所有项目」，清全部才是字面语义）。 */
+  function unselectGlobalAll() {
+    items.forEach(function (it) { checked[keyOf(it)] = false; });
+    render();
+  }
+
+  /* 全局是否已全部勾上（所有标签的所有项都选中） */
+  function isGlobalAllChecked() {
+    if (!items.length) return false;
+    return items.every(function (it) { return !!checked[keyOf(it)]; });
+  }
+
+  /* 当前分类是否已全部勾上 */
+  function isCurrentAllChecked() {
+    var list = currentList();
+    if (!list.length) return false;
+    return list.every(function (it) { return !!checked[keyOf(it)]; });
+  }
+
   /* 人类可读体积 */
   function humanSize(n) {
     n = Number(n) || 0;
@@ -212,64 +265,25 @@
     return total;
   }
 
-  /* ★ 输入确认词闸门：弹窗要求手动输入「删除」二字才放行。
-   *   ★ 不预填、不接受粘贴 ⇒ 逼用户真的读一遍内容。
-   *   返回 true = 用户确认；false = 放弃。
+  /* ★ 输入确认词闸门 —— **v1.2.33 已删除**。
+   *   原为「全选需确认项」按钮的闸门；老板拍板「选择阶段一律不弹窗」，
+   *   闸门下移到最终执行那道 confirm。⇒ 函数与按钮一并移除。
    */
-  function askConfirmWord(target) {
-    var n = target.length;
-    var size = humanSize(sumSize(target));
-    /* 列出前若干项，让用户看清要删什么 */
-    var sample = target.slice(0, 5).map(function (it) {
-      return '· ' + (it.label || it.path || '') + '  ' +
-        (it.size_text || humanSize(it.size));
-    }).join('\n');
-    var more = n > 5 ? '\n… 另有 ' + (n - 5) + ' 项' : '';
-    var msg =
-      '你将全选 ' + n + ' 项「需确认」内容，共约 ' + size + '。\n\n' +
-      sample + more + '\n\n' +
-      '这些内容删除后**不可恢复**（如悬空数据卷内可能仍有数据）。\n' +
-      '确认请在下方输入「' + CONFIRM_WORD + '」两个字：';
-    var input = window.prompt(msg, '');
-    if (input === null) return false;
-    /* ★ 必须精确等于确认词（去掉首尾空格），不接受「是」「y」等 */
-    return String(input).trim() === CONFIRM_WORD;
-  }
-
-  /* 全选 caution（带确认词闸门）。
-   * scope: 'current' = 当前分类；'all' = 全部分类 */
-  function selectAllCaution(scope) {
-    var target = scope === 'all'
-      ? items.filter(function (it) { return it.risk === 'caution'; })
-      : currentCaution();
-    if (!target.length) {
-      notify('该范围内没有「需确认」项', 'err');
-      return false;
-    }
-    if (!askConfirmWord(target)) {
-      notify('已取消全选', 'err');
-      return false;
-    }
-    target.forEach(function (it) { checked[keyOf(it)] = true; });
-    render();
-    return true;
-  }
-
-  /* 取消本类 / 全局的 caution 勾选（不需要确认词 —— 取消是安全操作） */
-  function unselectCaution(scope) {
-    var target = scope === 'all'
-      ? items.filter(function (it) { return it.risk === 'caution'; })
-      : currentCaution();
-    target.forEach(function (it) { checked[keyOf(it)] = false; });
-    render();
-  }
 
   function unselectAll() {
     items.forEach(function (it) { checked[keyOf(it)] = false; });
     render();
   }
 
-  /* 刷新工具条（计数 / 复选框状态 / 按钮文案） */
+  /* 刷新工具条（计数 / 按钮文案与可用状态）
+   *
+   * ★ v1.2.33：按钮组重新划分（老板需求）
+   *   工具条布局（从左到右）：
+   *     [已选 N / M 项]  [本类: 选择所有项目 | 选中所有安全项]  [全局: 选择所有项目]
+   *   · 本类两个按钮作用域 = currentList()（当前标签）
+   *   · 全局按钮作用域 = items（跨所有标签）
+   *   · 「选择所有项目」选中后按钮变「取消选中所有项目」
+   */
   function renderBulk() {
     var box = $('#cleanupBulk');
     if (!box) return;
@@ -283,59 +297,39 @@
     var cnt = $('#clBulkCount');
     if (cnt) cnt.textContent = '已选 ' + picked + ' / ' + list.length + ' 项';
 
-    var cb = $('#clBulkThis');
-    if (cb) {
+    /* ---- 本类按钮组 ---- */
+    var curBox = $('#clBulkCurrent');
+    var btnCur = $('#btnCleanupSelectCurrent');
+    var btnCurSafe = $('#btnCleanupSelectCurrentSafe');
+    if (curBox) curBox.hidden = !list.length;
+    if (btnCur) {
+      var curAll = isCurrentAllChecked();
+      btnCur.textContent = curAll ? '取消选中本类所有项目' : '选择所有项目';
+      btnCur.disabled = !list.length;
+      btnCur.classList.toggle('active-toggle', curAll);
+    }
+    if (btnCurSafe) {
       var safe = currentSafe();
-      cb.checked = !!(safe.length && isCurrentAllSafeChecked());
-      cb.disabled = !safe.length;
-      var lab = $('#clBulkThisLabel');
-      if (lab) lab.textContent = safe.length
-        ? ('全选本类安全项（' + safe.length + '）')
-        : '本类无安全项';
+      btnCurSafe.textContent = '选中所有安全项';
+      btnCurSafe.disabled = !safe.length;
+      /* ★ 全部 safe 已勾上时按钮置为「已选中」态（仅视觉，不改语义） */
+      btnCurSafe.classList.toggle('active-toggle', isCurrentAllSafeChecked());
+      btnCurSafe.title = safe.length
+        ? ('选中当前分类下 ' + safe.length + ' 个安全项')
+        : '当前分类没有安全项';
     }
 
+    /* ---- 全局按钮组 ---- */
+    var globalBox = $('#clBulkGlobal');
     var btnAll = $('#btnCleanupSelectAll');
+    if (globalBox) globalBox.hidden = !items.length;
     if (btnAll) {
-      var n = allSafeCount();
-      var cur = currentSafe().length;
-      /* ⚠️ 当前分类已包含全部 safe 项时，全局按钮与「全选本类」重复 ⇒ 隐藏它
-       *   （避免两个含义相同的按钮并排，用户不知道该点哪个）。 */
-      var redundant = (!activeGroup) || (n === cur);
-      btnAll.hidden = redundant;
-      if (!redundant) {
-        btnAll.textContent = isAllSafeChecked()
-          ? '取消全选安全项'
-          : ('全选全部安全项（' + n + '）');
-        btnAll.disabled = !n;
-      }
-    }
-
-    /* ★ v1.2.32：本类 caution 全选按钮（带输入确认词闸门） */
-    var btnCurC = $('#btnCleanupSelectCautionThis');
-    if (btnCurC) {
-      var cc = currentCaution().length;
-      btnCurC.hidden = !cc;
-      btnCurC.disabled = !cc;
-      if (cc) {
-        btnCurC.textContent = isCurrentAllCautionChecked()
-          ? '取消本类需确认项'
-          : ('全选本类需确认项（' + cc + '）');
-      }
-    }
-
-    /* ★ v1.2.32：全局 caution 全选按钮 */
-    var btnAllC = $('#btnCleanupSelectAllCaution');
-    if (btnAllC) {
-      var ac = allCautionCount();
-      var curC = currentCaution().length;
-      var redundantC = (!activeGroup) || (ac === curC);
-      btnAllC.hidden = redundantC || !ac;
-      if (!redundantC && ac) {
-        btnAllC.textContent = isAllCautionChecked()
-          ? '取消全选需确认项'
-          : ('全选全部需确认项（' + ac + '）');
-        btnAllC.disabled = !ac;
-      }
+      var allOn = isGlobalAllChecked();
+      /* ⚠️ 与本类按钮同名会歧义 ⇒ 全局版加「（全部）」后缀（老板拍板） */
+      btnAll.textContent = allOn ? '取消选中所有项目（全部）' : '选择所有项目（全部）';
+      btnAll.disabled = !items.length;
+      btnAll.classList.toggle('active-toggle', allOn);
+      btnAll.title = '选中所有分类下的全部扫描结果';
     }
   }
 
@@ -572,58 +566,36 @@
       });
     }
 
-    /* 全选本类安全项（复选框） */
-    var bulkCb = $('#clBulkThis');
-    if (bulkCb) {
-      bulkCb.addEventListener('change', function () {
-        if (bulkCb.checked) {
-          selectAllSafe('current');
-        } else {
-          /* 取消：只清掉当前分类的勾选，别的分类不动 */
+    /* ★ v1.2.33：本类「选择所有项目」/「取消选中本类所有项目」 */
+    var btnCur = $('#btnCleanupSelectCurrent');
+    if (btnCur) {
+      btnCur.addEventListener('click', function () {
+        if (isCurrentAllChecked()) {
+          /* 取消：只清当前分类的勾选，别的分类不动 */
           currentList().forEach(function (it) { checked[keyOf(it)] = false; });
           render();
+        } else {
+          selectCurrentAll();
         }
       });
     }
 
-    /* 全选全部安全项 / 取消全选安全项 */
+    /* ★ v1.2.33：本类「选中所有安全项」（只勾 safe，不碰 caution） */
+    var btnCurSafe = $('#btnCleanupSelectCurrentSafe');
+    if (btnCurSafe) {
+      btnCurSafe.addEventListener('click', function () {
+        selectAllSafe('current');
+      });
+    }
+
+    /* ★ v1.2.33：全局「选择所有项目」/「取消选中所有项目」 */
     var bulkAll = $('#btnCleanupSelectAll');
     if (bulkAll) {
       bulkAll.addEventListener('click', function () {
-        if (isAllSafeChecked()) {
-          /* ★ v1.2.32 修 bug：原来调 unselectAll() 会把 **caution 也一起清掉**，
-           *   但按钮语义是「取消全选**安全项**」⇒ 只清 safe，保留 caution 的勾选。 */
-          items.forEach(function (it) {
-            if (it.risk !== 'caution') checked[keyOf(it)] = false;
-          });
-          render();
+        if (isGlobalAllChecked()) {
+          unselectGlobalAll();
         } else {
-          selectAllSafe('all');
-        }
-      });
-    }
-
-    /* ★ v1.2.32：全选本类需确认项（带输入确认词闸门） */
-    var btnCurC = $('#btnCleanupSelectCautionThis');
-    if (btnCurC) {
-      btnCurC.addEventListener('click', function () {
-        if (isCurrentAllCautionChecked()) {
-          /* 取消是安全操作 ⇒ 不需要确认词 */
-          unselectCaution('current');
-        } else {
-          selectAllCaution('current');
-        }
-      });
-    }
-
-    /* ★ v1.2.32：全选全部需确认项（带输入确认词闸门） */
-    var btnAllC = $('#btnCleanupSelectAllCaution');
-    if (btnAllC) {
-      btnAllC.addEventListener('click', function () {
-        if (isAllCautionChecked()) {
-          unselectCaution('all');
-        } else {
-          selectAllCaution('all');
+          selectGlobalAll();
         }
       });
     }
@@ -681,17 +653,21 @@
       isCurrentAllSafeChecked: isCurrentAllSafeChecked,
       isAllSafeChecked: isAllSafeChecked,
       allSafeCount: allSafeCount,
+      allItemCount: allItemCount,
       selectedCount: selectedCount,
-      /* ★ v1.2.32：caution 全选相关 */
-      selectAllCaution: selectAllCaution,
-      unselectCaution: unselectCaution,
+      /* ★ v1.2.32 保留的 caution 查询函数（v1.2.33 起不再有全选按钮，
+       *   但执行确认文案与统计仍要用） */
       currentCaution: currentCaution,
       allCautionCount: allCautionCount,
       isCurrentAllCautionChecked: isCurrentAllCautionChecked,
       isAllCautionChecked: isAllCautionChecked,
-      CONFIRM_WORD: CONFIRM_WORD,
-      askConfirmWord: askConfirmWord,
-      sumSize: sumSize
+      sumSize: sumSize,
+      /* ★ v1.2.33：新的选择语义 */
+      selectCurrentAll: selectCurrentAll,
+      selectGlobalAll: selectGlobalAll,
+      unselectGlobalAll: unselectGlobalAll,
+      isGlobalAllChecked: isGlobalAllChecked,
+      isCurrentAllChecked: isCurrentAllChecked
     }
   };
 })();

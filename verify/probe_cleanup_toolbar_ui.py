@@ -276,84 +276,72 @@ def main():
         page.wait_for_timeout(300)
 
         # ================================================================
-        print("\n=== [E] 交互：全选需确认项的确认词闸门 ===")
+        print("\n=== [E] 交互：选择阶段**不弹确认词**（v1.2.33 老板拍板）===")
         # 切到 docker 组（caution 最多）
         page.click('#cleanupTabs [data-cl-group="docker"]')
         page.wait_for_timeout(300)
-        # 拦截 prompt
-        page.on("dialog", lambda d: asyncio_safe_accept(d))
-        # 用页面内覆盖法（prompt 在无头里弹 dialog，需 handle）
+        # 覆盖 prompt 记录调用；选择阶段的按钮**不应**触发它
         result = page.evaluate("""() => {
-          const orig = window.prompt;
-          let called = null;
-          window.prompt = (msg, def) => { called = {msg: msg, def: def}; return '是'; };
-          const T = window.FnStyleCleanup._test;
-          const ok = T.selectAllCaution('current');
-          window.prompt = orig;
-          return { ok: ok, called: called,
-                   allChecked: T.isCurrentAllCautionChecked() };
-        }""")
-        check("E.1 输入「是」⇒ selectAllCaution 返回 false",
-              result["ok"] is False, result)
-        check("E.2 ★ 输入「是」⇒ 没有任何 caution 被勾上",
-              result["allChecked"] is False, result)
-        check("E.3 prompt 默认值为空串（不预填）",
-              result["called"] and result["called"]["def"] == "",
-              result["called"])
-        check("E.4 prompt 文案含项数",
-              result["called"] and "40 项" in result["called"]["msg"],
-              result["called"]["msg"][:200] if result["called"] else None)
-
-        result2 = page.evaluate("""() => {
           const orig = window.prompt;
           let called = null;
           window.prompt = (msg, def) => { called = {msg: msg, def: def}; return '删除'; };
           const T = window.FnStyleCleanup._test;
-          const ok = T.selectAllCaution('current');
+          const ok = T.selectCurrentAll();
           window.prompt = orig;
-          return { ok: ok, allChecked: T.isCurrentAllCautionChecked() };
+          return { ok: ok, called: called,
+                   allChecked: T.isCurrentAllChecked() };
         }""")
-        check("E.5 输入「删除」⇒ 返回 true", result2["ok"] is True, result2)
-        check("E.6 ★ 输入「删除」⇒ 本类 caution 全部勾上",
-              result2["allChecked"] is True, result2)
+        check("E.1 ★ 选择阶段**没有弹 prompt**（闸门下移到执行时）",
+              result["called"] is None, result["called"])
+        check("E.2 本类全选返回 true", result["ok"] is True, result)
+        check("E.3 ★ 本类全部勾上（含 caution）",
+              result["allChecked"] is True, result)
+
+        # 全局全选同样不应弹 prompt
+        result_g = page.evaluate("""() => {
+          const orig = window.prompt;
+          let called = null;
+          window.prompt = (msg, def) => { called = {msg: msg, def: def}; return '删除'; };
+          const T = window.FnStyleCleanup._test;
+          const ok = T.selectGlobalAll();
+          window.prompt = orig;
+          return { ok: ok, called: called,
+                   globalAll: T.isGlobalAllChecked() };
+        }""")
+        check("E.4 ★ 全局全选也没有弹 prompt", result_g["called"] is None,
+              result_g["called"])
+        check("E.5 全局全选返回 true", result_g["ok"] is True, result_g)
+        check("E.6 ★ 全局全部勾上", result_g["globalAll"] is True, result_g)
 
         # ================================================================
-        print("\n=== [F] 交互：取消全选安全项不得清 caution ===")
-        # 先把**全局** caution 全勾上（用确认词放行），再点「取消全选安全项」
-        page.evaluate("""() => {
-          const orig = window.prompt;
-          window.prompt = () => '删除';
-          window.FnStyleCleanup._test.selectAllCaution('all');
-          window.prompt = orig;
-        }""")
+        print("\n=== [F] 交互：取消本类**不影响其它分类**（作用域正确）===")
+        # 先全局全选（所有分类都勾上），再点本类「取消选中本类所有项目」
+        page.evaluate("() => window.FnStyleCleanup._test.selectGlobalAll()")
         before = page.evaluate(
             "() => window.FnStyleCleanup._test.checkedKeys().length")
-        all_caution_before = page.evaluate(
-            "() => window.FnStyleCleanup._test.allCautionCount()")
-        safe_before = page.evaluate(
-            "() => window.FnStyleCleanup._test.allSafeCount()")
-        page.click("#btnCleanupSelectAll")
+        # ⚠️ 全局总项数 ≠ currentList().length（后者是**当前分类**的项数）
+        total_items = page.evaluate(
+            "() => window.FnStyleCleanup._test.allItemCount()")
+        cur_total = page.evaluate(
+            """() => {
+              const T = window.FnStyleCleanup._test;
+              return T.currentList().length;
+            }""")
+        page.click("#btnCleanupSelectCurrent")
         page.wait_for_timeout(250)
         after = page.evaluate(
             """() => {
               const T = window.FnStyleCleanup._test;
-              return {safe: T.isAllSafeChecked(), caution: T.isAllCautionChecked(),
-                      n: T.checkedKeys().length};
+              return {cur: T.isCurrentAllChecked(), n: T.checkedKeys().length};
             }""")
-        check("F.0 前置：全局 caution 全勾上",
-              all_caution_before > 0 and after["caution"] is True,
-              (all_caution_before, after))
-        check("F.1 「取消全选安全项」后 safe 全清",
-              after["safe"] is False, after)
-        check("F.2 ★ caution 勾选**被保留**（不越权清掉）",
-              after["caution"] is True, (before, after))
-        # ⚠️ 正确的判据不是「总数不变」—— 点「取消全选安全项」本来就要清掉 safe 项，
-        #    总数**应该**减少；该断言的是「减少的量恰好等于 safe 项数」
-        #    ⇒ 若连 caution 一起清了，减少量会大于 safe 数。
-        check("F.3 ★ 减少的勾选数恰好等于 safe 项数（caution 一个没少）",
-              before - after["n"] == safe_before,
-              "before=%d after=%d diff=%d safe=%d"
-              % (before, after["n"], before - after["n"], safe_before))
+        check("F.0 前置：全局全选后所有项都勾上",
+              before == total_items, (before, total_items))
+        check("F.1 点本类按钮后本类已取消勾选",
+              after["cur"] is False, after)
+        check("F.2 ★ 减少的勾选数恰好等于本类项数（其它分类不受影响）",
+              before - after["n"] == cur_total,
+              "before=%d after=%d diff=%d curTotal=%d"
+              % (before, after["n"], before - after["n"], cur_total))
 
         # ================================================================
         print("\n=== [G] 渲染稳定性：反复切分组后按钮组不丢 ===")
@@ -366,16 +354,25 @@ def main():
         check("G.2 按钮组仍在工具条里（没被标签重渲染清掉）",
               tb2 and bulk2 and abs(tb2["r"] - bulk2["r"]) <= 2,
               (tb2, bulk2))
-        # 事件绑定还在？
+        # 事件绑定还在？（点本类按钮应能改变勾选数）
         clickable = page.evaluate("""() => {
           const T = window.FnStyleCleanup._test;
           const before = T.checkedKeys().length;
-          const b = document.querySelector('#btnCleanupSelectCautionThis');
+          const b = document.querySelector('#btnCleanupSelectCurrent');
           if (!b || b.hidden) return {skip: true, before: before};
-          return {skip: false, before: before, hidden: b.hidden};
+          return {skip: false, before: before, hidden: b.hidden,
+                  text: b.textContent};
         }""")
-        check("G.3 caution 按钮在有 caution 的分组里可见",
+        check("G.3 ★ 本类按钮在切分组后仍可见",
               not clickable.get("skip"), clickable)
+        # 全局按钮同样要活着
+        glob = page.evaluate("""() => {
+          const b = document.querySelector('#btnCleanupSelectAll');
+          return {exists: !!b, hidden: b ? b.hidden : null,
+                  text: b ? b.textContent : ''};
+        }""")
+        check("G.4 ★ 全局按钮在切分组后仍可见",
+              glob["exists"] and glob["hidden"] is False, glob)
 
         # ================================================================
         print("\n=== [H] 无 JS 运行时错误 ===")

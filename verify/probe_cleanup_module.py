@@ -8,7 +8,7 @@
     并提供分类选择。
 
 本探针在**本地沙箱**（临时目录模拟卷结构）里验证后端 cleanup.py 的关键契约：
-    [A] 分类覆盖   —— 老板点名的 4 大组 × 23 个 kind 全部有扫描实现与执行分派
+    [A] 分类覆盖   —— 老板点名的 4 大组 × 28 个 kind 全部有扫描实现与执行分派
     [B] 扫描只读   —— scan 全程不改盘
     [C] 风险在服务端 —— default_checked 由后端按 risk 置位，高风险项默认不勾
     [D] 保护路径   —— /var/apps、本应用自身、宿主 @app* 一律不可删
@@ -135,7 +135,7 @@ def main():
     group_keys = [g["key"] for g in C.GROUPS]
     check("分组为 4 大组（app/ai/docker/system）",
           group_keys == ["app", "ai", "docker", "system"], group_keys)
-    check("kind 总数 = 23", len(C.KINDS) == 23, len(C.KINDS))
+    check("kind 总数 = 28（v1.2.32 补 5 类后）", len(C.KINDS) == 28, len(C.KINDS))
     check("每个 kind 都在 KIND_ORDER 里",
           set(C.KINDS) == set(C.KIND_ORDER),
           set(C.KINDS) ^ set(C.KIND_ORDER))
@@ -177,6 +177,18 @@ def main():
             "sys_log_old": "/var/log/messages",
             "sys_var_log_old": "/var/log/apt/x.log",
             "sys_fpk_old": VOL + "/app.fpk",
+            # ★ v1.2.32 新增的 5 类（v1.2.33 补齐欠账：之前漏进白名单样本）
+            #   形态必须与扫描器判据一致：
+            #   sys_trim_log       只认 *_YYYY-MM-DD.log
+            "sys_trim_log": "/usr/trim/logs/upnp_service_2026-12-03.log",
+            #   sys_pkg_cache      只认 pkgcache.bin / srcpkgcache.bin / archives/*.deb
+            "sys_pkg_cache": "/var/cache/apt/pkgcache.bin",
+            #   sys_man_cache      只认 /var/cache/man/<locale>/index.db
+            "sys_man_cache": "/var/cache/man/pt_BR/index.db",
+            #   sys_app_log_rotate 只认 *.log-YYYYMMDD.gz（当前活跃 .log 不动）
+            "sys_app_log_rotate": "/var/log/apps/foo.log-20261203.gz",
+            #   app_host_conf_residue 宿主 @appconf|@apphome|@apptemp 下的残留目录
+            "app_host_conf_residue": "/usr/local/apps/@appconf/oldapp",
         }
         unhandled = []
         for k in C.KINDS:
@@ -599,36 +611,53 @@ def main():
     # -----------------------------------------------------------------------
     section("[M] 前端全选能力（行为级：只勾 safe，绝不碰 caution）")
     harness = os.path.join(ROOT, "verify", "cleanup_select_all_harness.js")
+    # ★ v1.2.33：新增「选择语义」行为级探针（本类 vs 全局作用域 / 取消语义 / 不弹 prompt）
+    harness2 = os.path.join(ROOT, "verify", "cleanup_select_semantics_harness.js")
     js = os.path.join(UI, "static", "js", "cleanup.js")
 
     if not shutil.which("node"):
         check("Node 可用（用于跑前端行为级探针）", False, "node 不在 PATH")
     else:
-        try:
-            proc = subprocess.run(["node", harness, js],
-                                  capture_output=True, text=True, timeout=60)
-            out = proc.stdout or ""
-            # 逐条把 harness 的 ✓ / ✗ 搬进本探针的计数
-            for line in out.splitlines():
-                line = line.strip()
-                if line.startswith("✓ "):
-                    check("前端全选 · " + line[2:].strip(), True)
-                elif line.startswith("✗ "):
-                    check("前端全选 · " + line[2:].strip(), False, "harness 失败")
-            check("前端全选 harness 全部通过",
-                  proc.returncode == 0 and out.strip().endswith("通过"),
-                  (proc.stderr or "")[-300:])
-        except Exception as exc:
-            check("前端全选 harness 执行", False, repr(exc))
+        for tag, hpath in (("前端全选", harness), ("选择语义", harness2)):
+            try:
+                proc = subprocess.run(["node", hpath, js],
+                                      capture_output=True, text=True, timeout=60)
+                out = proc.stdout or ""
+                # 逐条把 harness 的 ✓ / ✗ 搬进本探针的计数
+                for line in out.splitlines():
+                    line = line.strip()
+                    if line.startswith("✓ "):
+                        check(tag + " · " + line[2:].strip(), True)
+                    elif line.startswith("✗ "):
+                        check(tag + " · " + line[2:].strip(), False, "harness 失败")
+                # ★ 判定用 returncode 为主判据（harness 失败时 exit 1）；
+                #   末行文案各 harness 不同（「通过 N / 失败 0」vs「通过」），
+                #   用 endswith("通过") 会误判 ⇒ 只做辅助校验
+                check(tag + " harness 全部通过",
+                      proc.returncode == 0 and ("失败 0" in out or out.strip().endswith("通过")),
+                      (proc.stderr or "")[-300:])
+            except Exception as exc:
+                check(tag + " harness 执行", False, repr(exc))
 
     # 静态断言：HTML/CSS/JS 三处都必须有对应结构（防「只改了 JS 忘了改 HTML」）
     idx = os.path.join(UI, "index.html")
     html = open(idx, encoding="utf-8").read()
     check("index.html 有全选工具条容器 #cleanupBulk", 'id="cleanupBulk"' in html)
-    check("index.html 有本类全选复选框 #clBulkThis", 'id="clBulkThis"' in html)
     check("index.html 有计数元素 #clBulkCount", 'id="clBulkCount"' in html)
+    # ★ v1.2.33：按钮组重新划分 ⇒ 断言新结构（旧的 #clBulkThis 复选框已移除）
+    check("index.html 有本类按钮组容器 #clBulkCurrent", 'id="clBulkCurrent"' in html)
+    check("index.html 有全局按钮组容器 #clBulkGlobal", 'id="clBulkGlobal"' in html)
+    check("index.html 有本类全选按钮 #btnCleanupSelectCurrent",
+          'id="btnCleanupSelectCurrent"' in html)
+    check("index.html 有本类安全项按钮 #btnCleanupSelectCurrentSafe",
+          'id="btnCleanupSelectCurrentSafe"' in html)
     check("index.html 有全局全选按钮 #btnCleanupSelectAll",
           'id="btnCleanupSelectAll"' in html)
+    check("★ 旧的 #clBulkThis 复选框已移除（v1.2.33）",
+          'id="clBulkThis"' not in html)
+    check("★ 旧的 caution 全选按钮已移除（v1.2.33）",
+          'id="btnCleanupSelectCautionThis"' not in html and
+          'id="btnCleanupSelectAllCaution"' not in html)
 
     css = open(os.path.join(UI, "static", "css", "app.css"), encoding="utf-8").read()
     check("app.css 有 .cl-bulk 工具条样式", ".cl-bulk {" in css)
