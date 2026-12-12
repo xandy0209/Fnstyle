@@ -530,6 +530,88 @@ def main():
                   C.is_protected_for_kind(probe, kind) is False,
                   "for_kind=%s" % C.is_protected_for_kind(probe, kind))
 
+        section("[H4] ★★★ v1.2.37 自家壳「前缀匹配过宽」误判（实机事故回归）")
+        # ★★★ 事故现象（2026-12-12 实机）：
+        #   「有 4 项未能清理：appcenter_download 受保护路径」
+        #   ⇒ 实机被拒的正是 4 个壳的解包残留目录：
+        #      /vol1/appcenter-downloads/fnstyle-dk-{openlist,trackferry,
+        #                                     lunatv-core,pansouweb}-1.2.36-tpk
+        # 根因：is_protected() 用 `base.startswith(PKG + "-dk-")` 判定「自家壳」
+        #      ⇒ **前缀匹配过宽** ⇒ 解包残留目录（basename 也以 fnstyle-dk- 开头）
+        #         被当成「自家壳目录」而保护
+        #      ⇒ 后果：appcenter_download 扫描得到、列表可见、**执行必被拒**。
+        #
+        # ★ 修复：自家壳的目录名必须**精确等于包名**（fnstyle-dk-openlist），
+        #   不能带版本/后缀尾巴（-1.2.36-tpk / _1.2.36_all-tpk …）。
+        #
+        # ⚠️ 本段必须**独立于卷前缀**判定（is_protected 不依赖卷），
+        #    所以直接用字面路径断言即可。
+
+        # ① ★★ 解包残留**必须放行**（这 4 个是老板实机报的）
+        for shell in ("openlist", "trackferry", "lunatv-core", "pansouweb"):
+            residue = "/vol1/appcenter-downloads/fnstyle-dk-%s-1.2.36-tpk" % shell
+            check("★★ 解包残留 %s **不被保护**（误判修复）" % shell,
+                  C.is_protected(residue) is False,
+                  "is_protected=%s" % C.is_protected(residue))
+            check("★★ 解包残留 %s 不被豁免判定拦" % shell,
+                  C.is_protected_for_kind(residue, "appcenter_download") is False,
+                  "for_kind=%s" % C.is_protected_for_kind(
+                      residue, "appcenter_download"))
+        # 主应用自身的解包残留同理
+        check("★★ 主应用解包残留 fnstyle_1.2.36_all-tpk 不被保护",
+              C.is_protected("/vol1/appcenter-downloads/fnstyle_1.2.36_all-tpk")
+              is False)
+
+        # ② ★★★ 自家壳目录**必须仍然受保护**（修复不能打开自我删除口子）
+        for shell in ("openlist", "trackferry", "lunatv-core", "pansouweb"):
+            for d in ("@appcenter", "@appdata", "@appmeta", "@appconf",
+                      "@apphome", "@appshare"):
+                p = "/vol1/%s/fnstyle-dk-%s" % (d, shell)
+                check("★★ 自家壳目录 %s/fnstyle-dk-%s **仍受保护**" % (d, shell),
+                      C.is_protected(p) is True,
+                      "is_protected=%s" % C.is_protected(p))
+        for p in ("/usr/local/apps/@appcenter/fnstyle",
+                  "/vol1/@appdata/fnstyle",
+                  "/usr/local/apps/@appcenter/fnstyle-dk-x"):
+            check("★★ 自身目录 %s **仍受保护**" % p,
+                  C.is_protected(p) is True,
+                  "is_protected=%s" % C.is_protected(p))
+
+        # ③ ★★ 端到端：appcenter_download 的解包残留**真的删得掉**
+        #   （沙箱：造卷前缀 + 造真实的解包残留目录）
+        old_vols = C._vol_prefixes
+        try:
+            C._vol_prefixes = lambda: [VOL]
+            residue = os.path.join(VOL, "appcenter-downloads",
+                                   "fnstyle-dk-openlist-1.2.36-tpk")
+            os.makedirs(residue, exist_ok=True)
+            with open(os.path.join(residue, "leftover.bin"), "w") as f:
+                f.write("x")
+            ok_r, msg_r, _ = C.execute_one("appcenter_download", residue)
+            check("★★ 解包残留端到端**真的删得掉**（不再报「受保护路径」）",
+                  ok_r, msg_r)
+            check("★★ 解包残留删除后目标确实消失",
+                  not os.path.exists(residue), residue)
+            # 自查：若上一步是因「路径形态」被拒而非「受保护」，本断言要能区分
+            check("★★ 解包残留不是被「受保护路径」拒的（而是真删掉了）",
+                  msg_r != "受保护路径", msg_r)
+
+            # ④ ★★★ 自家壳目录端到端**依然删不掉**（不被误放行）
+            shell_dir = os.path.join(VOL, "@appdata", "fnstyle-dk-openlist")
+            os.makedirs(shell_dir, exist_ok=True)
+            ok_s, msg_s, _ = C.execute_one("app_data_residue", shell_dir)
+            check("★★ 自家壳目录端到端**依然删不掉**",
+                  (not ok_s) and os.path.isdir(shell_dir), msg_s)
+        finally:
+            C._vol_prefixes = old_vols
+
+        # ⑤ ★★ 其他红线不得被这次修复放宽
+        for p in ("/vol1/1000/.@#local", "/vol1/1000/.@trash",
+                  "/vol1/1000/.@recycle", "/etc/passwd", "/usr/trim/logs/x.log",
+                  "/usr/local/apps/@appcenter/fnstyle-dk-openlist"):
+            check("★★ 红线 %s 未被放宽" % p, C.is_protected(p) is True,
+                  "is_protected=%s" % C.is_protected(p))
+
         section("[J] 实机缺陷回归：fnOS 约定目录 / 符号链接 / 0 字节占位")
         # --- D1：fnOS 系统约定目录不得被列为探针残留 ---
         reserved_hits = [(i["kind"], os.path.basename(i["path"]))

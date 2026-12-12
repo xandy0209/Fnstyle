@@ -212,6 +212,45 @@ def run_cmd(cmd, timeout=6):
         return 1, "", str(e)
 
 
+def _is_self_app_basename(base):
+    """basename 是否是**自家应用/壳**的目录名（用于「自身永不可删」判定）。
+
+    ★★★ v1.2.37 修复（实机事故：「4 项未能清理：appcenter_download 受保护路径」）：
+       原实现是 `base.startswith(PKG + "-dk-")` ⇒ **前缀匹配过宽** ⇒
+       把 appcenter-downloads 里的**解包残留目录**也当成了「自家壳」而保护：
+
+           /vol1/appcenter-downloads/fnstyle-dk-openlist-1.2.36-tpk
+                                  ^^^^^^^^^^^^^^^^^^^ 前缀命中 ⇒ 被保护
+
+       ⇒ 后果：appcenter_download 这一类**扫描得到、列表里看得见、执行必被拒**。
+       （与 v1.2.36 的「豁免没贯穿删除器」同属「看得见却删不掉」家族。）
+
+       ⇒ 修正：自家壳的**目录名必须精确等于包名**（fnstyle-dk-openlist），
+         不能带版本/后缀尾巴（-1.2.36-tpk / _1.2.36_all-tpk …）。
+         ★ 判定拆成两段：
+           ① base == PKG（主应用本体）
+           ② base 以 `fnstyle-dk-` 开头**且**尾部不是「版本/后缀形态」
+              （即 basename 里 `fnstyle-dk-` 之后的部分**不含** `-<数字>` 或 `_`）
+         ⇒ 放行 fnstyle-dk-openlist-1.2.36-tpk（尾部带 -1.2.36）
+         ⇒ 保住 fnstyle-dk-openlist（尾部是纯名字）
+    """
+    if not base:
+        return False
+    if base in SELF_NAMES:
+        return True
+    if base == PKG:
+        return True
+    if base.startswith(PKG + "-dk-"):
+        tail = base[len(PKG) + len("-dk-"):]
+        if not tail:
+            return False
+        # ★ 尾部若带版本/构建后缀（-1.2.36 / _1.2.36_all / -1.2.36-tpk）⇒ 不是壳目录名
+        if re.search(r"[-_]\d", tail):
+            return False
+        return True
+    return False
+
+
 def is_protected(path):
     """该路径是否受保护（永不删除）。"""
     if not path:
@@ -230,7 +269,7 @@ def is_protected(path):
         if ap == p or ap.startswith(p + "/"):
             return True
     base = os.path.basename(ap)
-    if base in SELF_NAMES or base.startswith(PKG + "-dk-"):
+    if _is_self_app_basename(base):
         return True
     # ⚠️ fnOS 系统约定目录（.@#local 等）⇒ 任何 kind 都不得当删除目标
     if base in FNOS_RESERVED_HIDDEN:
@@ -308,7 +347,7 @@ def is_protected_for_kind(path, kind):
     if not ap or ap == "/":
         return True
     base = os.path.basename(ap)
-    if base in SELF_NAMES or base.startswith(PKG + "-dk-"):
+    if _is_self_app_basename(base):
         return True
     if base in FNOS_RESERVED_HIDDEN:
         return True
